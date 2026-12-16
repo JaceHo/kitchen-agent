@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
-"""巡检编排：多点位轮询 -> 汇总报告 -> 触发分级处置。
+"""巡检编排：单视场多目标 -> 汇总报告 -> 触发分级处置。
 
-v2 核心变化：从「被动持续监控」改为「一次触发的完整巡检 + 主动语音汇报」。
-板上把 capture(point) 换成 CPM Harness 摄像头工具调用即可。
+部署拓扑（现实约束：借用只有一块板，板不走动）：
+- 主板 = 厨房机位（俯视），同视场覆盖【灶台 + 水槽 + 人在/离】；
+- 窗户 / 插排 / 门 = 扩展位，需第二、三块板接入，接口已预留（targets 可配）。
+
+板上把 capture(target) 换成 CPM Harness 摄像头工具调用即可。
 """
 from __future__ import annotations
 
 import time
 
-from .actions import run, tier_of
+from .actions import run
 from .events import Event
 
-CHECK_POINTS = [
-    {"id": "stove",  "label": "灶台",   "goal": "明火/余温/锅具干烧", "position": "kitchen"},
-    {"id": "sink",   "label": "水龙头", "goal": "未关紧/积水",        "position": "kitchen"},
-    {"id": "window", "label": "窗户",   "goal": "未关/异物",          "position": "living"},
-    {"id": "outlet", "label": "电器插排", "goal": "待机过热/违规电器", "position": "living"},
-    {"id": "door",   "label": "入户门",  "goal": "未锁/门外徘徊/快递", "position": "door"},
+# 主作品：一块板、一个厨房机位、三个同视场目标
+KITCHEN_TARGETS = [
+    {"id": "stove",     "label": "灶台",   "goal": "明火/余温/锅具干烧"},
+    {"id": "sink",      "label": "水槽",   "goal": "未关紧/积水"},
+    {"id": "person",    "label": "离人",   "goal": "灶台仍热但人员离开"},
 ]
 
+# 扩展位（第二/三块板接入时启用；不靠人工搬运）
+EXTENSION_TARGETS = {
+    "living": [
+        {"id": "window", "label": "窗户",   "goal": "未关/异物"},
+        {"id": "outlet", "label": "电器插排", "goal": "待机过热/违规电器"},
+    ],
+    "door": [
+        {"id": "door",   "label": "入户门",  "goal": "未锁/门外徘徊/快递"},
+    ],
+}
 
-def capture(point: dict) -> str:
-    """取一点位的当前帧（本地原型留空实现，板上接 CPM Harness）。"""
+
+def capture(target: dict) -> str:
+    """取当前帧（本地原型留空实现，板上接 CPM Harness）。"""
     raise NotImplementedError("板上实现：调用 CPM Harness 摄像头工具")
 
 
@@ -31,24 +44,25 @@ def summarize(verdicts: list[dict]) -> str:
     if not bad:
         return "今天家里一切正常。"
     items = "、".join(
-        f"{v.get('point_label', '')}{h['item']}"
+        f"{v.get('target_label', '')}{h['item']}"
         for v in bad for h in v.get("hazards", [])[:1]
     )
     return f"巡检发现 {len(bad)} 处需要留意：{items}。"
 
 
-def patrol(capture_fn, analyze_fn, sinks, log_path=None) -> dict:
-    """跑一轮巡检，返回报告；每个异常点位产生一条事件。"""
+def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None) -> dict:
+    """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。"""
+    targets = targets or KITCHEN_TARGETS
     verdicts = []
-    for point in CHECK_POINTS:
-        frame = capture_fn(point)
+    for target in targets:
+        frame = capture_fn(target)
         v = analyze_fn(frame)
-        v["point_label"] = point["label"]
-        v["position"] = point["position"]
+        v["target_label"] = target["label"]
+        v["position"] = "kitchen"
         verdicts.append(v)
         top = max(v.get("hazards", []), key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
-        ev = Event(ts=time.time(), source="patrol", position=point["position"],
+        ev = Event(ts=time.time(), source="patrol", position="kitchen",
                    scene=v.get("scene", ""), hazard=top.get("item", ""),
                    confidence=top.get("confidence", "低"), score=top.get("score", 0),
                    verdict=v, evidence=str(frame))
@@ -56,12 +70,11 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None) -> dict:
         if log_path:
             from .events import append_event
             append_event(log_path, ev)
-    report = {"ts": time.time(), "points": len(CHECK_POINTS),
-              "abnormal": [v["point_label"] for v in verdicts if not v.get("normal", True)],
+    report = {"ts": time.time(), "points": len(targets),
+              "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts}
     return report
 
 
 if __name__ == "__main__":
-    print([p["id"] for p in CHECK_POINTS])
-    print(tier_of(0.9), tier_of(0.6), tier_of(0.2))
+    print([t["id"] for t in KITCHEN_TARGETS])

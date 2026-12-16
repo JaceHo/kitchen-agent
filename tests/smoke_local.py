@@ -39,6 +39,6 @@ def ana(_frame):
         {"item": "测试隐患", "confidence": "高", "score": 0.9}], "normal": False}
 
 rep = patrol(cap, ana, DEFAULT_SINKS, log_path="/tmp/homesentry-patrol.jsonl")
-assert rep["points"] == 5 and rep["abnormal"], "巡检报告不完整"
+assert rep["points"] == 3 and rep["abnormal"], "巡检报告不完整"
 print("patrol:", rep["summary"])
 print("OK")
