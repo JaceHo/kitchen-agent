@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""分级处置骨架。
+
+设计：高置信度 = 立即语音 + 推送；中 = 屏幕 + 人工确认；低 = 仅日志。
+demo 里「分级」本身是亮点（对比无脑全量误报）。
+板上集成点：把 console/voice/push/linkage 换成 CPM Harness 工具调用
+（扬声器、屏幕、外设 IO、网络），接口签名保持不变。
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+HIGH, MID, LOW = 0.75, 0.40, 0.0
+
+
+def tier_of(score: float) -> str:
+    if score >= HIGH:
+        return "high"
+    if score >= MID:
+        return "mid"
+    return "low"
+
+
+ACTIONS = {
+    "high": ["screen_alert", "voice_callout", "push"],
+    "mid": ["screen_alert", "manual_confirm"],
+    "low": ["log_only"],
+}
+
+
+def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
+    """按事件分数选择动作并执行；返回实际执行的动作列表。"""
+    todo = ACTIONS[tier_of(getattr(event, "score", 0.0))]
+    done = []
+    for name in todo:
+        fn = sinks.get(name)
+        if fn is None:
+            continue
+        fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
+           f"({getattr(event,'confidence','')})")
+        done.append(name)
+    return done
+
+
+def console_sink(name: str) -> Callable[[str], None]:
+    def _say(msg: str) -> None:
+        print(f"<{name}> {msg}")
+    return _say
+
+
+DEFAULT_SINKS = {k: console_sink(k) for k in
+                 ("screen_alert", "voice_callout", "push", "manual_confirm", "log_only")}

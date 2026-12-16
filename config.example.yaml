@@ -1,0 +1,10 @@
+# HomeSentry 配置样例（板上使用时复制为 config.yaml）
+api_base: http://127.0.0.1:8081/v1        # 本地 llama.cpp；板上改平台 API 或 CPM Harness 模型工具
+model: MiniCPM-V-4_6-Q4_K_M.gguf
+interval_seconds: 30                       # 定时巡检间隔（事件触发另算）
+confidence_thresholds: {high: 0.75, mid: 0.40}
+log: ./data/events.jsonl
+positions:
+  kitchen: {mount: "灶台斜上方约 2.2m，俯视灶台+操作位", goal: "明火/离人/积水"}
+  living:  {mount: "客厅动线高位，覆盖通道与沙发区",     goal: "跌倒/长时间静止/陌生人"}
+  door:    {mount: "入户门内侧偏高处",                   goal: "徘徊/快递/访客"}
