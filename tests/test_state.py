@@ -32,6 +32,15 @@ def test_away_mode_immediate_danger():
     assert risk_level(st, ts=T0 + AWAY_RETURN_GRACE_SEC + 5) == "danger"
 
 
+def test_away_mode_person_back_is_safe():
+    """刁钻探针 C（2026-12-18）：人已折返站在灶台边、未切回 home，也不该报 danger。"""
+    st = update_state(KitchenState(), 0.9, True, ts=T0)
+    st = update_state(st, 0.9, False, ts=T0, mode="away")
+    assert risk_level(st, ts=T0 + AWAY_RETURN_GRACE_SEC + 5) == "danger"  # 无人超宽限
+    st_back = update_state(st, 0.9, True, ts=T0 + AWAY_RETURN_GRACE_SEC + 6)
+    assert risk_level(st_back, ts=T0 + AWAY_RETURN_GRACE_SEC + 7) == "safe"
+
+
 def test_acknowledge_downgrades():
     st = update_state(KitchenState(), 0.9, False, ts=T0, mode="away")
     st = acknowledge(st, ts=T0)
@@ -49,6 +58,7 @@ if __name__ == "__main__":
     test_home_mode_attended_is_safe()
     test_home_mode_absence_escalates()
     test_away_mode_immediate_danger()
+    test_away_mode_person_back_is_safe()
     test_acknowledge_downgrades()
     test_stove_cools_down()
     print("test_state OK")

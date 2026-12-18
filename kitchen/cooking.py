@@ -182,8 +182,20 @@ def _jaccard(a: list[str], b: list[str]) -> float:
     return len(A & B) / len(A | B)
 
 
+# 常见叫法 → 词库标准名（2026-12-18 刁钻探针 A 暴露：VLM/用户说「番茄/马铃薯/苞米」
+# 而库里是「西红柿/土豆/玉米」，不归一就少推甚至零推）。保守列高频低歧义项。
+INGREDIENT_ALIASES = {
+    "番茄": "西红柿", "洋柿子": "西红柿",
+    "马铃薯": "土豆", "山药蛋": "土豆",
+    "苞米": "玉米", "苞谷": "玉米",
+    "鸡胸": "鸡胸肉",
+}
+
+
 def _norm(s: str) -> str:
-    return str(s).strip().lower()
+    """归一化：去空白 + 小写 + 别名到标准名（全链路复用）。"""
+    n = str(s).strip().lower()
+    return INGREDIENT_ALIASES.get(n, n)
 
 
 # ── 决策时序：先盘点，后推荐，再拿菜 ─────────────────────────────
@@ -375,6 +387,27 @@ class CookSession:
 
 def dish_name(dish: dict) -> str:
     return dish.get("name", "这道菜")
+
+
+def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
+                      top_k: int = 2, recipes: list[dict] | None = None) -> dict:
+    """带兜底话术的推荐（技能二对客出口）。
+
+    返回 {"dishes": [...], "message": str}：推不出时不沉默——
+    空库存提示先盘点；有货但凑不出一道，用 `_priority_pool` 的共现线索
+    告诉用户「还差什么、买齐再做」（口径源自设计文档，此前只有文案没有实现）。
+    """
+    avail = [str(x) for x in (available or []) if str(x).strip()]
+    hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes)
+    if hits:
+        return {"dishes": hits, "message": ""}
+    if not avail:
+        return {"dishes": [],
+                "message": "还没看到食材——先拍一下台面，或直接报几个菜名给我。"}
+    tips = [x for x in _priority_pool(avail)][:3]
+    suffix = f"，常见的还差：{'、'.join(tips)}，买齐就能做。" if tips else "。"
+    return {"dishes": [],
+            "message": f"家里这些暂时凑不出一道菜{suffix}"}
 
 
 if __name__ == "__main__":

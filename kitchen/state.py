@@ -11,9 +11,11 @@
 - mode：全家在家 home / 全家离家 away（由语音「我出门了」/门磁/地理围栏切换）。
 
 风险规则：
-- away 模式：灶仍热 = danger（只留短宽限用于「我回来了」式折返确认）；
-- home 模式：灶热 + 人不在画面 = warn（可能暂离），超过 PERSON_GRACE_SEC
-  未归 = danger（疑似忘关/睡着）；人在画面 = safe；
+- **人在灶台边 = safe（最高优先级）**：视觉是实时信号，模式是陈旧标签——
+  2026-12-18 刁钻探针 C 暴露「人已折返站在灶台边、只因没喊『我回来了』仍报 danger」，
+  属口径缺陷，已修（与 home 分支对称，Stovyn 同类逻辑以人在场为准）；
+- away 模式（无人）：灶仍热 = warn（折返宽限），超 AWAY_RETURN_GRACE_SEC = danger；
+- home 模式（无人）：warn（可能暂离），超 PERSON_GRACE_SEC 未归 = danger；
 - 任意模式：用户说「我在这里」→ acknowledge()，确认窗口内降级为 safe
   （人在环路确认，对齐 Stovyn 的 "I'm here" 与 NFPA unattended-cooking 防线）。
 
@@ -90,16 +92,14 @@ def risk_level(state: KitchenState, ts: float | None = None) -> str:
     """safe | warn | danger。"""
     ts = ts if ts is not None else time.time()
     st = state.evolved(ts)
-    if st.person_present and ts < st.acked_until:
-        return "safe"                       # 刚确认过，且在画面内
     hot = st.stove_hot >= STOVE_HOT_THRESHOLD
     if not hot:
         return "safe"
+    if st.person_present:
+        return "safe"                       # 人在灶台边：实时视觉优先于模式标签
     if st.mode == "away":
         away_for = (ts - st.away_since) if st.away_since else 0.0
         return "warn" if away_for <= AWAY_RETURN_GRACE_SEC else "danger"
-    if st.person_present:
-        return "safe"                       # 人在灶台边，正常烹饪
     absent_for = (ts - st.person_absent_since) if st.person_absent_since else 0.0
     return "danger" if absent_for > PERSON_GRACE_SEC else "warn"
 

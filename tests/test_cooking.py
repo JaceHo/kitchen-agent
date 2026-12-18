@@ -103,6 +103,27 @@ def test_jaccard_threshold():
     assert _jaccard(["a", "b"], ["c", "d"]) == 0.0
 
 
+def test_ingredient_aliases():
+    # 刁钻探针 A（2026-12-18）：VLM/用户叫法 → 词库标准名，否则「番茄+鸡蛋」少推、「马铃薯」零推
+    assert recommend(["番茄", "鸡蛋"])[0]["name"] == "西红柿炒鸡蛋"
+    by_alias = {h["name"] for h in recommend(["马铃薯"])}
+    by_std = {h["name"] for h in recommend(["土豆"])}
+    assert by_alias == by_std
+    by_corn_alias = {h["name"] for h in recommend(["苞米"])}
+    by_corn = {h["name"] for h in recommend(["玉米"])}
+    assert by_corn_alias == by_corn
+
+
+def test_recommend_or_tell_fallback():
+    from kitchen.cooking import recommend_or_tell
+    r = recommend_or_tell([])
+    assert r["dishes"] == [] and "拍一下" in r["message"]
+    r = recommend_or_tell(["西瓜"])
+    assert r["dishes"] == [] and "凑不出一道菜" in r["message"]
+    r = recommend_or_tell(["西红柿", "鸡蛋"])
+    assert len(r["dishes"]) == 2 and r["message"] == ""
+
+
 def test_recipes_snapshot_wellformed():
     rs = load_recipes()
     assert len(rs) >= 48
