@@ -367,7 +367,12 @@ class CookSession:
                 "timer": timer}
 
     def repeat(self) -> dict:
-        i = max(0, self.idx - 1)
+        if self.idx == 0:
+            # 还没 next 过就「重复」是语义错位（探针 P1 修）：先如实引导，不复述未做过的步骤
+            msg = "还没开始做——叫一声「下一步」开始。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": False, "step": None}
+        i = self.idx - 1
         step = self.steps[i] if self.steps else ""
         voice = f"重复一遍：第{i + 1}步，{step}"
         self._emit(voice)
@@ -389,6 +394,41 @@ class CookSession:
 
 def dish_name(dish: dict) -> str:
     return dish.get("name", "这道菜")
+
+
+# —— 全双工指令解析（mimic 核心件，2026-12-18 探针 P3）：
+# 板上由 MiniCPM-o/CPM Harness 出 ASR 文本，这里把口语指令确定性映射到
+# CookSession 动作；未知指令如实回 unknown，绝不静默猜测。
+_CMD_WORDS = {
+    "下一步": "next", "下一个": "next", "继续": "next", "开始": "next",
+    "重复": "repeat", "再说一遍": "repeat", "没听清": "repeat",
+    "状态": "status", "做到哪": "status", "到哪一步": "status",
+    "还要多久": "status",
+}
+_NUM_CMD = re.compile(r"^(?:换|跳到?|切到?)(?:第)?(\d+)(?:步|个)?$")
+
+
+def parse_command(text: str) -> tuple[str, int | None]:
+    t = re.sub(r"[\s，。！？!?]", "", str(text or ""))
+    if not t:
+        return ("empty", None)
+    m = _NUM_CMD.match(t)
+    if m:
+        return ("switch", int(m.group(1)))
+    if t in _CMD_WORDS:
+        return (_CMD_WORDS[t], None)
+    for k, v in _CMD_WORDS.items():          # 子串兜底（「那就下一步吧」）
+        if k in t:
+            return (v, None)
+    return ("unknown", None)
+
+
+def console_sinks() -> dict:
+    """dev mimic 默认 sink：语音走终端打印（【语音】前缀），屏幕走【屏幕】。
+
+    之前不传 sinks 就 emit 静默 no-op——用户以为有语音其实没发声（探针 P3 修）。"""
+    return {"voice": lambda m: print(f"【语音】{m}"),
+            "screen": lambda m: print(f"【屏幕】{m}")}
 
 
 def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
