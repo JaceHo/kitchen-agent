@@ -82,10 +82,14 @@ def update_state(
 
 
 def acknowledge(state: KitchenState, ts: float | None = None) -> KitchenState:
-    """用户确认「我在这里 / 我处理过了」。"""
+    """用户确认「我在这里 / 我处理过了」——只开确认窗，不改视觉信号。
+
+    2026-12-18 时序探针修：旧实现顺手把 person_present 置 True（视觉信号是
+    摄像头给的，语音确认不该伪造它）——结果 ack 之后即使画面里已没人也永久
+    safe，确认窗形同虚设。确认窗降级交给 risk_level 的 acked_until 分支。
+    """
     ts = ts if ts is not None else time.time()
-    return replace(state, acked_until=ts + ACK_SEC,
-                   person_present=True, person_absent_since=None)
+    return replace(state, acked_until=ts + ACK_SEC)
 
 
 def risk_level(state: KitchenState, ts: float | None = None) -> str:
@@ -97,6 +101,8 @@ def risk_level(state: KitchenState, ts: float | None = None) -> str:
         return "safe"
     if st.person_present:
         return "safe"                       # 人在灶台边：实时视觉优先于模式标签
+    if ts <= st.acked_until:
+        return "safe"                       # 「我在这里」确认窗内：人在环路已确认
     if st.mode == "away":
         away_for = (ts - st.away_since) if st.away_since else 0.0
         return "warn" if away_for <= AWAY_RETURN_GRACE_SEC else "danger"

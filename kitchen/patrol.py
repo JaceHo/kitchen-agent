@@ -50,7 +50,7 @@ def summarize(verdicts: list[dict]) -> str:
         return "今天家里一切正常。"
     items = "、".join(
         f"{v.get('target_label', '')}{h['item']}"
-        for v in bad for h in v.get("hazards", [])[:1]
+        for v in bad for h in (v.get("hazards") or [])[:1]
     ).strip()
     if not items:
         # VLM 抖动：判异常但给不出条目（实测同帧两跑会翻转）——不伪造具体隐患，如实存疑
@@ -81,7 +81,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         v["target_label"] = target["label"]
         v["position"] = "kitchen"
         verdicts.append(v)
-        top = max(v.get("hazards", []), key=lambda h: h.get("score", 0),
+        top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
         if v.get("_error"):
             top = {"item": f"{target['label']}判定失败转人工",
