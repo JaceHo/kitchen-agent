@@ -142,6 +142,50 @@ def _norm(s: str) -> str:
     return str(s).strip().lower()
 
 
+# ── 决策时序：先盘点，后推荐，再拿菜 ─────────────────────────────
+# 关键设计红线：推荐必须发生在用户拿菜之前，否则就是马后炮
+# （用户已按自己想法取菜 → agent 只能附和，决策不在环路里）。
+# 盘点两通道：① 固定机位抓拍台面可见食材；② 全双工语音问盲区
+# （冰箱/橱柜内部不在视场，靠 MiniCPM-o 对话补足，代价敏感）。
+
+STAPLE_ITEMS = [
+    "鸡蛋", "西红柿", "土豆", "青椒", "豆腐", "五花肉", "猪里脊",
+    "鸡翅", "排骨", "牛肉", "鸡肉", "胡萝卜", "洋葱", "米饭",
+    "青菜", "小葱", "紫菜", "木耳", "黄瓜", "韭菜", "蒜薹", "豆角", "花生",
+]
+
+
+def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
+                        per_q: int = 3) -> list[str]:
+    """生成盘点问句：挑还没见过的关键食材，每问含 per_q 样，最多 max_q 问。
+
+    实测约束：轮次越多越烦，2 问 × 3 样是家庭场景的容忍上限。
+    """
+    seen_norm = {_norm(x) for x in (seen or [])}
+    rest = [x for x in STAPLE_ITEMS if _norm(x) not in seen_norm]
+    qs = []
+    for i in range(0, min(len(rest), max_q * per_q), per_q):
+        items = rest[i:i + per_q]
+        if len(items) == 1:
+            qs.append(f"家里还有{items[0]}吗？")
+        else:
+            qs.append(f"冰箱和柜子里有{'、'.join(items)}吗？")
+    return qs
+
+
+def merge_inventory(*lists: list[str]) -> list[str]:
+    """合并视觉 + 口头库存，归一化去重（保序）。"""
+    out: list[str] = []
+    seen = set()
+    for lst in lists:
+        for x in lst:
+            n = _norm(x)
+            if n and n not in seen:
+                seen.add(n)
+                out.append(str(x).strip())
+    return out
+
+
 class CookSession:
     """一次做菜的交互状态机：next / repeat / switch / status。
 

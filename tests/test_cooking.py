@@ -4,7 +4,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kitchen.cooking import (CookSession, parse_json_loose, recommend)
+from kitchen.cooking import (CookSession, inventory_questions, merge_inventory,
+                            parse_json_loose, recommend)
 
 
 def test_parse_loose_fixes_broken_json():
@@ -30,6 +31,30 @@ def test_recommend_partial_and_missing():
 def test_avoid_tags():
     hits = recommend(["土豆"], avoid_tags=("辣",))
     assert all("辣" not in h["tags"] for h in hits), hits
+
+
+def test_inventory_questions_excludes_seen():
+    qs = inventory_questions(["西红柿", "鸡蛋"])
+    assert qs and len(qs) <= 2, qs
+    blob = " ".join(qs)
+    assert "西红柿" not in blob and "鸡蛋" not in blob, blob
+    assert "冰箱" in blob or "柜子" in blob, blob
+
+
+def test_merge_inventory_dedup():
+    merged = merge_inventory(["西红柿", "鸡蛋"], ["鸡蛋", "土豆"])
+    assert merged == ["西红柿", "鸡蛋", "土豆"], merged
+    assert merge_inventory(["Tomato", "tomato"]) == ["Tomato"]  # 归一化去重
+
+
+def test_decide_before_shopping():
+    # 决策时序：盘点(视觉+口头) -> 推荐 -> 才轮到人拿菜
+    seen = ["西红柿"]                       # 台面上看见的
+    qs = inventory_questions(seen)
+    assert any("鸡蛋" in q for q in qs), qs   # 盲区被问出来
+    stock = merge_inventory(seen, ["鸡蛋"])   # 用户口头确认有鸡蛋
+    hits = recommend(stock)
+    assert hits[0]["name"] == "西红柿炒鸡蛋" and hits[0]["score"] == 1.0, hits
 
 
 def test_session_flow():
