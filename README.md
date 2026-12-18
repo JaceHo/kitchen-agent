@@ -67,7 +67,7 @@
 
 ```bash
 cd ~/code/kitchen-agent
-python3 -m pytest tests/test_events.py tests/test_state.py tests/test_cooking.py -q
+python3 -m pytest tests/ -q                            # 全量：单测 + mimic + 交互 + 六条旅程（含真模型 e2e，需 :8081）
 python3 tests/smoke_local.py                      # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                 # 真机识别评测 → docs/EVAL.md
 python3 -c "from kitchen.cooking import recommend; print(recommend(['西红柿','鸡蛋']))"
