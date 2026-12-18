@@ -70,3 +70,20 @@ def require(key: str, profile_name: str | None = None) -> str:
     if v is None or v == "":
         raise SystemExit(f"环境 {profile_name or profile()} 缺少必填配置：{key}")
     return v
+
+
+def model_endpoint(default: str | None = None) -> str:
+    """模型端点解析（防「mimic 冒充」陷阱）：
+
+    qa/prod 必须显式配置（`MAP_API_BASE` 等注入），**不允许**静默回落到 dev 的
+    本地 llama.cpp 端点——否则验证报绿的环境根本不是真链路（2026-12-18 探针 A 修）。
+    dev 允许用旧常量兜底（仅 dev，且必须显式传 default）。
+    """
+    api = get("model.api_base")
+    if api:
+        return api
+    if profile() == "dev" and default:
+        return default
+    raise SystemExit(
+        f"环境 {profile()} 未配置 model.api_base（如 MAP_API_BASE 未注入）——"
+        f"拒绝用 dev 端点冒充，请显式传参或补配置")

@@ -12,6 +12,7 @@ import re
 import urllib.request
 
 from . import settings
+from .camera import prepare_frame
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
@@ -47,8 +48,9 @@ def analyze_image(
 
     未显式传参时按 KITCHEN_ENV（dev/qa/prod）取 model.api_base / model.model。
     """
-    api = api or settings.get("model.api_base", DEFAULT_API)
+    api = api or settings.model_endpoint(DEFAULT_API)
     model = model or settings.get("model.model", DEFAULT_MODEL)
+    path = prepare_frame(path)          # 红线：送模型前压到 max_side≤800（mimic 覆盖）
     b64 = base64.b64encode(open(path, "rb").read()).decode()
     body = {
         "model": model,

@@ -52,7 +52,8 @@
 | `kitchen/audio.py` | 麦克风通道接口与频谱兜底（板端接 MiniCPM-o/轻量 VAD） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + `inventory_questions`/`merge_inventory` 盘点 + `CookSession` 交互状态机 |
 | `kitchen/recipes.json` | 本地菜谱库（82 道：真实 UGC 结构化 + 人工策展；确定性检索，不靠模型自由发挥）。来源化流程见 `scripts/fetch_recipes.py` 与 `docs/COOKING-SKILL.md` §九 |
-| `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成 |
+| `kitchen/camera.py` | 采集抽象层：任意来源帧统一压到 max_side≤800（红线，哈希缓存幂等）——mimic 夹具与板上 CPM Harness 走同一入口 |
+| `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成；单点采集/判定异常降级为「未知转人工」事件，不整轮崩 |
 | `kitchen/state.py` | 双模式跨帧状态机（本版核心修正） |
 | `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
 | `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |

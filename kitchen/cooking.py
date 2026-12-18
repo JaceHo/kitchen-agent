@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from . import settings
+from .camera import prepare_frame
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
@@ -85,6 +86,7 @@ def parse_json_loose(text: str) -> dict | None:
 
 def _ask_vision(path: str, prompt: str, api: str, model: str,
                 max_tokens: int, temperature: float, timeout: int) -> str:
+    path = prepare_frame(path)      # 红线：送模型前压到 max_side≤800（mimic 覆盖）
     b64 = base64.b64encode(Path(path).read_bytes()).decode()
     body = {
         "model": model,
@@ -115,7 +117,7 @@ def recognize_ingredients(
     两段姿态：默认失败（空内容/坏 JSON）后换严格短提示+低温重试一次。
     实测证据见 docs/EVAL.md。
     """
-    api = api or settings.get("model.api_base", DEFAULT_API)
+    api = api or settings.model_endpoint(DEFAULT_API)
     model = model or settings.get("model.model", DEFAULT_MODEL)
     attempts = [(prompt, 0.2, 900), (PROMPT_RECOGNIZE_STRICT, 0.0, 400)]
     last_raw = ""
@@ -302,10 +304,10 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
     设计理由（2026-12-18）：盘点不做库存普查，采集靠「拍一下」——
     固定机位只看得见台面，冰箱/橱柜内腔只有补拍才能覆盖；多帧比长对话
     盘点便宜得多（视觉是模型强项，对话是短板）。任一帧识别失败/空返回
-    不阻断其余帧（failed 计数上交，不伪造缺失信息）。
-    """
+不阻断其余帧（failed 计数上交，不伪造缺失信息）。
+"""
     recognize = recognize or recognize_ingredients
-    api = api or settings.get("model.api_base", DEFAULT_API)
+    api = api or settings.model_endpoint(DEFAULT_API)
     model = model or settings.get("model.model", DEFAULT_MODEL)
     out: list[str] = []
     failed = 0

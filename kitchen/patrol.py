@@ -50,7 +50,10 @@ def summarize(verdicts: list[dict]) -> str:
     items = "、".join(
         f"{v.get('target_label', '')}{h['item']}"
         for v in bad for h in v.get("hazards", [])[:1]
-    )
+    ).strip()
+    if not items:
+        # VLM 抖动：判异常但给不出条目（实测同帧两跑会翻转）——不伪造具体隐患，如实存疑
+        items = "判定存疑（无具体条目，见事件链）"
     return f"巡检发现 {len(bad)} 处需要留意：{items}。"
 
 
@@ -65,13 +68,23 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     targets = targets or KITCHEN_TARGETS
     verdicts = []
     for target in targets:
-        frame = capture_fn(target)
-        v = analyze_fn(frame)
+        try:
+            frame = capture_fn(target)
+            v = analyze_fn(frame)
+        except Exception as e:
+            # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
+            frame = None
+            v = {"scene": "", "hazards": [], "normal": False,
+                 "summary": f"采集/判定失败（{type(e).__name__}），转人工确认",
+                 "_error": str(e)[:200]}
         v["target_label"] = target["label"]
         v["position"] = "kitchen"
         verdicts.append(v)
         top = max(v.get("hazards", []), key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
+        if v.get("_error"):
+            top = {"item": f"{target['label']}判定失败转人工",
+                    "confidence": "未知", "score": 0}
         ev = Event(ts=time.time(), source="patrol", position="kitchen",
                    scene=v.get("scene", ""), hazard=top.get("item", ""),
                    confidence=top.get("confidence", "低"), score=top.get("score", 0),
