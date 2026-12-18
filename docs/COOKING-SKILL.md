@@ -47,7 +47,7 @@
 | 文件 | 职责 |
 |---|---|
 | `kitchen/cooking.py` | 识别 prompt、`parse_json_loose` 容错、`recommend` 检索、`CookSession` 交互状态机 |
-| `kitchen/recipes.json` | 82 道家常菜单（needs/tags/mins/steps/timers），来源：真实 UGC 文本结构化 + 人工策展（§九） |
+| `kitchen/recipes.json` | 101 道家常菜单（needs/tags/mins/steps/timers），来源：真实 UGC 文本结构化 + 人工策展（§九） |
 | `tests/test_cooking.py` | 解析容错、检索、会话流单测 |
 | `tests/fixtures/ingredients*.jpg` | 识别评测夹具（公开图库，板到后补真实机位样张） |
 
@@ -109,7 +109,8 @@
 
 | 环节 | 做法 |
 |---|---|
-| 源 | HuggingFace `wh1223/Chinese_Recipe_small`（`cookery1.csv`：菜名 + UGC 一段式做法，2501 行 / 50 道唯一菜，同菜约 50 条变体）；经 hf-mirror 镜像拉取 |
+| 源①（2026-12-18） | HuggingFace `wh1223/Chinese_Recipe_small`（`cookery1.csv`：菜名 + UGC 一段式做法，2501 行 / 50 道唯一菜，同菜约 50 条变体）；经 hf-mirror 镜像拉取。**已榨干**（28 道全合入） |
+| 源②（2026-12-19） | 美食天下 `m.meishichina.com` UGC 菜谱页 + 网易号美食号（真实 UGC 文本，逐页抓取当日在线版本）。选页标准：主料/辅料明细表完整、步骤编号清晰；只对原文做压缩转录（不改写做法），每道的来源 URL 记在 `~/cowork/scratch/kitchen-agent/candidates.web*.jsonl` |
 | 选本 | 同一菜名的多条文本确定性选一条（数字/量词信号最强、长度居中），规则可复算 |
 | 结构化 | **needs 不经模型**（实测小模型会虚构食材）：本地关键词命中（文本∪菜名 ∩ 常见食材池），子串去重、别名显式归一（`ALIAS` 表）；模型只把文本拆成步骤 + 估时 + 打标签，并有「与原文大字节重合度 ≥0.2」的漂移防线 |
 | 守门 | 合入走 `validate_recipes.py`：结构规则硬拒（needs⊆池、steps 3~8、mins/tags 合法）；coverage 默认软警告（`--require-coverage` 恢复硬拒绝），`--write` 才落盘 |
@@ -117,6 +118,8 @@
 
 **交互能力（回答「can interact??」）**：能。`CookSession` 支持全双工语音命令
 「下一步 / 重复 / 换第N步 / 做到哪了」，计时器从步骤文本里的「X分钟」自动提取（`timers`）。
+
+**覆盖现状（2026-12-19）**：101 道，覆盖 64/82（0.78）；距 0.95 目标还差「每样≥2 道」的 61 个槽位（zero 18 + one 25），按真实来源继续补即可，不再有结构风险。
 
 **诚实边界**：
 - 源数据集 **license 未标注** → 仅作本作品开发/演示用途；来源、取用日期与过滤规则全部记录在案（可审计）。
