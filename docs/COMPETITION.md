@@ -55,6 +55,8 @@
 
 ## 4. 提交前撞车扫描清单（D12 录制完成后、填表前执行，留痕）
 
+> 首次执行留痕：`docs/COLLISION-SCAN-2026-12-18.md`（提前试跑；正式终扫定 2027-01-09～01-12）。
+
 1. GitHub 搜 `pineacam`、`MaixCAM agent`、`AX630C kitchen`，记录命中仓库与选题；**具名追踪已暴露的两个强目标**：`Vector897/RubCheck`（实测派标杆）与仟诚「松伴 SongBan」（健康/专注+7 天食谱，生态位最近）。
 2. B站/小红书搜「松果CAM 厨房」「火种计划 S2 作品」，记录视频标题与方向。
 3. OpenBMB Discord #showcase 频道翻最近 30 天（人工）。
