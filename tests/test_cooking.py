@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sentinel.cooking import (CookSession, parse_json_loose, recommend)
+from kitchen.cooking import (CookSession, parse_json_loose, recommend)
 
 
 def test_parse_loose_fixes_broken_json():

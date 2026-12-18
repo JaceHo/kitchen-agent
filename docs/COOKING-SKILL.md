@@ -36,8 +36,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| `sentinel/cooking.py` | 识别 prompt、`parse_json_loose` 容错、`recommend` 检索、`CookSession` 交互状态机 |
-| `sentinel/recipes.json` | 48 道家常菜模板（needs/tags/mins/steps/timers） |
+| `kitchen/cooking.py` | 识别 prompt、`parse_json_loose` 容错、`recommend` 检索、`CookSession` 交互状态机 |
+| `kitchen/recipes.json` | 48 道家常菜模板（needs/tags/mins/steps/timers） |
 | `tests/test_cooking.py` | 解析容错、检索、会话流单测 |
 | `tests/fixtures/ingredients*.jpg` | 识别评测夹具（公开图库，板到后补真实机位样张） |
 

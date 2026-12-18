@@ -1,13 +1,24 @@
 #!/usr/bin/env python3
-"""跨帧状态机：把「灶台热」与「人在不在」两个单帧判定合成时序风险。
+"""跨帧状态机 v2：离家 / 在家 双模式 × 灶热时序。
 
-设计动机（对标打烊 Closing Guard 的代差）：
-- 单帧模型只能说「现在看到火/人」，说不了「人离开多久了、火还热不热」；
-- 真正的危险是组合随时间演化：灶仍热 + 人离开超过宽限 = 高危；
-- 本模块维护 stove_hot（带衰减）与 person_absent_since，输出三级风险，
-  映射到 actions 的 high/mid/low 处置。
+语义修正（2026-12-18，老板指出 + 对标 Stovyn）：
+- 「人不在厨房画面」≠「人离开家」——可能只是去拿调料、接电话；
+- 真正的风险锚点是「家里此时没人能处理火」（Stovyn 的独立场景
+  "You left with the stove on"——你带着开着的灶离开了家）。
 
-板上：每轮 patrol 传入上一帧状态即可；纯 Python，无依赖。
+因此把「离人」拆成两个独立信号：
+- person_present：人在不在厨房画面（摄像头可见性）；
+- mode：全家在家 home / 全家离家 away（由语音「我出门了」/门磁/地理围栏切换）。
+
+风险规则：
+- away 模式：灶仍热 = danger（只留短宽限用于「我回来了」式折返确认）；
+- home 模式：灶热 + 人不在画面 = warn（可能暂离），超过 PERSON_GRACE_SEC
+  未归 = danger（疑似忘关/睡着）；人在画面 = safe；
+- 任意模式：用户说「我在这里」→ acknowledge()，确认窗口内降级为 safe
+  （人在环路确认，对齐 Stovyn 的 "I'm here" 与 NFPA unattended-cooking 防线）。
+
+升级链（对齐 Stovyn）：判定 → 响应窗口 → 屏幕/推送 → 本地喊话 → 紧急联系人，
+每级都需人工响应才闭环；对应 actions.py 的 high/mid/low 分级处置。
 """
 from __future__ import annotations
 
@@ -15,15 +26,20 @@ import time
 from dataclasses import dataclass, replace
 
 STOVE_HOT_THRESHOLD = 0.5      # 判定「灶仍热」的置信度线
-PERSON_GRACE_SEC = 60.0        # 允许短暂离开（拿调料/接电话）
+PERSON_GRACE_SEC = 60.0        # home 模式允许短暂离开（拿调料/接电话）
+AWAY_RETURN_GRACE_SEC = 30.0   # away 模式的折返宽限（说完「我出门了」又折返关火）
+ACK_SEC = 90.0                 # 「我在这里」确认的静默时长
 HOT_DECAY_PER_MIN = 0.04       # 灶温每分钟衰减
 
 
 @dataclass
 class KitchenState:
-    stove_hot: float = 0.0                 # 0..1，随时间衰减
-    person_present: bool = True
+    mode: str = "home"                  # home | away
+    stove_hot: float = 0.0              # 0..1，随时间衰减
+    person_present: bool = True         # 人在不在厨房画面
     person_absent_since: float | None = None
+    away_since: float | None = None
+    acked_until: float = 0.0            # 「我在这里」确认窗口截止
     updated_ts: float = 0.0
 
     def evolved(self, ts: float) -> "KitchenState":
@@ -40,35 +56,52 @@ def update_state(
     stove_hot: float,
     person_present: bool,
     ts: float | None = None,
+    mode: str | None = None,
 ) -> KitchenState:
     ts = ts if ts is not None else time.time()
     st = state.evolved(ts)
+    if mode is not None and mode != st.mode:
+        st = replace(st, mode=mode,
+                     away_since=ts if mode == "away" else None)
     absent_since = st.person_absent_since
     if person_present:
         absent_since = None
     elif absent_since is None:
         absent_since = ts
     return KitchenState(
+        mode=st.mode,
         stove_hot=max(st.stove_hot, float(stove_hot)),
         person_present=person_present,
         person_absent_since=absent_since,
+        away_since=st.away_since,
+        acked_until=st.acked_until,
         updated_ts=ts,
     )
 
 
+def acknowledge(state: KitchenState, ts: float | None = None) -> KitchenState:
+    """用户确认「我在这里 / 我处理过了」。"""
+    ts = ts if ts is not None else time.time()
+    return replace(state, acked_until=ts + ACK_SEC,
+                   person_present=True, person_absent_since=None)
+
+
 def risk_level(state: KitchenState, ts: float | None = None) -> str:
-    """safe | warn | danger。danger = 灶仍热且人离开超过宽限。"""
+    """safe | warn | danger。"""
     ts = ts if ts is not None else time.time()
     st = state.evolved(ts)
+    if st.person_present and ts < st.acked_until:
+        return "safe"                       # 刚确认过，且在画面内
     hot = st.stove_hot >= STOVE_HOT_THRESHOLD
-    absent_for = 0.0
-    if st.person_absent_since is not None:
-        absent_for = max(0.0, ts - st.person_absent_since)
-    if hot and absent_for > PERSON_GRACE_SEC:
-        return "danger"
-    if hot and not st.person_present:
-        return "warn"
-    return "safe"
+    if not hot:
+        return "safe"
+    if st.mode == "away":
+        away_for = (ts - st.away_since) if st.away_since else 0.0
+        return "warn" if away_for <= AWAY_RETURN_GRACE_SEC else "danger"
+    if st.person_present:
+        return "safe"                       # 人在灶台边，正常烹饪
+    absent_for = (ts - st.person_absent_since) if st.person_absent_since else 0.0
+    return "danger" if absent_for > PERSON_GRACE_SEC else "warn"
 
 
 RISK_TO_TIER = {"danger": "high", "warn": "mid", "safe": "low"}

@@ -5,21 +5,27 @@ confidence_thresholds: {high: 0.75, mid: 0.40}
 log: ./data/events.jsonl
 
 skill_safety:
-  voice_keywords: ["我出门了", "晚安", "巡逻一下"]
+  voice_keywords: ["巡逻一下", "家里情况"]
   schedule: "22:30"
+  mode_switches:                 # 全家模式切换（核心语义：离家≠离画框）
+    away: ["我出门了", "出门了", "我走了"]
+    home: ["我回来了", "到家了"]
+    ack: ["我在这里", "处理好了", "我关火了"]   # 「我在这里」确认，人在环路
   briefing:
     schedule: "21:30"          # 每日安全简报
     persona: "向全家口语化汇报，先结论后细节"
   state:
     stove_hot_threshold: 0.5
-    person_grace_sec: 60       # 允许短暂离开
+    person_grace_sec: 60        # home 模式允许短暂离开（拿调料/接电话）
+    away_return_grace_sec: 30    # away 模式折返宽限
+    ack_sec: 90                  # 「我在这里」确认静默时长
     hot_decay_per_min: 0.04
 
 skill_cooking:
   trigger_keywords: ["今晚吃什么", "吃什么"]
   schedule: "17:30"
   max_image_side: 800          # >2000px 本地推理超时，红线
-  recipes: sentinel/recipes.json
+  recipes: kitchen/recipes.json
   confirm_low_confidence: true # 低置信项上屏请用户确认
   avoid_tags: []               # 忌口：如 ["辣", "荤"]
 

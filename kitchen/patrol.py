@@ -16,10 +16,12 @@ from .events import Event
 from .state import KitchenState, risk_level, update_state
 
 # 主作品：一块板、一个厨房机位、三个同视场目标
+# 注意语义（v3.1）：person 只回答「人在不在画框」，不回答「人是否离家」；
+# 后者由 mode(home/away) 提供，两者联合才决定风险（见 state.py）。
 KITCHEN_TARGETS = [
     {"id": "stove",     "label": "灶台",   "goal": "明火/余温/锅具干烧"},
     {"id": "sink",      "label": "水槽",   "goal": "未关紧/积水"},
-    {"id": "person",    "label": "离人",   "goal": "灶台仍热但人员离开"},
+    {"id": "person",    "label": "人在场", "goal": "确认人是否在灶台边"},
 ]
 
 # 扩展位（第二/三块板接入时启用；不靠人工搬运）
@@ -52,10 +54,11 @@ def summarize(verdicts: list[dict]) -> str:
 
 
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
-           state: KitchenState | None = None) -> dict:
+           state: KitchenState | None = None, mode: str | None = None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
-    state 传入上一轮状态时，额外计算「离人×灶热」时序风险（见 state.py）。
+    state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
+    （见 state.py）；mode="away"|"home" 可切换全家模式。
     """
     targets = targets or KITCHEN_TARGETS
     verdicts = []
@@ -84,14 +87,15 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         now = time.time()
         stove_v = next((v for v in verdicts if v.get("target_label") == "灶台"),
                        {"normal": True, "hazards": []})
-        person_v = next((v for v in verdicts if v.get("target_label") == "离人"),
+        person_v = next((v for v in verdicts if v.get("target_label") == "人在场"),
                         {"normal": True, "hazards": []})
         stove_hot = 0.0 if stove_v.get("normal", True) else max(
             (h.get("score", 0.0) for h in stove_v.get("hazards", [])), default=0.0)
         present = bool(person_v.get("normal", True))
-        new_state = update_state(state, stove_hot, present, ts=now)
+        new_state = update_state(state, stove_hot, present, ts=now, mode=mode)
         report["risk"] = risk_level(new_state, ts=now)
-        report["state"] = {"stove_hot": round(new_state.stove_hot, 3),
+        report["state"] = {"mode": new_state.mode,
+                           "stove_hot": round(new_state.stove_hot, 3),
                            "person_present": new_state.person_present}
     return report
 

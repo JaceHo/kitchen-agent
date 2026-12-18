@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sentinel.cooking import DEFAULT_API, DEFAULT_MODEL, recognize_ingredients
+from kitchen.cooking import DEFAULT_API, DEFAULT_MODEL, recognize_ingredients
 
 FIX = Path(__file__).resolve().parent / "fixtures"
 

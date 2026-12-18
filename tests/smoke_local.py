@@ -5,10 +5,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sentinel.actions import DEFAULT_SINKS, run
-from sentinel.events import Event, append_event
-from sentinel.patrol import patrol
-from sentinel.vision import analyze_image
+from kitchen.actions import DEFAULT_SINKS, run
+from kitchen.events import Event, append_event
+from kitchen.patrol import patrol
+from kitchen.vision import analyze_image
 
 IMG = sys.argv[1] if len(sys.argv) > 1 else \
     str(Path.home() / "cowork/scratch/pinecam-spark/prototype/scene.jpg")

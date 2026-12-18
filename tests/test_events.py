@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sentinel.events import Event, append_event, verify_chain
+from kitchen.events import Event, append_event, verify_chain
 
 LOG = "/tmp/homesentry-test-chain.jsonl"
 
