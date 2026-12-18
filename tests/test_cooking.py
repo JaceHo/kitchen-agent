@@ -41,6 +41,19 @@ def test_inventory_questions_excludes_seen():
     assert "冰箱" in blob or "柜子" in blob, blob
 
 
+def test_inventory_main_ingredient_first():
+    # 主材优先：第一问必须出主材（决定吃什么方向），而不是配菜
+    qs = inventory_questions([])
+    mains = ["五花肉", "猪里脊", "牛肉", "鸡肉", "鸡翅", "排骨", "鸡蛋", "豆腐"]
+    assert any(m in qs[0] for m in mains), qs[0]
+
+
+def test_inventory_cooccurrence_driven():
+    # 见过西红柿 -> 第一问必含与它共现的食材（缺什么问什么），而非固定序凑巧
+    qs = inventory_questions(["西红柿"])
+    assert "鸡蛋" in qs[0] or "牛腩" in qs[0], qs[0]
+
+
 def test_merge_inventory_dedup():
     merged = merge_inventory(["西红柿", "鸡蛋"], ["鸡蛋", "土豆"])
     assert merged == ["西红柿", "鸡蛋", "土豆"], merged

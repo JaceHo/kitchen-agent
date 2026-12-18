@@ -148,24 +148,51 @@ def _norm(s: str) -> str:
 # 盘点两通道：① 固定机位抓拍台面可见食材；② 全双工语音问盲区
 # （冰箱/橱柜内部不在视场，靠 MiniCPM-o 对话补足，代价敏感）。
 
-STAPLE_ITEMS = [
-    "鸡蛋", "西红柿", "土豆", "青椒", "豆腐", "五花肉", "猪里脊",
-    "鸡翅", "排骨", "牛肉", "鸡肉", "胡萝卜", "洋葱", "米饭",
-    "青菜", "小葱", "紫菜", "木耳", "黄瓜", "韭菜", "蒜薹", "豆角", "花生",
+# 盘点策略：主材优先（决定「吃哪个方向的菜」），配菜次之，主食最后。
+# 不需要穷举库存——48 道模板 needs 均值≈2~3 样，命中任一道 100% 即闭环。
+STAPLE_GROUPS = [
+    ("主材", ["五花肉", "猪里脊", "牛肉", "鸡肉", "鸡翅", "排骨",
+              "鸡蛋", "豆腐"]),
+    ("配菜", ["西红柿", "土豆", "青椒", "胡萝卜", "洋葱", "青菜",
+              "黄瓜", "韭菜", "蒜薹", "豆角", "木耳", "紫菜", "小葱", "花生"]),
+    ("主食", ["米饭"]),
 ]
+
+
+def _priority_pool(seen: list[str]) -> list[str]:
+    """共现驱动的盘点优先级：先问「与已见食材能组成某道菜」的食材。
+
+    实测教训：固定顺序 + 2×3 窗口下，「台面只有西红柿+鸡蛋」的最常见
+    组合反而问不到鸡蛋。改为从 recipes.json 反查共现（缺什么问什么），
+    没有已见线索时退化为「主材 > 配菜 > 主食」分组序。
+    """
+    seen_norm = {_norm(x) for x in seen}
+    cooccur: dict[str, int] = {}
+    for r in load_recipes():
+        needs = [_norm(x) for x in r["needs"]]
+        if any(n in seen_norm for n in needs):
+            for n in needs:
+                if n not in seen_norm:
+                    cooccur[n] = cooccur.get(n, 0) + 1
+    front = [n for n, _ in sorted(cooccur.items(), key=lambda kv: -kv[1])]
+    front_norm = set(front)
+    back = [x for _, g in STAPLE_GROUPS for x in g
+            if _norm(x) not in seen_norm and _norm(x) not in front_norm]
+    return front + back
 
 
 def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
                         per_q: int = 3) -> list[str]:
-    """生成盘点问句：挑还没见过的关键食材，每问含 per_q 样，最多 max_q 问。
+    """生成盘点问句：共现优先、挑没见过的，每问含 per_q 样，最多 max_q 问。
 
-    实测约束：轮次越多越烦，2 问 × 3 样是家庭场景的容忍上限。
+    实测约束：轮次越多越烦，2 问 × 3 样是家庭场景的容忍上限；
+    故盘点目标定为「命中一道菜所需的最小充分集」，而非库存普查。
     """
-    seen_norm = {_norm(x) for x in (seen or [])}
-    rest = [x for x in STAPLE_ITEMS if _norm(x) not in seen_norm]
+    seen = [str(x) for x in (seen or []) if str(x).strip()]
+    pool = _priority_pool(seen)
     qs = []
-    for i in range(0, min(len(rest), max_q * per_q), per_q):
-        items = rest[i:i + per_q]
+    for i in range(0, min(len(pool), max_q * per_q), per_q):
+        items = pool[i:i + per_q]
         if len(items) == 1:
             qs.append(f"家里还有{items[0]}吗？")
         else:
