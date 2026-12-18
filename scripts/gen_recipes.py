@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""批量生成菜谱候选（一次性工具；产物落 ~/cowork/scratch/kitchen-agent/candidates.jsonl，
-由 validate_recipes.py 校验后合入 kitchen/recipes.json）。
+"""⚠ 已弃用（2026-12-18，用户裁决「random 菜谱 no do not」）：
+本脚本让模型凭空编菜、步骤用模板骨架合成（synth_steps），步骤可信度不足；
+真实菜谱来源化请改用 scripts/fetch_recipes.py（下载真实 UGC 文本 → 只做结构化抽取）。
+保留本文件仅作 coverage 覆盖算法的参考实现，不要再向 recipes.json 合入其产物。
 
-走本地 llama.cpp :8081 文本 completion。策略：目标食材驱动——
-每批让模型优先补「当前覆盖最弱」的池内食材，直到总数达标或 coverage pass。
-断点续跑：已写入 candidates.jsonl 的批次不重生成。
+（原说明）批量生成菜谱候选，走本地 llama.cpp :8081 文本 completion。
+策略：目标食材驱动——每批让模型优先补「当前覆盖最弱」的池内食材。
 """
 from __future__ import annotations
 
@@ -159,7 +160,7 @@ def main() -> int:
                     names.add(_norm(r["name"]))
     print(f"[gen] 起点 {len(merged)} 道", flush=True)
 
-    empty_rounds = 0
+    blacklisted: set[str] = set()   # 本跑中连续产不出候选的食材，跳过换下一批
     while len(merged) < args.target:
         stats = coverage_stats(merged)
         if stats["pass"]:
@@ -170,7 +171,11 @@ def main() -> int:
             for n in {_norm(x) for x in r["needs"]}:
                 counts[n] = counts.get(n, 0) + 1
         pool = [x for g in COMMON_INGREDIENTS.values() for x in g]
-        weakest = sorted(pool, key=lambda p: counts.get(_norm(p), 0))
+        weakest = [p for p in sorted(pool, key=lambda p: counts.get(_norm(p), 0))
+                   if _norm(p) not in blacklisted]
+        if not weakest:
+            print("[gen] 可尝试食材全部拉黑仍不 pass，停止", flush=True)
+            break
         targets = weakest[:8]
         whitelist = targets + [p for p in weakest[8:20]] + _STAPLES
         seen_wl = set()
@@ -187,10 +192,9 @@ def main() -> int:
                 names.add(_norm(r["name"]))
                 added += 1
         print(f"[gen] 本批 +{added}（解析到 {len(new)}）", flush=True)
-        empty_rounds = empty_rounds + 1 if added == 0 else 0
-        if empty_rounds >= 2:
-            print("[gen] 连续空批次×2，停止", flush=True)
-            break
+        if added == 0:
+            blacklisted.update(_norm(t) for t in targets)
+            print(f"[gen] 空批次：{targets} 本轮拉黑，换下一批最弱", flush=True)
     st = coverage_stats(merged)
     print(f"[gen] 结束 total={len(merged)} ratio={st['ratio']} underused={len(st['underused'])}",
           flush=True)

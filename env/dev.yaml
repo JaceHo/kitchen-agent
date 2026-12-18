@@ -1,0 +1,27 @@
+# dev · Mac 本机模仿环境（默认 profile，KITCHEN_ENV=dev）
+profile: dev
+description: >
+  Mac 上模仿板端：真模型本地推理（llama.cpp :8081），测试夹具帧当摄像头，
+  console sink 代替扬声器/屏幕/推送；日志与真机证据链隔离。
+model:
+  api_base: http://127.0.0.1:8081/v1/chat/completions
+  models_endpoint: http://127.0.0.1:8081/v1/models
+  model: MiniCPM-V-4_6-Q4_K_M.gguf
+  max_image_side: 800          # >2000px 本地推理超时，红线（config.example 同口径）
+camera:
+  kind: fixture                # 夹具静态帧 = 相机替身
+  frames_dir: tests/fixtures
+sinks:
+  voice: console
+  screen: console
+  push: none
+notify:
+  channel: none                # dev 不推送
+log: ./data/events.dev.jsonl   # 与真机 events.jsonl 隔离，防污染证据链
+state:
+  stove_hot_threshold: 0.5
+  person_grace_sec: 60
+  away_return_grace_sec: 30
+  ack_sec: 90
+recipes: kitchen/recipes.json
+secrets_required: []           # dev 无需密钥

@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""真实菜谱来源化（2026-12-18 立，替代「模型随机生成」路径）。
+
+问题背景：gen_recipes.py 让模型凭空编菜、步骤用模板骨架合成——步骤不可信，
+用户明确否决（「random 菜谱 no do not」「steps correct or wrong??」）。
+
+本脚本改为**下载真实 UGC 菜谱文本 → 本地模型只做结构化抽取**（不发明菜色、
+不编步骤）：
+- 源：HuggingFace `wh1223/Chinese_Recipe_small`（cookery1.csv：菜名 + 一段式做法，
+  2501 行 / 51 道唯一菜，同一菜约 50 条 UGC 变体）。经 hf-mirror 镜像下载。
+  ⚠ license 未标注：仅作开发/演示用途，来源与取用日期记录在 docs/COOKING-SKILL.md。
+- 选本：同一道菜的多条文本里，选「信号最强」的一条（数字/量词多、长度居中），
+  确定性规则，可复算。
+- 抽取：本地 llama.cpp 文本补全，提示压到 ~300 字；输出截断时用「逐 '}' 回切」
+  兜底解析（实测 reasoning 会吃满 token）。
+- 合入：产物交 validate_recipes.py 同一套规则（needs⊆食材池、steps 3~8、
+  coverage≥95% 且每样≥2 道），--write 才落盘。
+
+用法：
+    python3 scripts/fetch_recipes.py --limit 5        # 试跑前 N 道，看质量
+    python3 scripts/fetch_recipes.py                  # 全量 51 道
+    python3 scripts/validate_recipes.py --candidates ~/cowork/scratch/kitchen-agent/candidates.real.jsonl --write
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from kitchen.cooking import COMMON_INGREDIENTS, _norm  # noqa: E402
+
+POOL = [x for g in COMMON_INGREDIENTS.values() for x in g]
+
+# 别名归一（显式、可审计）：文本里的叫法 → 池内标准名
+ALIAS = {"白苦瓜": "苦瓜"}
+POOL_NORM = {_norm(x) for x in POOL}
+
+API = "http://127.0.0.1:8081/v1/chat/completions"
+MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+SRC_URL = ("https://hf-mirror.com/datasets/wh1223/Chinese_Recipe_small"
+           "/resolve/main/cookery1.csv")
+CSV_PATH = Path.home() / "cowork/scratch/kitchen-agent/cookery1.csv"
+OUT = Path.home() / "cowork/scratch/kitchen-agent/candidates.real.jsonl"
+TAGS_OK = ["家常", "快", "下饭", "素", "辣", "甜酸", "汤", "炖菜", "蒸", "早餐"]
+
+# needs 不走模型：实测小模型会虚构食材（「清蒸多宝鱼」抽出五花肉/猪肝）。
+# 改为本地关键词命中（文本∪菜名 ∩ 常见食材池），零幻觉、可复算；
+# 模型只负责它擅长的文本改写：拆步骤 + 估时 + 打标签。
+PROMPT = (
+    "把下面的菜谱步骤文本结构化为 JSON："
+    '{{"name":"菜名","steps":["分步操作"],"mins":总耗时,"tags":["标签"]}}\n'
+    "规则：steps 按操作顺序拆成 3~8 步，每步一句话，**不得新增文本没有的操作**；"
+    "mins 估总耗时 5~60 整数；"
+    f"tags 只能从 {('、'.join(TAGS_OK))} 选，≤2 个。只输出 JSON。\n\n"
+    "菜名：{name}\n步骤文本：{text}")
+
+
+def ask(prompt: str, max_tokens: int, temperature: float) -> str:
+    # enable_thinking=False：实测关思考后单次 1-2s（开者 8-9s 且常被 reasoning 吃满 token）
+    body = {"model": MODEL, "temperature": temperature, "max_tokens": max_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": prompt}]}
+    req = urllib.request.Request(API, data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        return json.load(resp)["choices"][0]["message"].get("content") or ""
+
+
+def salvage(text: str) -> dict | None:
+    """从可能被 token 截断的输出里切出完整 JSON 对象。"""
+    s = text.strip()
+    for fence in ("```json", "```"):
+        if s.startswith(fence):
+            s = s[len(fence):].strip()
+    if s.endswith("```"):
+        s = s[:-3].strip()
+    start = s.find("{")
+    if start < 0:
+        return None
+    try:
+        return json.loads(s[start:])
+    except json.JSONDecodeError:
+        pass
+    for cut in reversed([m.start() for m in re.finditer(r"}", s)]):
+        try:
+            return json.loads(s[start:cut + 1])
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def pick_texts(rows: list[list[str]]) -> dict[str, str]:
+    """同一菜名的多条 UGC 文本里确定性选一条：信号分（数字+量词命中）高、长度居中。"""
+    by_name: dict[str, list[str]] = {}
+    for r in rows:
+        if len(r) < 2 or not r[0].strip() or not r[1].strip():
+            continue
+        name = r[0].strip()
+        if name.lower().startswith("column"):
+            continue  # CSV 表头
+        by_name.setdefault(name, []).append(r[1].strip())
+    picked = {}
+    for name, texts in by_name.items():
+        def signal(t: str) -> tuple:
+            sig = len(re.findall(r"\d|[克勺毫升分钟根片个]", t))
+            med = sorted(len(x) for x in texts)[len(texts) // 2]
+            return (-sig, abs(len(t) - med))
+        picked[name] = sorted(texts, key=signal)[0]
+    return picked
+
+
+def _bigrams(s: str) -> set[str]:
+    return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) > 1 else set()
+
+
+def _dice(a: str, b: str) -> float:
+    A, B = _bigrams(a), _bigrams(b)
+    if not A or not B:
+        return 0.0
+    return 2 * len(A & B) / (len(A) + len(B))
+
+
+def structure(name: str, text: str) -> dict | None:
+    # ① needs：本地关键词命中，绝不让模型经手（防虚构食材）
+    blob = name + text
+    needs, seen = [], set()
+    for p in sorted(POOL, key=len, reverse=True):          # 长名优先，防「鸡」类短串误中
+        if _norm(p) in seen:
+            continue
+        if p in blob or any(alias in blob for alias, std in ALIAS.items()
+                           if std == p):
+            seen.add(_norm(p))
+            needs.append(p)
+    needs = needs[:5]
+    if not needs:
+        return None                                            # 池外菜：拒收（宁缺勿编）
+    # 子串去重：「胡萝卜」命中后「萝卜」不再算（防短名误中长名）
+    needs = [a for a in needs if not any(a != b and a in b for b in needs)]
+
+    # ② steps/mins/tags：模型只做文本改写
+    prompt = PROMPT.format(name=name, text=text)
+    for temp, mt in ((0.1, 900), (0.0, 1400), (0.3, 1800)):
+        d = salvage(ask(prompt, max_tokens=mt, temperature=temp))
+        if isinstance(d, dict) and d.get("name") and d.get("steps"):
+            steps = [str(s).strip() for s in d["steps"]
+                     if str(s).strip()][:8]
+            if not (3 <= len(steps) <= 8):
+                continue
+            # 步骤漂移防线：拆步是改写、不是创作；与原文大字节重合度过低 = 串行，拒收
+            if _dice("".join(steps), text) < 0.20:
+                continue
+            try:
+                mins = int(d.get("mins", 15))
+            except (TypeError, ValueError):
+                mins = 15
+            tags = [t for t in (d.get("tags") or ["家常"])
+                    if t in TAGS_OK][:2] or ["家常"]
+            timers = []
+            for i, s in enumerate(steps, 1):
+                m = re.search(r"(\d+)\s*分钟", s)
+                if m:
+                    timers.append({"at": i, "sec": int(m.group(1)) * 60})
+            return {"name": str(d["name"]).strip(), "needs": needs,
+                    "steps": steps, "mins": min(max(mins, 3), 180),
+                    "tags": tags, "timers": timers,
+                    "_src": "cookery1.csv"}
+    return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=0, help="只处理前 N 道（试跑）")
+    ap.add_argument("--out", default=str(OUT))
+    args = ap.parse_args()
+
+    if not CSV_PATH.exists():
+        print(f"[fetch] 下载源数据 → {CSV_PATH}", flush=True)
+        CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve(SRC_URL, CSV_PATH)
+
+    rows = list(csv.reader(io.open(CSV_PATH, encoding="utf-8-sig")))
+    picked = pick_texts(rows)
+    names = sorted(picked)
+    if args.limit:
+        names = names[:args.limit]
+    print(f"[fetch] 源 {len(rows)} 行 / 唯一菜 {len(picked)} 道，本次处理 {len(names)}",
+          flush=True)
+
+    out_path = Path(args.out)
+    done = set()
+    if out_path.exists():
+        for line in out_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                done.add(_norm(json.loads(line)["name"]))
+        print(f"[fetch] 已有候选 {len(done)} 道，跳过", flush=True)
+
+    ok = fail = 0
+    with out_path.open("a", encoding="utf-8") as fh:
+        for i, name in enumerate(names, 1):
+            if _norm(name) in done:
+                continue
+            d = structure(name, picked[name])
+            if d is None:
+                fail += 1
+                print(f"[fetch] {i}/{len(names)} {name} ✗（解析失败）", flush=True)
+                continue
+            fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+            ok += 1
+            print(f"[fetch] {i}/{len(names)} {name} ✓ needs={d['needs']}",
+                  flush=True)
+    print(f"[fetch] 结束：成功 {ok}，失败 {fail} → {out_path}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

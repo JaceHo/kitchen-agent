@@ -55,7 +55,7 @@
 | R3 ✅ | `PITCH.md` §3 已补物理联动扩展位（电磁可演示 / 燃气不承诺） | 已完成 | 口径诚实可守 |
 | R4 ✅ | `kitchen/replay.py` 事件回放器已落地（dry-run 重放 + 哈希链复核，+2 单测） | 已完成 | 「过程可查」最直观物证 + 无板演示兜底 |
 | R5 ✅ | `COOKING-SKILL.md` §八 SOTA 对照段已加 | 已完成 | 防「为什么不做自动库存」之问 |
-| R6 ✅ | `SUBMISSION-CHEATSHEET.md` 一页纸速查（96.2% / 37 tests / 撞车结论 / 隐私口径） | 已完成 | 申请问卷直接粘贴 |
+| R6 ✅ | `SUBMISSION-CHEATSHEET.md` 一页纸速查（82 道菜 / 37 tests / 撞车结论 / 隐私口径） | 已完成 | 申请问卷直接粘贴 |
 
 ## 五、明确不做（防 scope creep）
 

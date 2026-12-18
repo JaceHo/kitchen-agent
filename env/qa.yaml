@@ -1,0 +1,34 @@
+# qa · 松果CAM 实机演进环境（KITCHEN_ENV=qa）
+profile: qa
+description: >
+  真实设备：CPM Harness 摄像头/麦克风/扬声器/触摸屏；判定走官方 MAP API；
+  推送上线。板到后按 docs/DEPLOY.md 过 preflight 再切本 profile。
+device:
+  ssh: ${PINECAM_SSH:-root@pinecam.local}   # 占位，板到后填实测地址（DEPLOY.md §3）
+  app_dir: /maixapp/kitchen-agent            # 复制成新应用，不动预装（DEPLOY.md §2）
+  busy_lock: /maixapp/modelbest/run/busy     # 使用相机/麦克风/模型期间写进程号，结束删除
+  ntp_required: true                         # 首个事件前必须时钟同步（证据链时间戳依赖）
+model:
+  api_base: ${MAP_API_BASE}                  # 官方平台端点，环境变量注入，不入库
+  model: ${MAP_MODEL}                        # 平台侧模型名
+  max_image_side: 800
+camera:
+  kind: cpm_harness
+  close_before_call: true                    # 拍完先 close() 再请求模型，否则 AX_POOL（DEPLOY.md §2）
+sinks:
+  voice: voxcpm2                             # VoxCPM2 合成 + 扬声器
+  screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
+  push: wxpusher
+notify:
+  channel: serverchan
+log: ./data/events.jsonl                     # 正式证据链（须 NTP 同步后开写）
+state:
+  stove_hot_threshold: 0.5
+  person_grace_sec: 60
+  away_return_grace_sec: 30
+  ack_sec: 90
+recipes: kitchen/recipes.json
+secrets_required:
+  - WX_SENDKEY                              # Server酱 key，仅环境变量
+deploy_script: scripts/deploy_qa.sh
+preflight_doc: docs/DEPLOY.md

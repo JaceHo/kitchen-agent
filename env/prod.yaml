@@ -1,0 +1,29 @@
+# prod · 评审演示冻结环境（KITCHEN_ENV=prod）
+profile: prod
+description: >
+  提交/评审口径的冻结配置：阈值、状态机参数、话术出处全部锁定；禁 OTA；
+  断网降级策略显式。用于生成 DEMO 视频、现场演示与评委问答，不在 prod 上改代码。
+lock:
+  thresholds: {high: 0.75, mid: 0.40}        # 与 kitchen/actions.py HIGH/MID 一致（verify_env 校验）
+  state:                                     # 与 env/dev、env/qa 必须逐字一致
+    stove_hot_threshold: 0.5
+    person_grace_sec: 60
+    away_return_grace_sec: 30
+    ack_sec: 90
+  privacy_claims: docs/PITCH.md              # 隐私口径唯一出处（§0.1），改动即视为口径变更
+demo:
+  script: docs/DEMO-SCRIPT.md
+  golden_shots:
+    - skill2_decide_before_cooking           # 盘点→推荐→拿菜（决策时序红线）
+    - skill1_away_danger_push                # away+灶热 danger 处置 + 远程推送
+    - architecture_one_body_many_skills     # 一机双专家常驻形态
+fallbacks:
+  offline: 本地状态机 + 屏幕告警，判定降级 unknown 转人工（DEPLOY.md §5）
+  harness_unavailable: PicoClaw 文本向兜底（DEPLOY.md §5）
+ota: disabled                                # 演示窗口内禁 OTA（busy 锁 + 人工确认）
+notify:
+  channel: serverchan
+log: ./data/events.jsonl
+recipes: kitchen/recipes.json
+secrets_required:
+  - WX_SENDKEY

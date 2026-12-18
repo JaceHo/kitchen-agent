@@ -16,6 +16,8 @@ import re
 import urllib.request
 from pathlib import Path
 
+from . import settings
+
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 
@@ -103,8 +105,8 @@ def _ask_vision(path: str, prompt: str, api: str, model: str,
 
 def recognize_ingredients(
     path: str,
-    api: str = DEFAULT_API,
-    model: str = DEFAULT_MODEL,
+    api: str | None = None,
+    model: str | None = None,
     prompt: str = PROMPT_RECOGNIZE,
     timeout: int = 300,
 ) -> dict:
@@ -113,6 +115,8 @@ def recognize_ingredients(
     两段姿态：默认失败（空内容/坏 JSON）后换严格短提示+低温重试一次。
     实测证据见 docs/EVAL.md。
     """
+    api = api or settings.get("model.api_base", DEFAULT_API)
+    model = model or settings.get("model.model", DEFAULT_MODEL)
     attempts = [(prompt, 0.2, 900), (PROMPT_RECOGNIZE_STRICT, 0.0, 400)]
     last_raw = ""
     for p, temp, mt in attempts:
@@ -278,8 +282,8 @@ def merge_inventory(*lists: list[str]) -> list[str]:
     return out
 
 
-def inventory_from_photos(paths: list[str], recognize=None, api: str = DEFAULT_API,
-                          model: str = DEFAULT_MODEL,
+def inventory_from_photos(paths: list[str], recognize=None, api: str | None = None,
+                          model: str | None = None,
                           prompt: str = PROMPT_RECOGNIZE) -> dict:
     """多张照片批量盘点（视觉主通道）：每帧独立识别，归一化去重合并。
 
@@ -289,6 +293,8 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str = DEFAULT_A
     不阻断其余帧（failed 计数上交，不伪造缺失信息）。
     """
     recognize = recognize or recognize_ingredients
+    api = api or settings.get("model.api_base", DEFAULT_API)
+    model = model or settings.get("model.model", DEFAULT_MODEL)
     out: list[str] = []
     failed = 0
     for p in paths:

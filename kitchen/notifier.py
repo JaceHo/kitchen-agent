@@ -16,6 +16,8 @@ import json
 import os
 import urllib.request
 
+from . import settings
+
 TIMEOUT = 5
 
 
@@ -29,7 +31,8 @@ def _post(url: str, payload: dict, timeout: int = TIMEOUT) -> int:
 
 def send_wechat(channel: str | None = None, title: str = "", content: str = "") -> bool:
     """投递一条微信推送；True=通道接受，False=未配置/失败（从不抛出）。"""
-    channel = channel or os.environ.get("WX_CHANNEL", "")
+    channel = (channel or os.environ.get("WX_CHANNEL")
+               or str(settings.get("notify.channel", "") or ""))
     try:
         if channel == "serverchan":
             key = os.environ.get("WX_SENDKEY", "")

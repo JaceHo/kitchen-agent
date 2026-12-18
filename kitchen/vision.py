@@ -11,6 +11,8 @@ import json
 import re
 import urllib.request
 
+from . import settings
+
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 
@@ -36,12 +38,17 @@ _CONF_MAP = {"高": 0.9, "中": 0.6, "低": 0.3}
 
 def analyze_image(
     path: str,
-    api: str = DEFAULT_API,
-    model: str = DEFAULT_MODEL,
+    api: str | None = None,
+    model: str | None = None,
     prompt: str = PROMPT,
     timeout: int = 120,
 ) -> dict:
-    """返回 {"scene":..., "hazards":[...], "normal":bool, "summary":...}。"""
+    """返回 {"scene":..., "hazards":[...], "normal":bool, "summary":...}。
+
+    未显式传参时按 KITCHEN_ENV（dev/qa/prod）取 model.api_base / model.model。
+    """
+    api = api or settings.get("model.api_base", DEFAULT_API)
+    model = model or settings.get("model.model", DEFAULT_MODEL)
     b64 = base64.b64encode(open(path, "rb").read()).decode()
     body = {
         "model": model,

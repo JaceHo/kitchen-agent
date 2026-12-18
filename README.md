@@ -50,7 +50,7 @@
 | `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证 → 灶热证据（无证据报 unknown） |
 | `kitchen/audio.py` | 麦克风通道接口与频谱兜底（板端接 MiniCPM-o/轻量 VAD） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + `inventory_questions`/`merge_inventory` 盘点 + `CookSession` 交互状态机 |
-| `kitchen/recipes.json` | 本地菜谱模板库（48 道，确定性检索，不靠模型自由发挥） |
+| `kitchen/recipes.json` | 本地菜谱库（82 道：真实 UGC 结构化 + 人工策展；确定性检索，不靠模型自由发挥）。来源化流程见 `scripts/fetch_recipes.py` 与 `docs/COOKING-SKILL.md` §九 |
 | `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成 |
 | `kitchen/state.py` | 双模式跨帧状态机（本版核心修正） |
 | `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
@@ -76,7 +76,7 @@ python3 -c "from kitchen.cooking import recommend; print(recommend(['西红柿',
 ## 已知限制（诚实清单）
 
 - 识别样本小（3 张公开图），现场准确率待板到复测；
-- 菜谱库 48 道上限，极约束场景退化为固定套路兜底；
+- 菜谱库 82 道上限；完全匹配覆盖 49/82、演示高频 20 样全 ≥2 道，其余部分匹配兜底（`python3 scripts/coverage_report.py`）；极约束场景不出新菜；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
 - 安全线只做辅助留痕，不能替代燃气报警器与法定检查。

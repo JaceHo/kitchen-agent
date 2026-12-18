@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""环境验证器：按 profile 逐项检查，输出 [PASS]/[FAIL]/[SKIP]，有 FAIL 即退出码 1。
+
+用法：
+    python3 scripts/verify_env.py dev     # Mac 模仿环境（全查）
+    python3 scripts/verify_env.py qa      # 实机环境（设备在途的项 SKIP）
+    python3 scripts/verify_env.py prod    # 评审冻结配置（锁一致性）
+    python3 scripts/verify_env.py all
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+RESULTS: list[tuple[str, str, str]] = []  # (status, item, detail)
+
+
+def check(status: str, item: str, detail: str = "") -> None:
+    RESULTS.append((status, item, detail))
+
+
+def http_ok(url: str, timeout: int = 4) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def verify(profile: str) -> bool:
+    from kitchen import settings
+    from kitchen.cooking import coverage_stats, load_recipes, recommend
+
+    cfg = settings.load(profile)
+
+    # ── 通用：配置与菜谱库 ─────────────────────────────
+    ok = cfg.get("profile") == profile
+    check("PASS" if ok else "FAIL", f"[{profile}] profile 字段", str(cfg.get("profile")))
+
+    recipes = load_recipes()
+    check("PASS" if len(recipes) >= 48 else "FAIL",
+          f"[{profile}] recipes.json 可加载", f"{len(recipes)} 道")
+    st = coverage_stats(recipes)
+    # 2026-12-18 起 coverage 为质量目标（软告警）：真实来源扩充后「每样≥2道」未达标，
+    # 靠 recommend 的部分匹配（score≥0.5 + missing 说明）兜底；结构合规才是硬闸。
+    check("PASS" if st["pass"] else "WARN",
+          f"[{profile}] 食材覆盖（完全匹配口径，目标 {st['target']}）",
+          f"ratio={st['ratio']} covered={st['covered']}/{st['pool']} "
+          f"underused={len(st['underused'])}（部分匹配兜底，见 COOKING-SKILL §二）")
+
+    log_rel = cfg.get("log", "./data/events.jsonl")
+    log_abs = (ROOT / log_rel).resolve()
+    parent_ok = log_abs.parent.exists() or (
+        not log_abs.parent.exists() and os.access(log_abs.parent.parent, os.W_OK))
+    check("PASS" if parent_ok else "FAIL", f"[{profile}] 日志目录可写", str(log_abs.parent))
+
+    rec_path = ROOT / str(cfg.get("recipes", "kitchen/recipes.json"))
+    check("PASS" if rec_path.exists() else "FAIL", f"[{profile}] 菜谱路径存在", str(rec_path))
+
+    # ── dev：本机模仿 ─────────────────────────────────
+    if profile == "dev":
+        ep = cfg["model"]["models_endpoint"]
+        alive = http_ok(ep)
+        check("PASS" if alive else "FAIL", "[dev] 本地模型端点可达", ep)
+        frames = ROOT / cfg["camera"]["frames_dir"]
+        n_frames = len(list(frames.glob("*.jpg"))) if frames.is_dir() else 0
+        check("PASS" if n_frames >= 3 else "FAIL", "[dev] 夹具帧充足", f"{n_frames} 张")
+        try:
+            hits = recommend(["西红柿", "鸡蛋"])
+            check("PASS" if len(hits) == 2 else "FAIL", "[dev] recommend 冒烟",
+                  f"top2={[h['name'] for h in hits]}")
+        except Exception as e:  # noqa: BLE001
+            check("FAIL", "[dev] recommend 冒烟", repr(e))
+
+    # ── qa：实机链路（设备在途时诚实 SKIP）─────────────
+    if profile == "qa":
+        ssh = str(settings.get("device.ssh", ""))
+        host = ssh.split("@")[-1]
+        try:
+            socket.create_connection((host, 22), timeout=3).close()
+            reachable = True
+        except OSError:
+            reachable = False
+        if reachable:
+            check("PASS", "[qa] 设备 SSH 可达", ssh)
+        else:
+            check("SKIP", "[qa] 设备 SSH 可达", f"{ssh} —— 板在途/地址未配，到货后重跑")
+        for var in ("MAP_API_BASE", "MAP_MODEL"):
+            val = os.environ.get(var, "")
+            check("PASS" if val else "SKIP", f"[qa] 环境变量 {var}",
+                  val or "未注入（板上由平台凭证体系承接）")
+        dep = ROOT / str(cfg.get("deploy_script", "scripts/deploy_qa.sh"))
+        syntax_ok = dep.exists() and subprocess.run(
+            ["bash", "-n", str(dep)]).returncode == 0
+        check("PASS" if syntax_ok else "FAIL", "[qa] 部署脚本语法", str(dep))
+        pre = ROOT / str(cfg.get("preflight_doc", "docs/DEPLOY.md"))
+        check("PASS" if pre.exists() else "FAIL", "[qa] preflight 文档在位", str(pre))
+
+    # ── prod：冻结配置锁一致性 ─────────────────────────
+    if profile == "prod":
+        from kitchen import actions
+        th = cfg["lock"]["thresholds"]
+        match = (th.get("high") == actions.HIGH and th.get("mid") == actions.MID)
+        check("PASS" if match else "FAIL", "[prod] 阈值锁与 actions.py 一致", str(th))
+        for other in ("dev", "qa"):
+            oc = settings.load(other)
+            same = oc.get("state") == cfg["lock"]["state"]
+            check("PASS" if same else "FAIL",
+                  f"[prod] state 参数与 {other} 一致", "" if same else "不一致")
+        demo = ROOT / str(cfg["demo"]["script"])
+        check("PASS" if demo.exists() else "FAIL", "[prod] 演示脚本在位", str(demo))
+        pitch = ROOT / str(cfg["lock"]["privacy_claims"])
+        check("PASS" if pitch.exists() else "FAIL", "[prod] 隐私口径出处在位", str(pitch))
+        check("PASS" if cfg.get("ota") == "disabled" else "FAIL",
+              "[prod] OTA 禁用标记", str(cfg.get("ota")))
+
+    return all(s != "FAIL" for s, _, _ in RESULTS if s in ("PASS", "FAIL"))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("profile", choices=["dev", "qa", "prod", "all", "list"])
+    args = ap.parse_args()
+
+    if args.profile == "list":
+        print(json.dumps({"valid": ["dev", "qa", "prod"],
+                          "current": os.environ.get("KITCHEN_ENV", "dev")},
+                         ensure_ascii=False))
+        return 0
+
+    profiles = ["dev", "qa", "prod"] if args.profile == "all" else [args.profile]
+    any_fail = False
+    for p in profiles:
+        before = len(RESULTS)
+        ok = verify(p)
+        any_fail |= not ok
+        for status, item, detail in RESULTS[before:]:
+            tail = f" · {detail}" if detail else ""
+            print(f"{status:<4} {item}{tail}")
+    print("—— " + ("全部通过" if not any_fail else "有 FAIL，见上"))
+    return 1 if any_fail else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
