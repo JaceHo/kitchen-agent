@@ -350,6 +350,10 @@ class CookSession:
                 "done": False, "step": None}
 
     def next(self) -> dict:
+        if self.done:
+            # 探针 T6：完成后又 next/switch 进来 = 用户回头重做某步，会话应复活；
+            # 旧实现 done 永锁死、status 出现「做到第1步 + done」的自相矛盾读数。
+            self.done = False
         if self.idx >= len(self.steps):
             self.done = True
             msg = f"{dish_name(self.dish)}做好了，趁热吃。"
