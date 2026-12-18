@@ -4,8 +4,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kitchen.cooking import (CookSession, inventory_from_photos, inventory_questions,
-                            merge_inventory, parse_json_loose, recommend)
+from kitchen.cooking import (CookSession, _jaccard, inventory_from_photos,
+                            inventory_questions, load_recipes, merge_inventory,
+                            parse_json_loose, recommend)
 
 
 def test_parse_loose_fixes_broken_json():
@@ -81,6 +82,37 @@ def test_inventory_from_photos_merges_and_tolerates_failure():
     assert r["failed"] == 1 and r["sources"] == 4, r
 
 
+def test_recommend_diversity_no_dup_pair():
+    # 「撞车」去重：top2 不许是同一食材组合的两个名字（Jaccard>0.6 跳过后补位）
+    fake = [
+        {"name": "菜A", "needs": ["西红柿", "鸡蛋"], "steps": ["1", "2", "3"],
+         "mins": 10, "tags": []},
+        {"name": "菜B", "needs": ["西红柿", "鸡蛋"], "steps": ["1", "2", "3"],
+         "mins": 10, "tags": []},   # 与 A 完全同组 —— 应被去重
+        {"name": "菜C", "needs": ["土豆", "青椒"], "steps": ["1", "2", "3"],
+         "mins": 12, "tags": []},
+    ]
+    hits = recommend(["西红柿", "鸡蛋", "土豆", "青椒"], recipes=fake, top_k=2)
+    names = [h["name"] for h in hits]
+    assert len(hits) == 2 and "菜B" not in names and "菜C" in names, names
+
+
+def test_jaccard_threshold():
+    assert _jaccard(["a", "b"], ["a", "b"]) == 1.0
+    assert abs(_jaccard(["a", "b"], ["a", "c"]) - 1 / 3) < 1e-9
+    assert _jaccard(["a", "b"], ["c", "d"]) == 0.0
+
+
+def test_recipes_snapshot_wellformed():
+    rs = load_recipes()
+    assert len(rs) >= 48
+    for r in rs:
+        assert r["name"] and 1 <= len(r["needs"]) <= 6, r["name"]
+        assert 3 <= len(r["steps"]) <= 8, r["name"]
+        assert all(len(s) >= 2 for s in r["steps"]), r["name"]  # 步骤非空泛（防漂移）
+        assert isinstance(r.get("mins", 0), int), r["name"]
+
+
 def test_session_flow():
     dish = {"name": "测试菜", "needs": ["a", "b"], "mins": 5,
             "steps": ["切菜", "下锅", "出锅"], "timers": [{"at": 2, "sec": 10}]}
@@ -100,9 +132,7 @@ def test_session_flow():
 
 
 if __name__ == "__main__":
-    test_parse_loose_fixes_broken_json()
-    test_recommend_full_match()
-    test_recommend_partial_and_missing()
-    test_avoid_tags()
-    test_session_flow()
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
     print("test_cooking OK")

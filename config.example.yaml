@@ -4,6 +4,13 @@ model: MiniCPM-V-4_6-Q4_K_M.gguf
 confidence_thresholds: {high: 0.75, mid: 0.40}
 log: ./data/events.jsonl
 
+notify:
+  wx:
+    channel: serverchan       # serverchan | wxpusher | wecom；密钥只走环境变量，不入库
+    # WX_SENDKEY=...          # Server酱：https://sct.ftqq.com 扫码获取
+    # WXPUSHER_APP_TOKEN=...   # WxPusher：管理台建应用后拿 token+uid
+    # WXPUSHER_UID=...
+
 skill_safety:
   voice_keywords: ["巡逻一下", "家里情况"]
   schedule: "22:30"

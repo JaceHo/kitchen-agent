@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""微信推送 sink：danger/mid 事件推到机主微信。
+
+三个常见通道（config.yaml 选 channel；密钥只从环境变量读，不入库）：
+- serverchan（Server酱·个人公众号模板消息）：WX_SENDKEY
+  端点 https://sctapi.ftqq.com/<key>.send
+- wxpusher（应用订阅）：WXPUSHER_APP_TOKEN + WXPUSHER_UID
+  端点 https://wxpusher.zjiecode.com/api/send/message
+- wecom（企业微信应用消息）：预留接口位，板上接内网 Webhook 更稳
+
+纪律：未配置或失败一律静默返回 False，绝不阻断主流程（推送是旁路，不是闭环必要条件）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+
+TIMEOUT = 5
+
+
+def _post(url: str, payload: dict, timeout: int = TIMEOUT) -> int:
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status
+
+
+def send_wechat(channel: str | None = None, title: str = "", content: str = "") -> bool:
+    """投递一条微信推送；True=通道接受，False=未配置/失败（从不抛出）。"""
+    channel = channel or os.environ.get("WX_CHANNEL", "")
+    try:
+        if channel == "serverchan":
+            key = os.environ.get("WX_SENDKEY", "")
+            if not key:
+                return False
+            _post(f"https://sctapi.ftqq.com/{key}.send",
+                  {"title": title, "desp": content})
+            return True
+        if channel == "wxpusher":
+            token = os.environ.get("WXPUSHER_APP_TOKEN", "")
+            uid = os.environ.get("WXPUSHER_UID", "")
+            if not token or not uid:
+                return False
+            _post("https://wxpusher.zjiecode.com/api/send/message",
+                  {"appToken": token, "content": content, "summary": title,
+                   "uids": [uid], "contentType": 1})
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def push_sink(channel: str | None = None):
+    """actions.run 的 push sink（签名 fn(str)，与 screen/voice 同构）。"""
+    def _push(msg: str) -> None:
+        send_wechat(channel=channel, title="松果厨房助手", content=msg)
+    return _push
+
+
+if __name__ == "__main__":
+    ok = send_wechat(title="松果厨房助手自检", content="推送通道测试")
+    print("sent" if ok else "skipped（未配置或不可达）")

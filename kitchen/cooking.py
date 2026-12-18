@@ -38,6 +38,29 @@ def load_recipes() -> list[dict]:
     return json.loads(RECIPES_PATH.read_text(encoding="utf-8"))["recipes"]
 
 
+def coverage_stats(recipes: list[dict] | None = None) -> dict:
+    """「95% 覆盖」可复算指标：分母=常见食材池，分子=needs 并集命中数。
+
+    underused = 池中不足 2 道菜的食材（保证任意常见食材都推得出至少两个方向）。
+    """
+    pool = [x for g in COMMON_INGREDIENTS.values() for x in g]
+    counts = {_norm(x): 0 for x in pool}
+    for r in recipes if recipes is not None else load_recipes():
+        for n in {_norm(x) for x in r["needs"]}:
+            if n in counts:
+                counts[n] += 1
+    covered = sum(1 for c in counts.values() if c > 0)
+    return {
+        "pool": len(pool),
+        "covered": covered,
+        "ratio": round(covered / len(pool), 3) if pool else 0.0,
+        "target": COVERAGE_TARGET,
+        "pass": covered / len(pool) >= COVERAGE_TARGET and all(
+            c >= 2 for c in counts.values()) if pool else False,
+        "underused": sorted([k for k, c in counts.items() if c < 2]),
+    }
+
+
 def parse_json_loose(text: str) -> dict | None:
     """容错解析模型输出（实测小模型会漏右引号/尾逗号/多解释）。"""
     m = re.search(r"\{.*\}", text, re.S)
@@ -111,8 +134,14 @@ def recommend(
     avoid_tags: tuple[str, ...] = (),
     top_k: int = 2,
     recipes: list[dict] | None = None,
+    max_sim: float = 0.6,
 ) -> list[dict]:
-    """按食材交集对菜谱库排序，返回 top_k 推荐（含缺失说明）。"""
+    """按食材交集对菜谱库排序，返回 top_k 推荐（含缺失说明）。
+
+    多样性（2026-12-18 用户问题「这种撞车咋办」）：同一个食材组合只推一次。
+    needs 的 Jaccard 相似度 > max_sim 视为撞车（如「西红柿炒鸡蛋」vs
+    「番茄炒蛋」），跳过后者换下一候选，保证 top2 不是同一盘菜的两个名字。
+    """
     have = {_norm(x) for x in available}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
@@ -122,20 +151,31 @@ def recommend(
         hit = [x for x in needs if x in have]
         missing = [x for x in r["needs"] if _norm(x) not in have]
         score = len(hit) / len(needs) if needs else 0.0
+        if not (score == 1.0 or (score >= 0.5 and missing)):
+            continue
         scored.append({
             "name": r["name"], "score": round(score, 2),
             "missing": missing, "mins": r.get("mins", 15),
             "tags": r.get("tags", []), "steps": r.get("steps", []),
-            "timers": r.get("timers", []),
+            "timers": r.get("timers", []), "needs_raw": needs,
         })
-    full = sorted([s for s in scored if s["score"] == 1.0 and not s["missing"]],
-                  key=lambda s: (s["mins"], -s["score"]))
-    partial = sorted([s for s in scored if s["score"] >= 0.5 and s["missing"]],
-                     key=lambda s: (-s["score"], s["mins"]))
-    out = full[:top_k]
-    if len(out) < top_k:            # 凑满名额，缺料候选附 missing 说明
-        out += partial[:top_k - len(out)]
+    scored.sort(key=lambda s: (-s["score"], s["mins"]))
+    out = []
+    for s in scored:
+        if all(_jaccard(s["needs_raw"], o["needs_raw"]) <= max_sim for o in out):
+            out.append(s)
+        if len(out) >= top_k:
+            break
+    for s in out:
+        s.pop("needs_raw", None)
     return out
+
+
+def _jaccard(a: list[str], b: list[str]) -> float:
+    A, B = {_norm(x) for x in a}, {_norm(x) for x in b}
+    if not A or not B:
+        return 0.0
+    return len(A & B) / len(A | B)
 
 
 def _norm(s: str) -> str:
@@ -149,7 +189,7 @@ def _norm(s: str) -> str:
 # （冰箱/橱柜内部不在视场，靠 MiniCPM-o 对话补足，代价敏感）。
 
 # 盘点策略：主材优先（决定「吃哪个方向的菜」），配菜次之，主食最后。
-# 不需要穷举库存——48 道模板 needs 均值≈2~3 样，命中任一道 100% 即闭环。
+# 不需要穷举库存——命中任一道 100% 即闭环。
 STAPLE_GROUPS = [
     ("主材", ["五花肉", "猪里脊", "牛肉", "鸡肉", "鸡翅", "排骨",
               "鸡蛋", "豆腐"]),
@@ -157,6 +197,31 @@ STAPLE_GROUPS = [
               "黄瓜", "韭菜", "蒜薹", "豆角", "木耳", "紫菜", "小葱", "花生"]),
     ("主食", ["米饭"]),
 ]
+
+# ── 「95% 覆盖」的可复算定义（2026-12-18）──────────────────────────
+# 分母 = 中国家庭常见菜用食材池（下面 COMMON_INGREDIENTS 全体，约 60 样）；
+# 分子 = 被 recipes.json 的 needs 并集覆盖到的样数。
+# pantry = 家家常备调味料（葱姜蒜辣椒等），默认有，不进 needs、不计覆盖。
+COMMON_INGREDIENTS = {
+    "猪肉": ["五花肉", "猪里脊", "排骨", "前腿肉", "猪肝", "猪肉末"],
+    "牛羊": ["牛肉", "牛腩", "羊肉"],
+    "禽蛋": ["鸡肉", "鸡胸肉", "鸡翅", "鸡腿", "鸡蛋", "鸭蛋"],
+    "水产": ["鲫鱼", "鲈鱼", "带鱼", "黄花鱼", "巴沙鱼", "龙利鱼", "虾", "虾仁", "蛤蜊"],
+    "豆制品": ["豆腐", "豆干", "香干", "千张", "腐竹"],
+    "叶菜": ["青菜", "菠菜", "生菜", "油麦菜", "白菜", "娃娃菜", "空心菜", "芹菜",
+             "包菜", "韭菜"],
+    "瓜果": ["西红柿", "黄瓜", "茄子", "青椒", "尖椒", "苦瓜", "冬瓜", "南瓜",
+             "西葫芦", "丝瓜", "萝卜", "莴笋", "秋葵", "玉米"],
+    "根茎": ["土豆", "胡萝卜", "洋葱", "莲藕", "山药", "芋头"],
+    "豆角": ["豆角", "豇豆", "荷兰豆", "豆芽", "蒜薹"],
+    "菌菇": ["香菇", "金针菇", "平菇", "口蘑", "杏鲍菇", "木耳", "银耳"],
+    "海藻": ["紫菜", "海带"],
+    "干货果": ["花生", "核桃", "红枣", "枸杞"],
+    "主食": ["米饭", "面条", "馒头", "年糕", "米线"],
+}
+PANTRY = ["小葱", "大蒜", "生姜", "干辣椒", "花椒", "八角", "桂皮",
+          "生抽", "老抽", "料酒", "醋", "糖", "盐", "淀粉", "蚝油", "香油"]
+COVERAGE_TARGET = 0.95
 
 
 def _priority_pool(seen: list[str]) -> list[str]:

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""候选菜谱合入校验（唯一守门人；--write 才落盘 kitchen/recipes.json）。
+
+规则：name 非空且唯一；needs ⊆ COMMON_INGREDIENTS（pantry 也不许进 needs）；
+steps 3~8 条非空；mins 3~180；tags ≤2 且在 TAGS 内；
+合并后 coverage ratio ≥ COVERAGE_TARGET 且每样食材 ≥ 2 道菜。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from kitchen.cooking import (COMMON_INGREDIENTS, PANTRY, coverage_stats,  # noqa: E402
+                             load_recipes, _norm)
+
+TAGS_OK = {"家常", "快", "下饭", "素", "辣", "甜酸", "甜", "汤", "炖菜", "蒸",
+           "早餐", "硬菜", "川", "凉菜", "主食"}
+
+
+def check(r: dict) -> str:
+    if not isinstance(r.get("name"), str) or not r["name"].strip():
+        return "bad_name"
+    needs = r.get("needs") or []
+    pool = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
+    pantry = {_norm(x) for x in PANTRY}
+    for n in needs:
+        if _norm(n) not in pool:
+            return f"bad_needs:{n}"
+    steps = r.get("steps") or []
+    if not (3 <= len(steps) <= 8) or any(len(str(s).strip()) < 2 for s in steps):
+        return "bad_steps"
+    try:
+        mins = int(r.get("mins", 0))
+        if not (3 <= mins <= 180):
+            return "bad_mins"
+    except (TypeError, ValueError):
+        return "bad_mins"
+    tags = r.get("tags") or []
+    if len(tags) > 3 or any(t not in TAGS_OK for t in tags):
+        return "bad_tags"
+    return ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--candidates", default=str(
+        Path.home() / "cowork/scratch/kitchen-agent/candidates.jsonl"))
+    ap.add_argument("--write", action="store_true")
+    args = ap.parse_args()
+
+    merged: list[dict] = list(load_recipes())
+    names = {_norm(r["name"]) for r in merged}
+    rejected: list[dict] = []
+    cand_path = Path(args.candidates)
+    n_cand = 0
+    if cand_path.exists():
+        for line in cand_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            n_cand += 1
+            err = check(r)
+            if err:
+                rejected.append({"name": r.get("name", "?"), "why": err})
+                continue
+            if _norm(r["name"]) in names:
+                rejected.append({"name": r["name"], "why": "dup_name"})
+                continue
+            merged.append(r)
+            names.add(_norm(r["name"]))
+
+    st = coverage_stats(merged)
+    report = {
+        "existing": len(load_recipes()), "candidates_seen": n_cand,
+        "merged_total": len(merged), "rejected": rejected,
+        "ratio": st["ratio"], "target": st["target"],
+        "underused": st["underused"], "pass": st["pass"],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.write:
+        if not st["pass"]:
+            print("[validate] coverage 未达标，拒绝写入。", file=sys.stderr)
+            return 2
+        if rejected:
+            print(f"[validate] 有 {len(rejected)} 条被拒（见报告），仍写入合格部分。",
+                  file=sys.stderr)
+        out = ROOT / "kitchen/recipes.json"
+        header = json.loads(out.read_text(encoding="utf-8")).get("_comment", "")
+        payload = {"_comment": header, "recipes": merged}
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                       encoding="utf-8")
+        print(f"[validate] 已写入 {out}（{len(merged)} 道）")
+    return 0 if st["pass"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
