@@ -46,7 +46,9 @@
 
 | 路径 | 作用 |
 |---|---|
-| `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患 JSON |
+| `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON |
+| `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证 → 灶热证据（无证据报 unknown） |
+| `kitchen/audio.py` | 麦克风通道接口与频谱兜底（板端接 MiniCPM-o/轻量 VAD） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + `inventory_questions`/`merge_inventory` 盘点 + `CookSession` 交互状态机 |
 | `kitchen/recipes.json` | 本地菜谱模板库（48 道，确定性检索，不靠模型自由发挥） |
 | `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成 |

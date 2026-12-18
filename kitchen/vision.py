@@ -15,11 +15,15 @@ DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 
 PROMPT = (
-    "你是「居家安全哨兵」的感知模块。请审视这帧画面，输出中文 JSON："
-    '{"scene":"场景描述", "hazards":[{"item":"隐患名","confidence":"高/中/低",'
+    "你是「灶台哨兵」的感知模块。审视这帧画面，只输出 JSON："
+    '{"scene":"场景", "person_present":true/false,'
+    '"appliances":[{"name":"燃气灶|电炉盘|电磁炉|微波炉|空气炸锅|none",'
+    '"state":"running|warm|off|unknown","evidence":"可见依据",'
+    '"confidence":"高/中/低"}],'
+    '"hazards":[{"item":"隐患名","confidence":"高/中/低",'
     '"evidence":"画面依据","action":"处置建议"}], "normal":true/false,'
-    '"summary":"一句话结论"}。排查：燃气/明火、积水、电线外露、跌倒风险、'
-    "消防通道、陌生人、杂物堆积。一切正常则 normal=true 且 hazards 为空。"
+    '"summary":"一句话结论"}。灶具判定看可见证据（火焰/红热/沸腾/面板灯）；'
+    "看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空。"
 )
 
 _CONF_MAP = {"高": 0.9, "中": 0.6, "低": 0.3}
@@ -69,6 +73,9 @@ def parse_verdict(text: str) -> dict:
                 "summary": "JSON 损坏", "_raw": text[:200]}
     for h in d.get("hazards", []):
         h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
+    for a in d.get("appliances", []):
+        if a.get("name") and a["name"] != "none":
+            a["score"] = _CONF_MAP.get(a.get("confidence", ""), 0.0)
     return d
 
 

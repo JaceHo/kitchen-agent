@@ -13,6 +13,7 @@ import time
 
 from .actions import run
 from .events import Event
+from .perception import fuse, to_state_inputs
 from .state import KitchenState, risk_level, update_state
 
 # 主作品：一块板、一个厨房机位、三个同视场目标
@@ -54,7 +55,8 @@ def summarize(verdicts: list[dict]) -> str:
 
 
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
-           state: KitchenState | None = None, mode: str | None = None) -> dict:
+           state: KitchenState | None = None, mode: str | None = None,
+           audio_events=None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
     state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
@@ -86,12 +88,15 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     if state is not None and {"stove", "person"} <= ids:
         now = time.time()
         stove_v = next((v for v in verdicts if v.get("target_label") == "灶台"),
-                       {"normal": True, "hazards": []})
+                       {"normal": True, "hazards": [], "appliances": []})
         person_v = next((v for v in verdicts if v.get("target_label") == "人在场"),
                         {"normal": True, "hazards": []})
-        stove_hot = 0.0 if stove_v.get("normal", True) else max(
-            (h.get("score", 0.0) for h in stove_v.get("hazards", [])), default=0.0)
-        present = bool(person_v.get("normal", True))
+        # 多模态融合：视觉 appliance 事件 + 音频旁证；无有效证据时保持上一轮热度
+        fused = fuse(stove_v.get("appliances", []), audio_events)
+        stove_hot, present = to_state_inputs(fused, bool(person_v.get("normal", True)))
+        if stove_hot < 0:                      # -1 = unknown，沿用旧值不伪造
+            stove_hot = state.stove_hot
+        report["fused"] = fused
         new_state = update_state(state, stove_hot, present, ts=now, mode=mode)
         report["risk"] = risk_level(new_state, ts=now)
         report["state"] = {"mode": new_state.mode,

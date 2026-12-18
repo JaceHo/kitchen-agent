@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""多模态感知融合：视觉事件 + 音频事件 -> 灶台/器具状态证据。
+
+为什么需要融合（2026-12-18 真机探针结论，样本见 docs/PERCEPTION.md）：
+- 单帧 RGB 视觉对「灶热」覆盖**不平衡**：燃气灶明火、电炉红热证据强；
+  电磁炉/微波炉/空气炸锅在静态帧里几乎没有热特征（只能靠面板灯、沸腾、
+  食物状态间接推断），且小模型对部分画面会烧光 token 输出为空。
+- 市售标杆 Stovyn 同样没有只靠摄像头：热成像 + 摄像头 + 麦克风哨声检测三模态。
+- 因此本模块的规则：**有证据才升级，无证据报 unknown，绝不假报 safe**
+  （对齐打烊 Closing Guard 的 unsure 哲学）。
+
+输入：
+- vision_events: [{"appliance": "燃气灶|电炉盘|电磁炉|微波炉|空气炸锅",
+                   "state": "running|warm|off|unknown", "evidence": str,
+                   "confidence": "高|中|低"}]
+- audio_events:  [{"kind": "sizzle|flame|hum|beep|whistle|speech",
+                   "confidence": "高|中|低"}]   （板上由麦克风通道产生）
+输出 fused: {"states": {器具: state}, "hot": 0..1, "cooking": bool,
+             "confidence": "高/中/低/unknown"}
+"""
+from __future__ import annotations
+
+_STATE_SCORE = {"running": 0.95, "warm": 0.70, "off": 0.0}
+_CONF = {"高": 1.0, "中": 0.6, "低": 0.3}
+
+# 音频 -> 推断（只在无人视觉确认时作为旁证；单独音频不足以定高危）
+_AUDIO_HINT = {
+    "sizzle": ("油锅/烹饪中", 0.6),
+    "flame": ("燃气燃烧声", 0.7),
+    "hum": ("电器风机运转（微波炉/炸锅类）", 0.5),
+    "beep": ("定时器/蜂鸣", 0.4),
+    "whistle": ("水开/哨笛", 0.6),
+    "speech": ("有人声", 0.5),
+}
+
+
+def fuse(vision_events: list[dict] | None = None,
+         audio_events: list[dict] | None = None) -> dict:
+    """融合一帧视觉与一段音频，产出灶台级证据。"""
+    states: dict[str, dict] = {}
+    for ev in vision_events or []:
+        name = ev.get("appliance") or "未知"
+        st = ev.get("state", "unknown")
+        conf = ev.get("confidence", "低")
+        prev = states.get(name)
+        if prev is None or _CONF.get(conf, 0) > _CONF.get(prev["confidence"], 0):
+            states[name] = {"state": st, "evidence": ev.get("evidence", ""),
+                            "confidence": conf}
+
+    # 音频只作旁证：标注「听到」，不单独把任何器具判 running
+    heard = []
+    for a in audio_events or []:
+        kind = a.get("kind", "")
+        if kind in _AUDIO_HINT:
+            heard.append({"kind": kind, "hint": _AUDIO_HINT[kind][0],
+                          "confidence": a.get("confidence", "低")})
+
+    hot = max((_STATE_SCORE.get(s["state"], 0.0) * _CONF.get(s["confidence"], 0.0)
+               for s in states.values()), default=0.0)
+    cooking = any(s["state"] == "running" for s in states.values()) or \
+        any(h["kind"] in ("sizzle", "whistle") for h in heard)
+    has_unknown = any(s["state"] == "unknown" for s in states.values())
+    if not states and not heard:
+        conf = "unknown"
+    elif hot > 0:
+        conf = "高" if hot >= 0.7 else ("中" if hot >= 0.4 else "低")
+    elif has_unknown:
+        conf = "unknown"
+    else:
+        conf = "低"
+    return {"states": states, "heard": heard, "hot": round(hot, 3),
+            "cooking": cooking, "confidence": conf}
+
+
+def to_state_inputs(fused: dict, person_present: bool) -> tuple[float, bool]:
+    """把融合结果映射到 state.py 的 (stove_hot, person_present) 输入。
+
+    注意：unknown 不进状态机——保持上一轮状态，由上层记 unknown 事件。
+    """
+    if fused.get("confidence") == "unknown":
+        return -1.0, person_present        # -1 = 无有效证据（调用方保持旧值）
+    return float(fused.get("hot", 0.0)), person_present
+
+
+if __name__ == "__main__":
+    import json
+    demo = fuse(
+        [{"appliance": "燃气灶", "state": "running",
+          "evidence": "蓝色火焰", "confidence": "高"}],
+        [{"kind": "flame", "confidence": "中"}])
+    print(json.dumps(demo, ensure_ascii=False))
+    print(to_state_inputs(demo, person_present=True))
