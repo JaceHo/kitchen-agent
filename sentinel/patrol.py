@@ -13,6 +13,7 @@ import time
 
 from .actions import run
 from .events import Event
+from .state import KitchenState, risk_level, update_state
 
 # 主作品：一块板、一个厨房机位、三个同视场目标
 KITCHEN_TARGETS = [
@@ -50,8 +51,12 @@ def summarize(verdicts: list[dict]) -> str:
     return f"巡检发现 {len(bad)} 处需要留意：{items}。"
 
 
-def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None) -> dict:
-    """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。"""
+def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
+           state: KitchenState | None = None) -> dict:
+    """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
+
+    state 传入上一轮状态时，额外计算「离人×灶热」时序风险（见 state.py）。
+    """
     targets = targets or KITCHEN_TARGETS
     verdicts = []
     for target in targets:
@@ -73,6 +78,21 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None) -> dict:
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts}
+    # 时序状态机：只在包含 stove/person 的目标集上启用
+    ids = {t["id"] for t in targets}
+    if state is not None and {"stove", "person"} <= ids:
+        now = time.time()
+        stove_v = next((v for v in verdicts if v.get("target_label") == "灶台"),
+                       {"normal": True, "hazards": []})
+        person_v = next((v for v in verdicts if v.get("target_label") == "离人"),
+                        {"normal": True, "hazards": []})
+        stove_hot = 0.0 if stove_v.get("normal", True) else max(
+            (h.get("score", 0.0) for h in stove_v.get("hazards", [])), default=0.0)
+        present = bool(person_v.get("normal", True))
+        new_state = update_state(state, stove_hot, present, ts=now)
+        report["risk"] = risk_level(new_state, ts=now)
+        report["state"] = {"stove_hot": round(new_state.stove_hot, 3),
+                           "person_present": new_state.person_present}
     return report
 
 

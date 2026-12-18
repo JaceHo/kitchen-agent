@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""每日厨房安全简报：从事件日志聚合 -> 语音脚本 + 屏幕卡。
+
+记忆点设计（对标 S1「会说话的塔台」）：固定时刻用板载扬声器主动播报，
+把「被动监控」变成「每天一句话的家人问候」。
+"""
+from __future__ import annotations
+
+from .events import read_events
+
+
+def daily_summary(log_path: str, since_ts: float | None = None) -> dict:
+    """聚合一件事：今天检查了几次、几处留意、最重的是什么。"""
+    events = read_events(log_path)
+    if since_ts is not None:
+        events = [e for e in events if e.get("ts", 0) >= since_ts]
+    by_conf: dict[str, int] = {}
+    hazards: dict[str, int] = {}
+    for e in events:
+        c = e.get("confidence", "低")
+        by_conf[c] = by_conf.get(c, 0) + 1
+        h = e.get("hazard", "")
+        if h:
+            hazards[h] = hazards.get(h, 0) + 1
+    top = sorted(hazards.items(), key=lambda kv: -kv[1])[:3]
+    return {
+        "total": len(events),
+        "by_confidence": by_conf,
+        "top_hazards": [k for k, _ in top],
+        "high": by_conf.get("高", 0),
+    }
+
+
+def render_briefing(summary: dict, risk: str = "safe",
+                    day_label: str = "今天") -> tuple[str, str]:
+    """返回 (voice, screen)。risk ∈ safe|warn|danger（来自 state.risk_level）。"""
+    n, high = summary["total"], summary["high"]
+    if n == 0:
+        voice = f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
+        return voice, "今日无记录"
+    if risk == "danger":
+        voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
+                 f"今天共巡检{n}次，请尽快回去查看。")
+    elif high == 0:
+        voice = f"{day_label}厨房一切正常，共巡检{n}次，没有需要处理的事。"
+    else:
+        items = "、".join(summary["top_hazards"]) or "有小状况"
+        voice = f"{day_label}厨房巡检{n}次，有{high}次需要留意：{items}。详情已发到手机。"
+    screen = f"简报 · {day_label}\n巡检 {n} 次\n高置信留意 {high} 次\n状态：{risk}"
+    return voice, screen
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    print(json.dumps(daily_summary(sys.argv[1]), ensure_ascii=False, indent=2))

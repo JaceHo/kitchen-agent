@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, field
@@ -25,16 +26,46 @@ class Event:
     actions: list = field(default_factory=list)
     evidence: str = ""          # 画面文件路径
     note: str = ""
+    prev_hash: str = ""         # 链式证据：上一条事件的 hash
+    hash: str = ""              # 本条 hash = sha256(prev_hash + 正文)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
 
+    def payload(self) -> str:
+        """参与 hash 计算的正文（不含 prev_hash / hash 自身）。"""
+        d = asdict(self)
+        d.pop("prev_hash", None)
+        d.pop("hash", None)
+        return json.dumps(d, ensure_ascii=False, sort_keys=True)
 
-def append_event(log_path: str | Path, event: Event) -> None:
+
+def _event_hash(prev_hash: str, event: Event) -> str:
+    return hashlib.sha256((prev_hash + event.payload()).encode()).hexdigest()
+
+
+def _last_hash(log_path: str | Path) -> str:
+    p = Path(log_path)
+    if not p.exists():
+        return ""
+    lines = [l for l in p.read_text().splitlines() if l.strip()]
+    if not lines:
+        return ""
+    try:
+        return json.loads(lines[-1]).get("hash", "")
+    except json.JSONDecodeError:
+        return ""
+
+
+def append_event(log_path: str | Path, event: Event) -> str:
+    """追加并串链；返回本条 hash。"""
+    event.prev_hash = _last_hash(log_path)
+    event.hash = _event_hash(event.prev_hash, event)
     p = Path(log_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "a") as f:
         f.write(event.to_json() + "\n")
+    return event.hash
 
 
 def read_events(log_path: str | Path) -> list[dict]:
@@ -42,6 +73,23 @@ def read_events(log_path: str | Path) -> list[dict]:
     if not p.exists():
         return []
     return [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+
+
+def verify_chain(log_path: str | Path) -> dict:
+    """复核证据链完整性：ok / broken_at（行号，1 起）。"""
+    events = read_events(log_path)
+    prev = ""
+    for i, e in enumerate(events, 1):
+        body = dict(e)
+        claimed = body.pop("hash", "")
+        body.pop("prev_hash", None)
+        tmp = Event(**body)  # 仅用于复用 payload 的规范序列化
+        expect = hashlib.sha256(
+            (prev + tmp.payload()).encode()).hexdigest()
+        if claimed != expect or e.get("prev_hash", "") != prev:
+            return {"ok": False, "count": len(events), "broken_at": i}
+        prev = claimed
+    return {"ok": True, "count": len(events), "broken_at": None}
 
 
 if __name__ == "__main__":

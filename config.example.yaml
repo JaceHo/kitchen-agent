@@ -1,11 +1,28 @@
-# HomeSentry Patrol 配置样例（板上使用时复制为 config.yaml）
+# 松果厨房 Agent 配置样例（板上使用时复制为 config.yaml）
 api_base: http://127.0.0.1:8081/v1        # 本地 llama.cpp；板上改平台 API / CPM Harness 模型工具
 model: MiniCPM-V-4_6-Q4_K_M.gguf
 confidence_thresholds: {high: 0.75, mid: 0.40}
 log: ./data/events.jsonl
-trigger:
+
+skill_safety:
   voice_keywords: ["我出门了", "晚安", "巡逻一下"]
   schedule: "22:30"
+  briefing:
+    schedule: "21:30"          # 每日安全简报
+    persona: "向全家口语化汇报，先结论后细节"
+  state:
+    stove_hot_threshold: 0.5
+    person_grace_sec: 60       # 允许短暂离开
+    hot_decay_per_min: 0.04
+
+skill_cooking:
+  trigger_keywords: ["今晚吃什么", "吃什么"]
+  schedule: "17:30"
+  max_image_side: 800          # >2000px 本地推理超时，红线
+  recipes: sentinel/recipes.json
+  confirm_low_confidence: true # 低置信项上屏请用户确认
+  avoid_tags: []               # 忌口：如 ["辣", "荤"]
+
 check_points:
   - {id: stove,  label: 灶台,   position: kitchen, mount: 灶台斜上方约2.2m俯视}
   - {id: sink,   label: 水龙头, position: kitchen, mount: 水槽上方动线俯视}

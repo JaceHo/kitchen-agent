@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""技能二「今晚吃什么 · 灶台私厨」。
+
+架构（被真机探针实测逼出来的正确分工，见 docs/EVAL.md）：
+- 眼睛：MiniCPM-V 只做一件事——看台面/冰箱，输出受约束的中文 JSON；
+- 大脑：本地菜谱模板库做确定性检索（大模型不自由发挥步骤）；
+- 嘴+手：分步语音 + 屏幕步骤卡 + 计时提醒，全双工可打断。
+
+纯函数 + 可注入 sink：本地用 stub，板上把 sink 换成 CPM Harness 工具调用。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
+DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+
+PROMPT_RECOGNIZE = (
+    "你是「今晚吃什么」的食材识别模块。看图列出能辨认的食材（中文常用名，"
+    "如：西红柿、鸡蛋、土豆、青椒、豆腐、五花肉）。"
+    '只输出 JSON：{"ingredients":["..."],"notes":""}'
+)
+
+# 重试姿态：实测长提示+高温下模型会陷入长推理、内容区打满 token 不出 JSON
+PROMPT_RECOGNIZE_STRICT = '列出图中的食材，只输出 JSON：{"ingredients":["..."]}'
+
+RECIPES_PATH = Path(__file__).with_name("recipes.json")
+
+# 传播叙事常量：一顿家常菜 vs 外卖的账（演示口径，非精确财务）
+SAVING_NOTE = "在家做这顿，预计比点外卖省 15～25 元。"
+
+
+def load_recipes() -> list[dict]:
+    return json.loads(RECIPES_PATH.read_text(encoding="utf-8"))["recipes"]
+
+
+def parse_json_loose(text: str) -> dict | None:
+    """容错解析模型输出（实测小模型会漏右引号/尾逗号/多解释）。"""
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return None
+    raw = m.group(0)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        pass
+    # 修复①：键缺右引号  "dishes:[  ->  "dishes":[
+    fixed = re.sub(r'"(\w+)\s*:\s*(?!")', r'"\1":', raw)
+    # 修复②：尾逗号
+    fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+    try:
+        return json.loads(fixed)
+    except json.JSONDecodeError:
+        return None
+
+
+def _ask_vision(path: str, prompt: str, api: str, model: str,
+                max_tokens: int, temperature: float, timeout: int) -> str:
+    b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "text", "text": prompt},
+        ]}],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    req = urllib.request.Request(
+        api, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        out = json.load(resp)
+    return out["choices"][0]["message"].get("content") or ""
+
+
+def recognize_ingredients(
+    path: str,
+    api: str = DEFAULT_API,
+    model: str = DEFAULT_MODEL,
+    prompt: str = PROMPT_RECOGNIZE,
+    timeout: int = 300,
+) -> dict:
+    """看一帧台面 -> {"ingredients": [...], "notes": "..."}。
+
+    两段姿态：默认失败（空内容/坏 JSON）后换严格短提示+低温重试一次。
+    实测证据见 docs/EVAL.md。
+    """
+    attempts = [(prompt, 0.2, 900), (PROMPT_RECOGNIZE_STRICT, 0.0, 400)]
+    last_raw = ""
+    for p, temp, mt in attempts:
+        text = _ask_vision(path, p, api, model, mt, temp, timeout)
+        if text:
+            d = parse_json_loose(text)
+            if isinstance(d, dict):
+                items = d.get("ingredients", [])
+                if isinstance(items, str):
+                    items = [items]
+                return {"ingredients": [str(x).strip() for x in items if str(x).strip()],
+                        "notes": str(d.get("notes", ""))}
+            last_raw = text[:200]
+    return {"ingredients": [], "notes": "解析失败", "_raw": last_raw}
+
+
+def recommend(
+    available: list[str],
+    avoid_tags: tuple[str, ...] = (),
+    top_k: int = 2,
+    recipes: list[dict] | None = None,
+) -> list[dict]:
+    """按食材交集对菜谱库排序，返回 top_k 推荐（含缺失说明）。"""
+    have = {_norm(x) for x in available}
+    scored = []
+    for r in recipes if recipes is not None else load_recipes():
+        if any(t in r.get("tags", []) for t in avoid_tags):
+            continue
+        needs = [_norm(x) for x in r["needs"]]
+        hit = [x for x in needs if x in have]
+        missing = [x for x in r["needs"] if _norm(x) not in have]
+        score = len(hit) / len(needs) if needs else 0.0
+        scored.append({
+            "name": r["name"], "score": round(score, 2),
+            "missing": missing, "mins": r.get("mins", 15),
+            "tags": r.get("tags", []), "steps": r.get("steps", []),
+            "timers": r.get("timers", []),
+        })
+    full = sorted([s for s in scored if s["score"] == 1.0 and not s["missing"]],
+                  key=lambda s: (s["mins"], -s["score"]))
+    partial = sorted([s for s in scored if s["score"] >= 0.5 and s["missing"]],
+                     key=lambda s: (-s["score"], s["mins"]))
+    out = full[:top_k]
+    if len(out) < top_k:            # 凑满名额，缺料候选附 missing 说明
+        out += partial[:top_k - len(out)]
+    return out
+
+
+def _norm(s: str) -> str:
+    return str(s).strip().lower()
+
+
+class CookSession:
+    """一次做菜的交互状态机：next / repeat / switch / status。
+
+    sinks: {"voice": fn(str), "screen": fn(str)} —— 板上换 CPM Harness 工具。
+    """
+
+    def __init__(self, dish: dict, sinks: dict, servings: int = 2):
+        self.dish = dish
+        self.steps = dish.get("steps", [])
+        self.timers = dish.get("timers", [])
+        self.sinks = sinks
+        self.idx = 0
+        self.done = False
+
+    def _emit(self, voice: str, screen: str = "") -> None:
+        self.sinks.get("voice", lambda m: None)(voice)
+        self.sinks.get("screen", lambda m: None)(screen or voice)
+
+    def start(self) -> dict:
+        voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"
+                 f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
+        self.idx = 0
+        self.done = False
+        self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
+        return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
+                "done": False, "step": None}
+
+    def next(self) -> dict:
+        if self.idx >= len(self.steps):
+            self.done = True
+            msg = f"{dish_name(self.dish)}做好了，趁热吃。"
+            self._emit(msg, "完成")
+            return {"voice": msg, "screen": "完成", "done": True, "step": None}
+        step = self.steps[self.idx]
+        timer = next((t for t in self.timers if t.get("at") == self.idx + 1), None)
+        voice = f"第{self.idx + 1}步，{step}"
+        screen = f"{self.idx + 1}/{len(self.steps)} {step}"
+        if timer:
+            voice += f"。计时{timer['sec']}秒，到点我叫你。"
+        self.idx += 1
+        self._emit(voice, screen)
+        return {"voice": voice, "screen": screen, "done": False, "step": step,
+                "timer": timer}
+
+    def repeat(self) -> dict:
+        i = max(0, self.idx - 1)
+        step = self.steps[i] if self.steps else ""
+        voice = f"重复一遍：第{i + 1}步，{step}"
+        self._emit(voice)
+        return {"voice": voice, "screen": step, "done": False, "step": step}
+
+    def switch(self, i: int) -> dict:
+        if not 1 <= i <= len(self.steps):
+            msg = f"没有第{i}步，一共{len(self.steps)}步。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        self.idx = i - 1
+        return self.next()
+
+    def status(self) -> dict:
+        msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
+        self._emit(msg)
+        return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+
+
+def dish_name(dish: dict) -> str:
+    return dish.get("name", "这道菜")
+
+
+if __name__ == "__main__":
+    import sys
+    print(json.dumps(recommend(sys.argv[1:] or ["西红柿", "鸡蛋"]),
+                     ensure_ascii=False, indent=2))

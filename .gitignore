@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+data/events.jsonl
+config.yaml
+.venv/
