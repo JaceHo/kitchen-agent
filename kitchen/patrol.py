@@ -9,12 +9,13 @@
 """
 from __future__ import annotations
 
+import json
 import time
 
 from .actions import run
 from .events import Event
 from .perception import fuse, to_state_inputs
-from .state import KitchenState, risk_level, update_state
+from .state import KitchenState, RISK_TO_TIER, risk_level, update_state
 
 # 主作品：一块板、一个厨房机位、三个同视场目标
 # 注意语义（v3.1）：person 只回答「人在不在画框」，不回答「人是否离家」；
@@ -115,6 +116,23 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         report["state"] = {"mode": new_state.mode,
                            "stove_hot": round(new_state.stove_hot, 3),
                            "person_present": new_state.person_present}
+        report["next_state"] = new_state      # 下一轮直接续接（板上主循环用）
+        # 状态机升级本身要产生处置动作：danger/warn 事件分级上链，
+        # 否则「风险等级」只是报告字段、没有任何告警落地（J2 旅程修）。
+        if RISK_TO_TIER.get(report["risk"]) != "low":
+            where = "离家" if new_state.mode == "away" else "家中"
+            ev = Event(ts=now, source="patrol", position="kitchen",
+                       scene=new_state.mode,
+                       hazard=(f"风险{report['risk']}：{where}无人看管，"
+                               f"灶台热度{new_state.stove_hot:.2f}"),
+                       confidence="高" if report["risk"] == "danger" else "中",
+                       score=0.9 if report["risk"] == "danger" else 0.5,
+                       verdict={"risk": report["risk"]},
+                       evidence=json.dumps(report["fused"], ensure_ascii=False))
+            ev.actions = run(ev, sinks)
+            if log_path:
+                from .events import append_event
+                append_event(log_path, ev)
     return report
 
 
