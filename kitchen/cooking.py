@@ -213,6 +213,30 @@ def merge_inventory(*lists: list[str]) -> list[str]:
     return out
 
 
+def inventory_from_photos(paths: list[str], recognize=None, api: str = DEFAULT_API,
+                          model: str = DEFAULT_MODEL,
+                          prompt: str = PROMPT_RECOGNIZE) -> dict:
+    """多张照片批量盘点（视觉主通道）：每帧独立识别，归一化去重合并。
+
+    设计理由（2026-12-18）：盘点不做库存普查，采集靠「拍一下」——
+    固定机位只看得见台面，冰箱/橱柜内腔只有补拍才能覆盖；多帧比长对话
+    盘点便宜得多（视觉是模型强项，对话是短板）。任一帧识别失败/空返回
+    不阻断其余帧（failed 计数上交，不伪造缺失信息）。
+    """
+    recognize = recognize or recognize_ingredients
+    out: list[str] = []
+    failed = 0
+    for p in paths:
+        try:
+            d = recognize(p, api=api, model=model, prompt=prompt)
+        except Exception:
+            failed += 1
+            continue
+        items = d.get("ingredients", []) if isinstance(d, dict) else []
+        out = merge_inventory(out, [str(x) for x in items])
+    return {"ingredients": out, "sources": len(paths), "failed": failed}
+
+
 class CookSession:
     """一次做菜的交互状态机：next / repeat / switch / status。
 

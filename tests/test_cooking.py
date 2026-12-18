@@ -4,8 +4,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kitchen.cooking import (CookSession, inventory_questions, merge_inventory,
-                            parse_json_loose, recommend)
+from kitchen.cooking import (CookSession, inventory_from_photos, inventory_questions,
+                            merge_inventory, parse_json_loose, recommend)
 
 
 def test_parse_loose_fixes_broken_json():
@@ -68,6 +68,17 @@ def test_decide_before_shopping():
     stock = merge_inventory(seen, ["鸡蛋"])   # 用户口头确认有鸡蛋
     hits = recommend(stock)
     assert hits[0]["name"] == "西红柿炒鸡蛋" and hits[0]["score"] == 1.0, hits
+
+
+def test_inventory_from_photos_merges_and_tolerates_failure():
+    def fake_recognize(path, **kw):
+        if "bad" in path:
+            raise RuntimeError("timeout")
+        return {"ingredients": [f"食材-{path}"]}
+    r = inventory_from_photos(["a.jpg", "bad.jpg", "b.jpg", "a.jpg"],
+                              recognize=fake_recognize)
+    assert r["ingredients"] == ["食材-a.jpg", "食材-b.jpg"], r  # 去重+失败帧不阻断
+    assert r["failed"] == 1 and r["sources"] == 4, r
 
 
 def test_session_flow():
