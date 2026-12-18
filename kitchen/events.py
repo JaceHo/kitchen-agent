@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import time
@@ -58,13 +59,31 @@ def _last_hash(log_path: str | Path) -> str:
 
 
 def append_event(log_path: str | Path, event: Event) -> str:
-    """追加并串链；返回本条 hash。"""
-    event.prev_hash = _last_hash(log_path)
-    event.hash = _event_hash(event.prev_hash, event)
+    """追加并串链；返回本条 hash。
+
+    2026-12-18 并发探针修：读「最后一条 hash」与追加是两步，两个写入者交错时会
+    基于同一 prev_hash 各自成链（实测 4 线程 ×25 条 → 第 2 行起断链）。整段
+    「读-算-写」置于排他文件锁内（macOS/Linux flock；单进程时序不受影响）。
+    """
     p = Path(log_path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a") as f:
-        f.write(event.to_json() + "\n")
+    with open(p, "a+") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            lines = [l for l in f.read().splitlines() if l.strip()]
+            prev_hash = ""
+            if lines:
+                try:
+                    prev_hash = json.loads(lines[-1]).get("hash", "")
+                except json.JSONDecodeError:
+                    prev_hash = ""          # 半行崩溃残留：按空链续写，复核会报断点
+            event.prev_hash = prev_hash
+            event.hash = _event_hash(prev_hash, event)
+            f.write(event.to_json() + "\n")
+            f.flush()
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     return event.hash
 
 

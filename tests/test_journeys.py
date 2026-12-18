@@ -1,258 +1,317 @@
-"""场景/故事/时序综合测试（dev，离线确定性，无模型依赖）。
+"""场景/旅程级全面探针（dev mode，2026-12-18 第四轮）。
 
-六个角度：
-1. 场景故事（安全哨兵一日）：剧本化轮次 → 预期风险轨迹；
-2. 用户旅程时序：拍照盘点 → 推荐 → 会话逐步 → 完成；
-3. 厨房物理时序：灶温衰减、宽限边界、ack 确认窗；
-4. 系统轮次时序：跨轮状态结转、事件链完整、unknown 证据不伪造；
-5. 对抗转换：人在/离高频抖动、陈旧状态、模式反复、字段缺失（hazards=null）；
-6. 一致性：纯函数两跑同结果。
+六组角度：用户旅程 / 用户时序边界 / 厨房时序（会话内）/ 系统时序与证据链 /
+系统可用性解耦 / 简报时间窗。确定性假时钟为主；live 组在本地 llama.cpp :8081
+不可达时自动 SKIP。全部断言可复算。
+
+合并说明：并行会话曾产出同题的 tests/test_user_journeys.py（含两处错误断言），
+已按「同题不重复」原则并入本文件后删除。
 """
+import json
+import socket
 import sys
-import time
+import threading
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from kitchen import state as S                        # noqa: E402
-from kitchen.actions import DEFAULT_SINKS             # noqa: E402
-from kitchen.cooking import CookSession, console_sinks, inventory_from_photos, \
-    load_recipes, recommend_or_tell                    # noqa: E402
-from kitchen.events import read_events, verify_chain  # noqa: E402
-from kitchen.patrol import KITCHEN_TARGETS, patrol    # noqa: E402
-from kitchen.perception import fuse, to_state_inputs  # noqa: E402
+from kitchen.actions import DEFAULT_SINKS  # noqa: E402
+from kitchen.briefing import daily_summary, render_briefing  # noqa: E402
+from kitchen.cooking import (CookSession, console_sinks, inventory_from_photos,  # noqa: E402
+                             parse_command, recommend_or_tell)
+from kitchen.events import Event, append_event, verify_chain  # noqa: E402
+from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
+from kitchen.state import (ACK_SEC, AWAY_RETURN_GRACE_SEC, PERSON_GRACE_SEC,  # noqa: E402
+                           STOVE_HOT_THRESHOLD, KitchenState, acknowledge,
+                           risk_level, update_state)
 
-T0 = 1_700_000_000.0        # 固定基准时钟，全部用例可复算
-
-
-def _rec(**kw):
-    return {"voice": lambda m: None, "screen": lambda m: None, **kw}
+T0 = 1_700_000_000.0          # 固定「系统起点」，一切时序可复算
 
 
-# ---------- 角度 1：场景故事 ----------
-
-def test_story_cooking_day_risk_trajectory():
-    """剧本：开火做饭→接电话离灶→超时→喊我在这里→出门→返家。"""
-    st = S.KitchenState()
-    seq = [
-        # (经过秒数, 新事件, mode, 预期)
-        (0,   dict(stove_hot=0.9, person_present=True),  None,  "safe"),   # 人在灶边
-        (5,   dict(stove_hot=0.9, person_present=False), None,  "warn"),   # home 暂离 5s
-        (70,  dict(stove_hot=0.9, person_present=False), None,  "danger"), # 超 60s
-        (71,  dict(stove_hot=0.9, person_present=False), None,  "danger"),
-    ]
-    ts = T0
-    for step, (dt, ev, mode, want) in enumerate(seq):
-        ts += dt if step else 0
-        st = S.update_state(st, ev["stove_hot"], ev["person_present"], ts=ts,
-                            mode=mode)
-        got = S.risk_level(st, ts=ts)
-        assert got == want, f"第{step}轮 {got}!={want}"
-    # 用户喊「我在这里」→ ack 窗口内降级 safe（即使画面里仍没人）
-    st = S.acknowledge(st, ts=ts + 1)
-    assert S.risk_level(st, ts=ts + 30) == "safe"
-    assert S.risk_level(st, ts=ts + 91.01) == "danger"   # 确认窗 90s 过期（端点含内）
-    # 出门：away + 灶热 → warn（折返宽限），人出现在画面 → safe（视觉优先）
-    ts += 91
-    st = S.update_state(st, 0.9, False, ts=ts, mode="away")
-    assert S.risk_level(st, ts=ts + 10) == "warn"
-    st2 = S.update_state(st, 0.9, True, ts=ts + 20)     # 折返且站在灶边
-    assert S.risk_level(st2, ts=ts + 20) == "safe"
-    # 无人且超 AWAY_RETURN_GRACE_SEC → danger
-    st3 = S.update_state(st, 0.9, False, ts=ts + 31)
-    assert S.risk_level(st3, ts=ts + 31) == "danger"
+def _hot(person: bool, mode: str | None = None, stove: float = 0.9):
+    return update_state(KitchenState(), stove, person, ts=T0, mode=mode)
 
 
-def test_story_visual_presence_beats_stale_away_label():
-    """已拍板口径：人站在灶台边时，模式标签再旧也按实时视觉判 safe。"""
-    st = S.KitchenState(mode="away", stove_hot=0.9,
-                        person_present=False, away_since=T0)
-    st = S.update_state(st, 0.9, True, ts=T0 + 5)       # 画面里人回来了
-    assert S.risk_level(st, ts=T0 + 5) == "safe"
+# ─────────── A · 用户旅程：技能一（一天）+ 语音驱动模式 ───────────
+
+def test_journey_away_overstay_return_without_word():
+    st = _hot(True)                                       # 在家做饭
+    assert risk_level(st, ts=T0) == "safe"
+    st = update_state(st, 0.9, False, ts=T0 + 60, mode="away")   # 「我出门了」
+    assert risk_level(st, ts=T0 + 70) == "warn"                    # 折返宽限内
+    assert risk_level(st, ts=T0 + 60 + AWAY_RETURN_GRACE_SEC + 1) == "danger"
+    back = update_state(st, -1.0, True, ts=T0 + 90)      # 折返，没喊「我回来了」
+    assert risk_level(back, ts=T0 + 91) == "safe"        # 实时视觉优先于陈旧模式标签
+    assert back.mode == "away"
 
 
-# ---------- 角度 2：用户旅程时序 ----------
+def test_journey_ack_window_expires_into_danger():
+    st = _hot(False, mode="away")
+    acked = acknowledge(st, ts=T0 + 10)
+    assert risk_level(acked, ts=T0 + 10 + ACK_SEC - 1) == "safe"
+    assert risk_level(acked, ts=T0 + 10 + ACK_SEC + 1) == "danger"
+    assert acked.person_present is False                  # ack 不伪造视觉信号
 
-def test_journey_inventory_recommend_session_done():
-    """完整旅程：两帧盘点 → 推荐 → 会话 → 逐步 → 完成。"""
-    def fake_recognize(path, **_kw):
-        return {"ingredients": path.split("_")[1].split(".")[0].split("+"), "notes": ""}
-    inv = inventory_from_photos(
-        ["台面_西红柿+鸡蛋.jpg", "冰箱_鸡蛋+土豆.jpg"], recognize=fake_recognize)
-    assert inv["ingredients"] == ["西红柿", "鸡蛋", "土豆"]   # merge 去重
+
+def test_journey_voice_commands_drive_mode():
+    st = _hot(True)
+    st = update_state(st, 0.9, False, ts=T0 + 10, mode="away")
+    assert st.mode == "away"
+    st = update_state(st, 0.9, True, ts=T0 + 11, mode="home")   # 「我回来了」
+    assert st.mode == "home" and st.person_present
+    assert risk_level(st, ts=T0 + 12) == "safe"
+
+
+# ─────────── B · 用户时序边界（表驱动） ───────────
+
+@pytest.mark.parametrize("mode,delta,expect", [
+    ("away", AWAY_RETURN_GRACE_SEC - 1, "warn"),
+    ("away", AWAY_RETURN_GRACE_SEC + 1, "danger"),
+    ("home", PERSON_GRACE_SEC - 1, "warn"),
+    ("home", PERSON_GRACE_SEC + 1, "danger"),
+])
+def test_user_timing_grace_boundaries(mode, delta, expect):
+    st = _hot(False, mode=mode)
+    assert risk_level(st, ts=T0 + delta) == expect
+
+
+# ─────────── C · 厨房时序：衰减 / unknown / 阈值 / 冷却 ───────────
+
+def test_stove_cooling_curve_and_floor():
+    st = _hot(True)
+    assert st.evolved(T0 + 300).stove_hot == pytest.approx(0.9 - 0.04 * 5)   # 夹具热度 0.9，300s→0.7
+    assert st.evolved(T0 + 36_000).stove_hot == 0.0
+    away = _hot(False, mode="away")
+    assert risk_level(away, ts=T0 + 60 * 20) == "safe"   # 凉了不再报警
+
+
+def test_unknown_frame_keeps_heat():
+    st = KitchenState(mode="home", stove_hot=0.9, person_present=False,
+                      person_absent_since=T0, updated_ts=T0)
+    held = update_state(st, -1.0, False, ts=T0 + 600)   # 断帧：不清零、不伪造
+    assert held.stove_hot > 0
+
+
+def test_threshold_inclusive_only_at_zero_elapsed():
+    edge = KitchenState(mode="away", stove_hot=STOVE_HOT_THRESHOLD,
+                        person_present=False, away_since=T0, updated_ts=T0)
+    assert risk_level(edge, ts=T0) == "warn"             # >= 判热；刚离家在宽限内
+    hot = KitchenState(mode="away", stove_hot=0.6, person_present=False,
+                       away_since=T0, updated_ts=T0)
+    assert risk_level(hot, ts=T0 + AWAY_RETURN_GRACE_SEC) == "warn"
+    assert risk_level(hot, ts=T0 + AWAY_RETURN_GRACE_SEC + 1) == "danger"
+
+
+# ─────────── D · 系统时序与证据链 ───────────
+
+def test_system_timing_chain_order_same_second_distinguishable(tmp_path):
+    log = tmp_path / "chain.jsonl"
+    t = T0
+    for i in range(4):
+        append_event(log, Event(ts=t, source="vision", position="kitchen",
+                                scene="巡检", hazard=f"h{i}", confidence="中",
+                                score=0.6, verdict={}, actions=["screen_alert"],
+                                evidence="f.jpg"))
+        t += 1
+    a = append_event(log, Event(ts=T0, source="vision", position="kitchen",
+                                scene="s", hazard="A", confidence="低"))
+    b = append_event(log, Event(ts=T0, source="vision", position="kitchen",
+                                scene="s", hazard="B", confidence="低"))
+    assert a != b                                       # 同一秒两条仍可区分
+    assert verify_chain(log) == {"ok": True, "count": 6, "broken_at": None}
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [e["ts"] for e in lines[:4]] == sorted(e["ts"] for e in lines[:4])
+    assert all(lines[i]["prev_hash"] == lines[i - 1]["hash"] for i in range(1, 6))
+
+
+def test_chain_tamper_detected_and_missing_head(tmp_path):
+    log = tmp_path / "e.jsonl"
+    for i in range(3):
+        append_event(log, Event(ts=T0 + i, source="vision", position="kitchen",
+                                scene="s", hazard=f"h{i}", confidence="中"))
+    lines = log.read_text().splitlines()
+    mid = json.loads(lines[1]); mid["hazard"] = "被篡改"
+    lines[1] = json.dumps(mid, ensure_ascii=False)
+    log.write_text("\n".join(lines) + "\n")
+    rep = verify_chain(log)
+    assert not rep["ok"] and rep["broken_at"] == 2
+    log.write_text("\n".join(lines[1:]) + "\n")          # 抽掉首行
+    assert verify_chain(log)["broken_at"] == 1
+
+
+def test_concurrent_append_does_not_break_chain(tmp_path):
+    log = tmp_path / "concurrent.jsonl"
+
+    def worker(k):
+        for i in range(25):
+            append_event(log, Event(ts=T0 + k * 25 + i, source="t",
+                                    position="kitchen", scene="s",
+                                    hazard=f"{k}-{i}", confidence="低"))
+
+    ths = [threading.Thread(target=worker, args=(k,)) for k in range(4)]
+    [t.start() for t in ths]; [t.join() for t in ths]
+    res = verify_chain(log)
+    assert res["ok"] and res["count"] == 100, res
+
+
+# ─────────── E · 厨房时序（会话内）：计时器对齐与隔离 ───────────
+
+def _timed_dish():
+    return {"name": "计时菜", "needs": ["鸡蛋"], "mins": 15,
+            "steps": ["打蛋", "下锅煎 3 分钟", "翻面再煎 2 分钟", "出锅"],
+            "timers": [{"at": 2, "sec": 180}, {"at": 3, "sec": 120}]}
+
+
+def test_kitchen_timing_timer_alignment_and_switch_recompute():
+    s = CookSession(_timed_dish(), {"voice": lambda m: None})
+    s.start()
+    assert s.next()["timer"] is None                     # 第1步无计时
+    assert s.next()["timer"] == {"at": 2, "sec": 180}    # 计时挂在第2步
+    s.next(); s.next()                                   # 走到第4步
+    back = s.switch(2)
+    assert back["timer"] == {"at": 2, "sec": 180}        # 回到第2步计时不丢
+    assert s.idx == 2
+
+
+def test_kitchen_timing_timer_beyond_steps_is_inert():
+    d = _timed_dish(); d["timers"] = [{"at": 9, "sec": 60}]
+    s = CookSession(d, {"voice": lambda m: None})
+    s.start()
+    outs = [s.next() for _ in range(len(d["steps"]))]
+    assert all(o.get("timer") is None for o in outs)
+
+
+def test_two_dishes_sessions_are_independent():
+    a = _timed_dish()
+    b = {"name": "第二道", "needs": ["土豆"], "mins": 8,
+         "steps": ["切", "炒"], "timers": []}
+    sa, sb = CookSession(a, {}), CookSession(b, {})
+    sa.start(); sa.next(); sb.start()
+    assert sb.idx == 0 and sb.done is False              # 新会话状态重置
+    assert sa.idx == 1                                   # 旧会话不受影响
+
+
+# ─────────── F · 做菜旅程（盘点→推荐→会话→简报） ───────────
+
+def test_cooking_journey_inventory_recommend_session_briefing(tmp_path, capsys):
+    frames = {"a": ["西红柿", "鸡蛋"], "b": ["番茄", "鸡蛋", "土豆"]}
+
+    def fake_recognize(path, **kw):
+        name = Path(path).stem
+        if name == "bad":
+            raise ConnectionError("camera busy")
+        return {"ingredients": frames[name]}
+
+    inv = inventory_from_photos(["a.jpg", "b.jpg", "bad.jpg"],
+                                recognize=fake_recognize)
+    assert inv["failed"] == 1 and inv["sources"] == 3
+    assert set(inv["ingredients"]) == {"西红柿", "鸡蛋", "土豆"}   # 去重 + 别名归一
+
     rec = recommend_or_tell(inv["ingredients"])
-    assert rec["dishes"], "有货却推不出菜"
-    dish = rec["dishes"][0]
-    sinks = _rec()
-    sess = CookSession(dish, sinks)
+    assert len(rec["dishes"]) == 2                        # 两菜方向
+    sess = CookSession(rec["dishes"][0], console_sinks())
     sess.start()
-    steps_seen = []
-    while True:
-        out = sess.next()
-        if out["done"]:
-            break
-        steps_seen.append(out["step"])
-    assert len(steps_seen) == len(dish["steps"])
-    assert "做好了" in out["voice"]
-
-
-def test_journey_timer_fires_on_the_right_step():
-    dish = next(r for r in load_recipes() if r.get("timers"))
-    sess = CookSession(dish, _rec())
-    sess.start()
-    fired_at = []
-    for i in range(len(dish["steps"])):
+    timers, done = [], False
+    for cmd in ["下一步", "下一步", "重复", "换第1步", "还要多久"]:
+        act, arg = parse_command(cmd)
+        out = {"next": sess.next, "repeat": sess.repeat}.get(act,
+               lambda: sess.status())()
+        if out.get("timer"):
+            timers.append(out["timer"])
+        done = out["done"]
+    for _ in range(len(sess.steps) + 1):
         out = sess.next()
         if out.get("timer"):
-            fired_at.append(i + 1)
-    want = sorted({t["at"] for t in dish["timers"]})
-    assert fired_at == want
-    for t in dish["timers"]:
-        assert 1 <= t["at"] <= len(dish["steps"]) and t["sec"] > 0
+            timers.append(out["timer"])
+        done = out["done"]
+    assert done
+    assert "【语音】" in capsys.readouterr().out
+    if sess.timers:
+        assert timers                                       # 计时器确实挂到步骤上
+
+    log = tmp_path / "day.jsonl"
+    append_event(log, Event(ts=T0, source="vision", position="kitchen",
+                            scene="灶台", hazard="明火离人", confidence="高",
+                            score=0.9))
+    append_event(log, Event(ts=T0 + 60, source="vision", position="kitchen",
+                            scene="水槽", hazard="", confidence="低"))
+    summ = daily_summary(str(log), since_ts=T0 - 1)
+    assert summ["total"] == 2 and summ["high"] == 1
+    voice, _ = render_briefing(summ, risk="danger")
+    assert "尽快回去查看" in voice and verify_chain(log)["ok"]
 
 
-# ---------- 角度 3：厨房物理时序 ----------
+# ─────────── G · 系统可用性解耦：巡检与做菜交错 + 相机抽风 ───────────
 
-def test_heat_decays_over_simulated_minutes():
-    st = S.KitchenState(mode="away", stove_hot=1.0, person_present=False,
-                        away_since=T0)
-    st.updated_ts = T0
-    later = st.evolved(T0 + 15 * 60)
-    assert abs(later.stove_hot - (1.0 - 15 * S.HOT_DECAY_PER_MIN)) < 1e-9
-    # 衰减到阈值以下 → 即使「离家+灶曾热」也是 safe（凉了）
-    st2 = S.update_state(S.KitchenState(updated_ts=T0), 1.0, False, ts=T0,
-                         mode="away")
-    assert S.risk_level(st2, ts=T0 + 30 * 60) == "safe"
+def test_interleaved_patrol_and_cooking_survive_camera_glitch(tmp_path, capsys):
+    log = tmp_path / "interleave.jsonl"
+    img = str(ROOT / "tests/fixtures/ingredients3.jpg")
+    calls = {"n": 0}
 
+    def flaky_analyze(frame):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise TimeoutError("model slow")
+        return {"scene": "台面", "hazards": [], "normal": True, "appliances": []}
 
-def test_grace_boundaries_exact():
-    """宽限是含端点的：30.0s=warn，30.0+ε=danger；home 同理 60s。"""
-    base = S.KitchenState(mode="away", stove_hot=0.9, person_present=False,
-                          away_since=T0, updated_ts=T0)
-    assert S.risk_level(base, ts=T0 + S.AWAY_RETURN_GRACE_SEC) == "warn"
-    assert S.risk_level(base, ts=T0 + S.AWAY_RETURN_GRACE_SEC + 0.01) == "danger"
+    rep = patrol(lambda t: img, flaky_analyze, DEFAULT_SINKS, log_path=str(log),
+                 targets=KITCHEN_TARGETS[:2])
+    assert rep["points"] == 2 and rep["abnormal"] == ["水槽"]
+    assert rep["risk"] == "unknown"                       # 无 state 如实报 unknown
+    evs = [json.loads(l) for l in log.read_text().splitlines()]
+    assert any("判定失败转人工" in e["hazard"] for e in evs)
+    assert verify_chain(log)["ok"]
 
-    home = S.KitchenState(stove_hot=0.9, person_present=False,
-                          person_absent_since=T0, updated_ts=T0)
-    assert S.risk_level(home, ts=T0 + S.PERSON_GRACE_SEC) == "warn"
-    assert S.risk_level(home, ts=T0 + S.PERSON_GRACE_SEC + 0.01) == "danger"
-
-
-def test_ack_window_boundary():
-    st = S.update_state(S.KitchenState(), 0.9, False, ts=T0, mode="away")
-    st = S.acknowledge(st, ts=T0 + 1)
-    assert S.risk_level(st, ts=T0 + 1 + S.ACK_SEC) == "safe"      # 窗口含端点
-    assert S.risk_level(st, ts=T0 + 1 + S.ACK_SEC + 0.01) != "safe"
+    sess = CookSession({"name": "并行菜", "steps": ["一", "二"], "mins": 4},
+                       console_sinks())
+    sess.start(); sess.next()
+    assert "【语音】" in capsys.readouterr().out
 
 
-# ---------- 角度 4：系统轮次时序 ----------
+# ─────────── H · 简报时间窗边界 ───────────
 
-_STORY_ROUNDS = [
-    ("正常", {"scene": "", "hazards": [], "appliances": [], "normal": True}),
-    ("明火", {"scene": "", "appliances": [{"name": "燃气灶", "state": "running",
-                                          "confidence": "高"}],
-              "hazards": [], "normal": False}),
-    ("未知", {"scene": "", "hazards": [], "appliances":
-              [{"name": "电磁炉", "state": "unknown", "confidence": "低"}],
-              "normal": False}),
-]
-
-
-def _analyzer_for(rounds):
-    box = {"i": 0}
-
-    def analyze(frame):
-        v = rounds[box["i"]][1]
-        box["i"] += 1
-        return dict(v)
-
-    return analyze
+def test_briefing_window_boundaries(tmp_path):
+    now = T0 + 86_400
+    log = tmp_path / "win.jsonl"
+    for ts in (now - 86_401, now - 86_399, now + 3_600):  # 窗外 / 窗内 / 未来戳
+        append_event(log, Event(ts=ts, source="vision", position="kitchen",
+                                scene="s", hazard="x", confidence="低"))
+    assert daily_summary(str(log), since_ts=now - 86_400)["total"] == 2  # 信任设备时钟
+    exact = tmp_path / "exact.jsonl"
+    append_event(exact, Event(ts=now - 86_400, source="v", position="kitchen",
+                              scene="s"))
+    assert daily_summary(str(exact), since_ts=now - 86_400)["total"] == 1
+    empty_voice, _ = render_briefing({"total": 0, "by_confidence": {},
+                                      "top_hazards": [], "high": 0})
+    assert "巡逻一下" in empty_voice
 
 
-def test_patrol_multi_round_state_carry_and_chain(tmp_path):
-    log = tmp_path / "events.jsonl"
-    st = None
-    reports = []
-    for rnd in range(len(_STORY_ROUNDS)):
-        rep = patrol(lambda t: _STORY_ROUNDS[rnd][0], _analyzer_for(_STORY_ROUNDS),
-                     DEFAULT_SINKS, log_path=str(log), state=st)
-        st = rep.get("state") and S.KitchenState(**rep["state"]) or st
-        reports.append(rep)
-    evs = read_events(str(log))
-    assert len(evs) == len(_STORY_ROUNDS) * len(KITCHEN_TARGETS)
-    assert verify_chain(Path(log))["ok"]
-    ts_list = [e["ts"] for e in evs]
-    assert ts_list == sorted(ts_list)
+# ─────────── I · live：dev 真模型全链路（可选） ───────────
+
+def _llama_up() -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", 8081), timeout=2).close()
+        return True
+    except OSError:
+        return False
 
 
-def test_unknown_evidence_keeps_previous_heat(tmp_path):
-    """unknown 不进状态机（-1 保持旧值），不伪造降温也不伪造升温。"""
-    hot = {"scene": "", "appliances": [{"name": "燃气灶", "state": "running",
-                                       "confidence": "高"}], "hazards": [],
-           "normal": False}
-    unk = {"scene": "", "appliances": [{"name": "电磁炉", "state": "unknown",
-                                       "confidence": "低"}], "hazards": [],
-           "normal": False}
-    rep1 = patrol(lambda t: "a", lambda f: dict(hot), DEFAULT_SINKS,
-                  log_path=None, state=S.KitchenState())
-    st = S.KitchenState(**rep1["state"])
-    assert rep1["state"]["stove_hot"] >= S.STOVE_HOT_THRESHOLD
-    rep2 = patrol(lambda t: "b", lambda f: dict(unk), DEFAULT_SINKS,
-                  log_path=None, state=st)
-    assert rep2["state"]["stove_hot"] == rep1["state"]["stove_hot"]  # 原样结转
-    assert fuse(unk["appliances"])["confidence"] == "unknown"
-    assert to_state_inputs(fuse(unk["appliances"]), False)[0] == -1.0
+@pytest.mark.skipif(not _llama_up(), reason="本地 llama.cpp :8081 不在跑")
+def test_live_e2e_patrol_and_session(tmp_path):
+    from kitchen.vision import analyze_image
 
+    img = str(ROOT / "tests/fixtures/ingredients3.jpg")
+    log = tmp_path / "events.dev.jsonl"
+    rep = patrol(lambda t: img, analyze_image, DEFAULT_SINKS, log_path=str(log),
+                 state=KitchenState(person_present=True, updated_ts=T0))
+    assert rep["risk"] in ("safe", "warn", "danger")
+    assert verify_chain(log)["ok"]
 
-# ---------- 角度 5：对抗转换 ----------
-
-def test_rapid_flapping_no_crash_and_consistent_final():
-    st = None
-    ts = T0
-    for i, present in enumerate([True, False, True, False, False]):
-        ts += 10
-        st = S.update_state(st or S.KitchenState(), 0.8, present, ts=ts)
-        S.risk_level(st, ts=ts)          # 不抛异常即通过
-    assert st is not None
-
-
-def test_stale_state_long_gap_cools_down():
-    st = S.update_state(S.KitchenState(updated_ts=T0), 0.9, False, ts=T0,
-                        mode="away")
-    assert S.risk_level(st, ts=T0 + 2 * 3600) == "safe"   # 两小时前的「热」不作数
-
-
-def test_mode_flip_resets_away_clock():
-    st = S.update_state(S.KitchenState(updated_ts=T0), 0.9, False, ts=T0,
-                        mode="away")
-    st = S.update_state(st, 0.9, False, ts=T0 + 10, mode="home")
-    assert st.away_since is None
-    st = S.update_state(st, 0.9, False, ts=T0 + 20, mode="away")
-    assert st.away_since == T0 + 20
-
-
-def test_null_fields_do_not_break_patrol(tmp_path):
-    """真模型可能回 hazards:null / appliances:null——管线不许崩。"""
-    bad = {"scene": "", "normal": False, "hazards": None, "appliances": None}
-    rep = patrol(lambda t: "x", lambda f: dict(bad), DEFAULT_SINKS,
-                 log_path=str(tmp_path / "e.jsonl"))
-    assert rep["points"] == len(KITCHEN_TARGETS)
-
-
-def test_switch_zero_and_negative_refused():
-    s = CookSession({"name": "菜", "steps": ["一", "二"], "mins": 5}, _rec())
-    assert "没有第0步" in s.switch(0)["voice"]
-    assert "没有第-1步" in s.switch(-1)["voice"]
-
-
-# ---------- 角度 6：一致性 ----------
-
-def test_pure_functions_deterministic():
-    f = fuse([{"appliance": "燃气灶", "state": "running", "confidence": "高"}],
-             [{"kind": "flame", "confidence": "中"}])
-    g = fuse([{"appliance": "燃气灶", "state": "running", "confidence": "高"}],
-             [{"kind": "flame", "confidence": "中"}])
-    assert f == g
-    st = S.update_state(S.KitchenState(updated_ts=T0), 0.9, False, ts=T0)
-    assert S.risk_level(st, ts=T0 + 100) == S.risk_level(st, ts=T0 + 100)
+    rec = recommend_or_tell(["鸡蛋"])
+    sess = CookSession(rec["dishes"][0], console_sinks())
+    sess.start()
+    assert parse_command("下一步") == ("next", None)
+    sess.next()

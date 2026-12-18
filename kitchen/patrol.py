@@ -96,7 +96,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             append_event(log_path, ev)
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
-              "summary": summarize(verdicts), "detail": verdicts}
+              "summary": summarize(verdicts), "detail": verdicts,
+              "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
     # 时序状态机：只在包含 stove/person 的目标集上启用
     ids = {t["id"] for t in targets}
     if state is not None and {"stove", "person"} <= ids:
