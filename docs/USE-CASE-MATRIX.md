@@ -1,0 +1,96 @@
+# 六角度用例矩阵 · Use-Case Test Matrix
+
+> 2026-12-19 立。目的：把「KitchenAgent 到底好不好用」拆成六个可复算的观察角度，
+> 每个角度回答一个不同的问题，而不是堆单点函数测试。
+> 断言版：`tests/test_usecase_matrix.py`（pytest，43 例）；故事版：`scripts/demo_usecase_matrix.py`。
+> 实测基线：`python3 -m pytest tests/ -q` → **147 passed**（dev mode，不连模型）。
+
+## 六个角度各回答什么
+
+| # | 角度 | 回答的问题 | 断言锚点 |
+|---|------|-----------|---------|
+| A | 场景真值表 | 同一个人/灶/模式组合，风险与处置级是否唯一确定？ | `risk_level` × `actions.ACTIONS` 动作集一一对应 |
+| B | 感知融合 | 视觉 × 音频谁说了算？无证据会不会假报 safe？ | `fuse()` 数值断言 + `to_state_inputs` 的 -1 保持语义 |
+| C | 全双工指令 | 用户随时插话，会话状态是否自洽？未知指令是否如实 unknown？ | `parse_command` 表驱动 + 会话 idx 不变量 |
+| D | 采集红线 | 大图必压 ≤800px？原图不动？缓存幂等？坏帧显式抛错？ | `prepare_frame` 尺寸/哈希/路径断言 |
+| E | 系统时序 | 一轮巡检内部调用序、落链序是什么？风险事件是否只在升级时产生？ | spy 记录调用序 + JSONL 行序 + `verify_chain` |
+| F | 厨房时序 | 82 道真实菜谱的计时挂点合法吗？计时流全程对齐吗？ | 数据审计 + 计时触发集合相等 |
+
+## A · 场景真值表（10 例）
+
+输入 = `mode(home/away) × person(在/离) × stove_hot(热/凉) × 时长(宽限内/外) × ack(确认窗内/外)`
+输出 = `risk(safe/warn/danger)` 且必须映射到对应动作集（high=屏幕+喊话+推送 / mid=屏幕+人工确认 / low=仅日志）。
+
+| 场景 | 期望 risk | 期望动作 |
+|------|----------|---------|
+| home·人在灶台边·热 | safe | log_only |
+| home·人在·凉 | safe | log_only |
+| away·折返站灶台边·热（标签仍 away） | safe | log_only |
+| home·离开 <60s·热 | warn | screen_alert + manual_confirm |
+| home·离开 >60s·热 | danger | screen_alert + voice_callout + push |
+| away·离开 <30s·热 | warn | screen_alert + manual_confirm |
+| away·离开 >30s·热 | danger | screen_alert + voice_callout + push |
+| away·离开很久·凉（衰减到阈值下） | safe | log_only |
+| away·危险中·ack 窗内 | safe | log_only |
+| away·危险中·ack 窗外 | danger | screen_alert + voice_callout + push |
+
+关键口径：**实时视觉最高优先**（人站灶台边 → safe，压过 away 陈旧标签）；
+**unknown 不进状态机**（保持旧热度，绝不伪造 0=假 safe）。
+
+## B · 感知融合（5 例）
+
+| 场景 | hot | confidence | cooking | 送状态机 |
+|------|-----|-----------|---------|---------|
+| 燃气灶 running×高置信 + flame 音频 | 0.950 | 高 | True | 0.95 |
+| 电磁炉 running×低置信（只有面板灯） | 0.285 | 低 | True | 0.285 |
+| 画面 unknown + sizzle 音频 | 0.000 | unknown | True | **-1（保持旧热度）** |
+| 空视野 + 静音 | 0.000 | unknown | False | -1 |
+| 微波炉 off×高置信 + hum 音频 | 0.000 | 低 | False | 0.0 |
+
+音频只做旁证：标注「听到」，不单独把任何器具判 running、不定高危。
+
+## C · 全双工指令（18 例）
+
+- 精确/子串词：`下一步/下一个/继续/开始/那就下一步吧 → next`；`重复/没听清/再说一遍 → repeat`；
+  `还要多久/做到哪一步 → status`。
+- 数字跳步：`换第3步/跳到2/切到第4步 → switch(n)`。
+- **如实 unknown**：`换第三步`（中文数字不支持）、任意闲聊 → `("unknown", None)`，对会话零影响。
+- 边界：`""`/`None → ("empty", None)`。
+- 会话不变量：`status` 不改 idx；未知指令后 idx 不变；跳到计时步计时不丢。
+
+## D · 采集红线（3 例）
+
+- 2400×1600 原图 → 压缩到 **max_side=800**（LANCZOS），原文件 SHA256 不变；
+- 400×300 小图原样透传；同帧重跑返回同一缓存路径（内容哈希键，幂等）；
+- 损坏帧显式抛异常 → 上层 patrol 记「判定失败转人工」，**risk=unknown 不伪造**。
+
+## E · 系统时序（4 例）
+
+一轮巡检（stove→sink→person）内部顺序被 spy 锁定：
+`capture:stove → analyze:stove → capture:sink → analyze:sink → capture:person → analyze:person`，
+每目标一条事件按序落链（JSONL 行序 = 调用序，ts 非降）。
+
+- safe：3 条目标事件，**无**升级事件；
+- danger：3 条目标事件 + 1 条升级事件（`hazard` 含「风险danger」，动作 = high 全集）；
+- 相机抽风：事件如实记「转人工」，risk=unknown，链不断；
+- 并发追加：4 线程 × 25 条 → 100 条全部入链，`verify_chain` ok（flock 排他）。
+
+## F · 厨房时序（3 例）
+
+- **数据审计（硬闸）**：每道菜 name/needs/steps 非空、mins>0、所有 `timers.at ∈ [1, len(steps)]`、`sec>0`；
+  实测 **82 道菜、22 道带计时、0 越界**。
+- **计时流对齐**：从带 ≥2 计时的菜开局，走完会话，触发计时集合与菜谱挂点集合**完全相等**。
+- **双菜独立**：两道菜会话互不继承进度；status 读数与实际 idx 一致。
+- coverage（软目标，`verify_env.py` 定 WARN）：实测 covered 49/82 ≈ 0.598，未达 0.95 目标；
+  硬保证改为「任意常见食材都不沉默」——推不出必给兜底话术（抽 20 样全过）。
+
+## 复跑方式
+
+```bash
+cd ~/code/kitchen-agent
+python3 -m pytest tests/test_usecase_matrix.py -q   # 43 例断言
+python3 scripts/demo_usecase_matrix.py              # 六个故事化演示
+```
+
+live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patrol_and_session`，
+本地 llama.cpp :8081 不在跑时自动 SKIP。
