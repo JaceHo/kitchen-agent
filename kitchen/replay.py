@@ -54,6 +54,10 @@ if __name__ == "__main__":
     ap.add_argument("log", help="事件日志路径")
     ap.add_argument("--json", action="store_true", help="输出 JSON 而非表格")
     args = ap.parse_args()
-    rows = replay(args.log, verbose=not args.json)
     if args.json:
+        # --json 是机器可读出口：动作只记录不打印，stdout 保纯 JSON（探针 Z3 修）
+        quiet = {k: (lambda m: None) for k in DEFAULT_SINKS}
+        rows = replay(args.log, sinks=quiet, verbose=False)
         print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        replay(args.log)
