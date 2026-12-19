@@ -14,10 +14,17 @@ from typing import Callable
 HIGH, MID, LOW = 0.75, 0.40, 0.0
 
 
-def tier_of(score: float) -> str:
-    if score >= HIGH:
+def tier_of(score) -> str:
+    """分级只看分数；脏值保守归 low（探针 U2：None/字符串/NaN 不崩）。"""
+    try:
+        s = float(score)
+    except (TypeError, ValueError):
+        return "low"
+    if s != s:                                   # NaN
+        return "low"
+    if s >= HIGH:
         return "high"
-    if score >= MID:
+    if s >= MID:
         return "mid"
     return "low"
 

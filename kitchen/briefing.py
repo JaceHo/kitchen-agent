@@ -22,7 +22,8 @@ def daily_summary(log_path: str, since_ts: float | None = None) -> dict:
         h = e.get("hazard", "")
         if h:
             hazards[h] = hazards.get(h, 0) + 1
-    top = sorted(hazards.items(), key=lambda kv: -kv[1])[:3]
+    # 计数降序、同计数按字典序（U6：简报不因插入顺序抖动）
+    top = sorted(hazards.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
     return {
         "total": len(events),
         "by_confidence": by_conf,

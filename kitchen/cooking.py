@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import re
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -342,6 +344,16 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
     return {"ingredients": out, "sources": len(paths), "failed": failed}
 
 
+def _locked(fn):
+    """CookSession 公开入口串行化：ASR 线程与 tick 线程同会话不竞态（U1）。
+    与 RLock 配合，handle 内部再调 next/status 不会自锁。"""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        with self._lock:
+            return fn(self, *a, **k)
+    return wrapper
+
+
 class CookSession:
     """一次做菜的交互状态机：next / repeat / switch / status。
 
@@ -353,16 +365,19 @@ class CookSession:
 
     def __init__(self, dish: dict, sinks: dict, servings: int = 2):
         self.dish = dish
-        self.steps = list(dish.get("steps", []))
-        # 数据时序守卫：at 越界的计时器永远不会触发，静默丢弃而不是装样子
-        self.timers = [t for t in dish.get("timers", [])
-                       if isinstance(t.get("at"), int) and 1 <= t["at"] <= len(self.steps)]
+        self.steps = list(dish.get("steps") or [])
+        # 数据时序守卫：非列表/字段缺失/越界/非正秒的计时器静默丢弃而不是装样子（探针 U5）
+        raw_timers = dish.get("timers") or []
+        self.timers = [t for t in raw_timers if isinstance(t, dict)
+                       and isinstance(t.get("at"), int) and 1 <= t["at"] <= len(self.steps)
+                       and isinstance(t.get("sec"), (int, float)) and t["sec"] > 0]
         self.sinks = sinks
         self.idx = 0
         self.done = False
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
         self._last_cmd: tuple[str, float] | None = None
         self._t0: float | None = None         # 会话起点：timer 到点由此起算
+        self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
         """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度。"""
@@ -389,6 +404,7 @@ class CookSession:
                 print(f"[kitchen] sink {key} 失败：{type(e).__name__}: {e}",
                       file=sys.stderr)
 
+    @_locked
     def start(self, now: float | None = None) -> dict:
         voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"
                  f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
@@ -400,6 +416,7 @@ class CookSession:
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
                 "done": False, "step": None}
 
+    @_locked
     def next(self) -> dict:
         if self.done:
             # 探针 T6：完成后又 next/switch 进来 = 用户回头重做某步，会话应复活；
@@ -421,6 +438,7 @@ class CookSession:
         return {"voice": voice, "screen": screen, "done": False, "step": step,
                 "timer": timer}
 
+    @_locked
     def repeat(self) -> dict:
         if self.idx == 0:
             # 还没 next 过就「重复」是语义错位（探针 P1 修）：先如实引导，不复述未做过的步骤
@@ -433,6 +451,7 @@ class CookSession:
         self._emit(voice)
         return {"voice": voice, "screen": step, "done": False, "step": step}
 
+    @_locked
     def switch(self, i: int) -> dict:
         if not 1 <= i <= len(self.steps):
             msg = f"没有第{i}步，一共{len(self.steps)}步。"
@@ -441,6 +460,7 @@ class CookSession:
         self.idx = i - 1
         return self.next()
 
+    @_locked
     def status(self, now: float | None = None) -> dict:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
@@ -454,6 +474,7 @@ class CookSession:
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
+    @_locked
     def tick(self, now: float | None = None) -> list[dict]:
         """系统时序接口（探针 J3）：调度循环周期调用，到点计时器在此发声。
 
@@ -476,6 +497,7 @@ class CookSession:
                 out.append({"at": at, "sec": t["sec"], "voice": msg})
         return out
 
+    @_locked
     def handle(self, text: str, now: float | None = None) -> dict:
         """全双工主入口：口语文本 -> 防抖 -> parse_command -> 派发（探针 J4）。
 
