@@ -58,8 +58,12 @@ def _expand(value):
         return value
 
     def sub(m: re.Match) -> str:
-        name, _, dflt = m.group(1).partition(":-")
-        return os.environ.get(name, dflt)
+        # bash 语义：`:-` = 未设或空都回落默认；`${VAR}` = 未设为空串（探针 F2 修）
+        name, sep, dflt = m.group(1).partition(":-")
+        v = os.environ.get(name)
+        if sep and not v:
+            return dflt
+        return v or ""
 
     return re.sub(r"\$\{([^}]+)\}", sub, value)
 

@@ -388,6 +388,7 @@ class CookSession:
         self.timers = [t for t in raw_timers if isinstance(t, dict)
                        and isinstance(t.get("at"), int) and 1 <= t["at"] <= len(self.steps)
                        and isinstance(t.get("sec"), (int, float)) and t["sec"] > 0]
+        self.servings = max(1, int(servings))     # 份量：进语音播报（F1）
         self.sinks = sinks
         self.idx = 0
         self.done = False
@@ -423,7 +424,8 @@ class CookSession:
 
     @_locked
     def start(self, now: float | None = None) -> dict:
-        voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"
+        voice = (f"今晚做{dish_name(self.dish)}，{self.servings}人份，"
+                 f"一共{len(self.steps)}步，"
                  f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
         import time as _t
         self.idx = 0
