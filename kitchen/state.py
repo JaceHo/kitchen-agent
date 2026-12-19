@@ -65,6 +65,14 @@ def update_state(
     if mode is not None and mode != st.mode:
         st = replace(st, mode=mode,
                      away_since=ts if mode == "away" else None)
+    # away 宽限必须从「最近一次开始无人」起算（2026-12-18 时序探针 J2）：
+    # 出门→折返拿东西（人在画面 2 分钟）→又出门，若沿用最初出门时刻，
+    # 刚走 10s 就 danger。人回画面则旧 away_since 作废；再次无人重新计时。
+    if person_present:
+        if st.away_since is not None:
+            st = replace(st, away_since=None)
+    elif st.mode == "away" and st.away_since is None:
+        st = replace(st, away_since=ts)
     absent_since = st.person_absent_since
     if person_present:
         absent_since = None
