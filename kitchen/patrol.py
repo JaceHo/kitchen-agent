@@ -83,7 +83,11 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         verdicts.append(v)
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
-        if v.get("_error"):
+        # 两条降级路径同口径：捕获异常(_error) 与 analyze 返回未知(判定失败)
+        unknown = (v.get("_error")
+                   or v.get("confidence") == "未知"
+                   or str(v.get("summary", "")).startswith("判定失败"))
+        if unknown:
             top = {"item": f"{target['label']}判定失败转人工",
                     "confidence": "未知", "score": 0}
         ev = Event(ts=time.time(), source="patrol", position="kitchen",

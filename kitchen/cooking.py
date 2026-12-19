@@ -199,6 +199,14 @@ INGREDIENT_ALIASES = {
     "马铃薯": "土豆", "山药蛋": "土豆",
     "苞米": "玉米", "苞谷": "玉米",
     "鸡胸": "鸡胸肉",
+# 英文叫法（2026-12-18 探针 S5：VLM 实测会吐出 bread/tomatoes/olive oil
+# 等英文条目，不归一就整批漏推；只加低歧义主材，pantry 料不入）
+"tomato": "西红柿", "tomatoes": "西红柿",
+"egg": "鸡蛋", "eggs": "鸡蛋",
+"potato": "土豆", "potatoes": "土豆",
+"carrot": "胡萝卜", "carrots": "胡萝卜",
+"onion": "洋葱", "beef": "牛肉", "chicken": "鸡肉",
+"shrimp": "虾", "tofu": "豆腐", "rice": "米饭",
 }
 
 
@@ -423,10 +431,10 @@ class CookSession:
         self.idx = i - 1
         return self.next()
 
-    def status(self) -> dict:
+    def status(self, now: float | None = None) -> dict:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
-        now = _t.time()
+        now = _t.time() if now is None else float(now)
         due = [t for t in self.timers
                if int(t.get("at", 0)) <= self.idx
                and int(t.get("at", 0)) not in self._fired
