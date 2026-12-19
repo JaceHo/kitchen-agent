@@ -525,8 +525,12 @@ class CookSession:
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
 
-def dish_name(dish: dict) -> str:
-    return dish.get("name", "这道菜")
+def dish_name(dish: dict | None) -> str:
+    """None / 缺名 / 空名都兜底「这道菜」——UI 与语音不崩（探针 W2）。"""
+    if not dish:
+        return "这道菜"
+    name = str(dish.get("name") or "").strip()
+    return name or "这道菜"
 
 
 def fmt_duration(sec) -> str:
