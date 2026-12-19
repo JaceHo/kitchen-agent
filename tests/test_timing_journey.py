@@ -155,7 +155,7 @@ def test_recovery_event_closes_the_loop(tmp_path):
     log = tmp_path / "journey.jsonl"
     state = KitchenState(mode="away", stove_hot=0.9, person_present=False,
                          away_since=time.time() - 60, updated_ts=time.time(),
-                         last_risk="danger")
+                         last_risk="warn")   # 边缘触发口径：上轮 warn，本轮 danger 跃迁才响
     targets = [KITCHEN_TARGETS[0], KITCHEN_TARGETS[2]]   # stove + person
     r1 = patrol(lambda t: "f.jpg", _analyze_factory(False), DEFAULT_SINKS,
                 log_path=str(log), state=state, mode="away")

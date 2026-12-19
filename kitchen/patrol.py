@@ -126,7 +126,10 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         report["next_state"] = new_state      # 下一轮直接续接（板上主循环用）
         # 状态机升级本身要产生处置动作：danger/warn 事件分级上链，
         # 否则「风险等级」只是报告字段、没有任何告警落地（J2 旅程修）。
-        if RISK_TO_TIER.get(report["risk"]) != "low":
+        # 告警边缘触发（2026-12-18 探针 W1）：风险等级不变时不重复上链，
+        # 否则持续 danger 每轮一条 push/语音 → 告警轰炸；级别跃变才响。
+        if (RISK_TO_TIER.get(report["risk"]) != "low"
+                and report["risk"] != prev_risk):
             where = "离家" if new_state.mode == "away" else "家中"
             ev = Event(ts=now, source="patrol", position="kitchen",
                        scene=new_state.mode,
