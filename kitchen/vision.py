@@ -94,10 +94,16 @@ def parse_verdict(text: str) -> dict:
     except json.JSONDecodeError:
         return {"scene": "", "hazards": [], "normal": False,
                 "summary": "JSON 损坏", "_raw": text[:200]}
-    for h in d.get("hazards", []):
-        h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
-    for a in d.get("appliances", []):
-        if a.get("name") and a["name"] != "none":
+    # 模型偶发把 hazards/appliances 写成字符串/数字（探针 Z3）：非列表当空，不崩
+    d["hazards"] = d.get("hazards") if isinstance(d.get("hazards"), list) else []
+    d["appliances"] = (d.get("appliances")
+                       if isinstance(d.get("appliances"), list) else [])
+    for h in d["hazards"]:
+        if isinstance(h, dict):
+            h.setdefault("item", "")
+            h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
+    for a in d["appliances"]:
+        if isinstance(a, dict) and a.get("name") and a["name"] != "none":
             a["score"] = _CONF_MAP.get(a.get("confidence", ""), 0.0)
     return d
 

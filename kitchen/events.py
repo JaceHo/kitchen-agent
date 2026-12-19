@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -91,8 +92,16 @@ def read_events(log_path: str | Path) -> list[dict]:
     p = Path(log_path)
     if not p.exists():
         return []
-    return [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
-
+    out = []
+    for line in p.read_text().splitlines():
+        if not line.strip():
+            continue
+        # 半行崩溃残留跳过而不是拖垮简报（探针 Z6；链断点交给 verify_chain 报告）
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            print(f"[kitchen] 跳过坏行：{line[:80]}", file=sys.stderr)
+    return out
 
 def verify_chain(log_path: str | Path) -> dict:
     """复核证据链完整性：ok / broken_at（行号，1 起）。
