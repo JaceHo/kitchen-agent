@@ -43,6 +43,7 @@ class KitchenState:
     away_since: float | None = None
     acked_until: float = 0.0            # 「我在这里」确认窗口截止
     updated_ts: float = 0.0
+    last_risk: str = "safe"            # 上一轮风险等级：用于闭环「恢复事件」（探针 J5）
 
     def evolved(self, ts: float) -> "KitchenState":
         """按流逝时间衰减灶温。"""
@@ -86,6 +87,7 @@ def update_state(
         away_since=st.away_since,
         acked_until=st.acked_until,
         updated_ts=ts,
+        last_risk=st.last_risk,
     )
 
 

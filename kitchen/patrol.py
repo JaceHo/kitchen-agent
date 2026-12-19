@@ -112,8 +112,10 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         if stove_hot < 0:                      # -1 = unknown，沿用旧值不伪造
             stove_hot = state.stove_hot
         report["fused"] = fused
+        prev_risk = getattr(state, "last_risk", "safe")
         new_state = update_state(state, stove_hot, present, ts=now, mode=mode)
         report["risk"] = risk_level(new_state, ts=now)
+        new_state.last_risk = report["risk"]
         report["state"] = {"mode": new_state.mode,
                            "stove_hot": round(new_state.stove_hot, 3),
                            "person_present": new_state.person_present}
@@ -129,6 +131,19 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        confidence="高" if report["risk"] == "danger" else "中",
                        score=0.9 if report["risk"] == "danger" else 0.5,
                        verdict={"risk": report["risk"]},
+                       evidence=json.dumps(report["fused"], ensure_ascii=False))
+            ev.actions = run(ev, sinks)
+            if log_path:
+                from .events import append_event
+                append_event(log_path, ev)
+        # 闭环对称性（探针 J5）：只升不降的告警链没有交代——回落 safe 也要上链，
+        # 否则用户永远不知道「那件事处理完了没」。
+        elif report["risk"] == "safe" and prev_risk != "safe":
+            ev = Event(ts=now, source="patrol", position="kitchen",
+                       scene=new_state.mode,
+                       hazard=f"风险解除（原{prev_risk}）",
+                       confidence="中", score=0.3,
+                       verdict={"from": prev_risk, "to": "safe"},
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
             if log_path:

@@ -71,6 +71,7 @@ python3 -m pytest tests/ -q                            # 全量：单测 + mimic
 python3 tests/smoke_local.py                      # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                 # 真机识别评测 → docs/EVAL.md
 python3 -c "from kitchen.cooking import recommend; print(recommend(['西红柿','鸡蛋']))"
+python3 scripts/journey_demo.py        # 用户旅程演示（无模型依赖，证据链复核）
 ```
 
 板上运行：API 指向平台模型或 CPM Harness 工具，sink 换成扬声器/屏幕/IO 调用，接口签名不变。

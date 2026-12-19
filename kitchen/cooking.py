@@ -328,6 +328,9 @@ class CookSession:
     sinks: {"voice": fn(str), "screen": fn(str)} —— 板上换 CPM Harness 工具。
     """
 
+    # ASR 防抖窗口：同一指令 N 秒内重复到达视为识别重复（实测 ASR 常见）
+    DEBOUNCE_SEC = 1.2
+
     def __init__(self, dish: dict, sinks: dict, servings: int = 2):
         self.dish = dish
         self.steps = list(dish.get("steps", []))
@@ -337,6 +340,9 @@ class CookSession:
         self.sinks = sinks
         self.idx = 0
         self.done = False
+        self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
+        self._last_cmd: tuple[str, float] | None = None
+        self._t0: float | None = None         # 会话起点：timer 到点由此起算
 
     def to_dict(self) -> dict:
         """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度。"""
@@ -360,8 +366,10 @@ class CookSession:
     def start(self) -> dict:
         voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"
                  f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
+        import time as _t
         self.idx = 0
         self.done = False
+        self._t0 = _t.time()
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
                 "done": False, "step": None}
@@ -381,7 +389,7 @@ class CookSession:
         voice = f"第{self.idx + 1}步，{step}"
         screen = f"{self.idx + 1}/{len(self.steps)} {step}"
         if timer:
-            voice += f"。计时{timer['sec']}秒，到点我叫你。"
+            voice += f"。计时{fmt_duration(timer['sec'])}，到点我叫你。"
         self.idx += 1
         self._emit(voice, screen)
         return {"voice": voice, "screen": screen, "done": False, "step": step,
@@ -409,12 +417,80 @@ class CookSession:
 
     def status(self) -> dict:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
+        import time as _t
+        now = _t.time()
+        due = [t for t in self.timers
+               if int(t.get("at", 0)) <= self.idx
+               and int(t.get("at", 0)) not in self._fired
+               and self._t0 is not None and now >= self._t0 + float(t.get("sec", 0))]
+        if due:
+            msg += "有计时已过点还没播报——我马上看。"
+        self._emit(msg)
+        return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+
+    def tick(self, now: float | None = None) -> list[dict]:
+        """系统时序接口（探针 J3）：调度循环周期调用，到点计时器在此发声。
+
+        触发过不重复（幂等）；无锚点（未 start）时不猜。板上由定时任务驱动，
+        dev mimic 用短计时 + 手工 tick 验证。
+        """
+        import time as _t
+        now = now if now is not None else _t.time()
+        if self._t0 is None:
+            return []
+        out = []
+        for t in self.timers:
+            at = int(t["at"])
+            if at in self._fired or at > self.idx:
+                continue
+            if now >= self._t0 + float(t.get("sec", 0)):
+                self._fired.add(at)
+                msg = f"第{at}步的计时到了（{fmt_duration(t['sec'])}）——该进行下一步了。"
+                self._emit(msg)
+                out.append({"at": at, "sec": t["sec"], "voice": msg})
+        return out
+
+    def handle(self, text: str, now: float | None = None) -> dict:
+        """全双工主入口：口语文本 -> 防抖 -> parse_command -> 派发（探针 J4）。
+
+        未知/空指令如实回话，不猜测；DEBOUNCE_SEC 内同指令去重
+        （ASR 重复识别是真实故障模式：连喊两次「下一步」不该跳两步）。
+        """
+        import time as _t
+        now = now if now is not None else _t.time()
+        act, arg = parse_command(text)
+        if self._last_cmd and act == self._last_cmd[0] \
+                and now - self._last_cmd[1] < self.DEBOUNCE_SEC:
+            return {"voice": "", "screen": "", "deduped": True,
+                    "done": self.done, "step": None}
+        self._last_cmd = (act, now)
+        if act == "next":
+            return self.next()
+        if act == "repeat":
+            return self.repeat()
+        if act == "status":
+            return self.status()
+        if act == "switch" and arg is not None:
+            return self.switch(arg)
+        msg = "没听懂，叫「下一步 / 重复 / 换第几步」试试。"
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
 
 def dish_name(dish: dict) -> str:
     return dish.get("name", "这道菜")
+
+
+def fmt_duration(sec) -> str:
+    """计时口播格式：600 -> 「10分钟」，90 -> 「1分30秒」（探针 J3）。"""
+    try:
+        s = int(sec)
+    except (TypeError, ValueError):
+        return f"{sec}秒"
+    if s < 60:
+        return f"{s}秒"
+    m, r = divmod(s, 60)
+    return f"{m}分钟" if not r else f"{m}分{r}秒"
 
 
 # —— 全双工指令解析（mimic 核心件，2026-12-18 探针 P3）：
