@@ -95,10 +95,23 @@ def read_events(log_path: str | Path) -> list[dict]:
 
 
 def verify_chain(log_path: str | Path) -> dict:
-    """复核证据链完整性：ok / broken_at（行号，1 起）。"""
-    events = read_events(log_path)
+    """复核证据链完整性：ok / broken_at（行号，1 起）。
+
+    坏行（崩溃残留的半行 JSON）报 broken_at 而不是抛异常——复核工具
+    面对被破坏的输入必须给出诊断（2026-12-18 探针 X4 修）。
+    """
+    p = Path(log_path)
+    if not p.exists():
+        return {"ok": True, "count": 0, "broken_at": None}
+    events, raws = [], [l for l in p.read_text().splitlines() if l.strip()]
+    for i, line in enumerate(raws, 1):
+        try:
+            events.append((i, json.loads(line)))
+        except json.JSONDecodeError:
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_json"}
     prev = ""
-    for i, e in enumerate(events, 1):
+    for i, e in events:
         body = dict(e)
         claimed = body.pop("hash", "")
         body.pop("prev_hash", None)
