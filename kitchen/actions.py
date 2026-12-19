@@ -8,6 +8,7 @@ demo 里「分级」本身是亮点（对比无脑全量误报）。
 """
 from __future__ import annotations
 
+import sys
 from typing import Callable
 
 HIGH, MID, LOW = 0.75, 0.40, 0.0
@@ -36,8 +37,14 @@ def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
         fn = sinks.get(name)
         if fn is None:
             continue
-        fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
-           f"({getattr(event,'confidence','')})")
+        # 单个外设挂掉（TTS/推送服务抽风）不能中断处置链：跳过并留痕（探针 V1 修）
+        try:
+            fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
+               f"({getattr(event,'confidence','')})")
+        except Exception as e:
+            print(f"[kitchen] 动作 {name} 执行失败：{type(e).__name__}: {e}",
+                  file=sys.stderr)
+            continue
         done.append(name)
     return done
 

@@ -300,15 +300,19 @@ def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
 
 
 def merge_inventory(*lists: list[str]) -> list[str]:
-    """合并视觉 + 口头库存，归一化去重（保序）。"""
+    """合并视觉 + 口头库存，归一化去重（保序，同义只留标准名）。
+
+    2026-12-18 探针 V4：VLM 中英混吐时 tomatoes+西红柿 曾是两条，问句/展示重复；
+    统一到标准名后跨语言同义折叠成一条。
+    """
     out: list[str] = []
     seen = set()
     for lst in lists:
-        for x in lst:
+        for x in lst or []:
             n = _norm(x)
             if n and n not in seen:
                 seen.add(n)
-                out.append(str(x).strip())
+                out.append(n)
     return out
 
 
@@ -376,8 +380,14 @@ class CookSession:
         return s
 
     def _emit(self, voice: str, screen: str = "") -> None:
-        self.sinks.get("voice", lambda m: None)(voice)
-        self.sinks.get("screen", lambda m: None)(screen or voice)
+        # 语音/屏幕是独立外设：一个挂了不能拖累另一个与状态机（探针 V1 修）
+        for key, msg in (("voice", voice), ("screen", screen or voice)):
+            fn = self.sinks.get(key, lambda m: None)
+            try:
+                fn(msg)
+            except Exception as e:
+                print(f"[kitchen] sink {key} 失败：{type(e).__name__}: {e}",
+                      file=sys.stderr)
 
     def start(self, now: float | None = None) -> dict:
         voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"

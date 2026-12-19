@@ -58,7 +58,8 @@ def test_inventory_cooccurrence_driven():
 def test_merge_inventory_dedup():
     merged = merge_inventory(["西红柿", "鸡蛋"], ["鸡蛋", "土豆"])
     assert merged == ["西红柿", "鸡蛋", "土豆"], merged
-    assert merge_inventory(["Tomato", "tomato"]) == ["Tomato"]  # 归一化去重
+    assert merge_inventory(["Tomato", "tomato"]) == ["西红柿"]  # 归一化到标准名再去重（探针 V4）
+    assert merge_inventory(["tomatoes", "西红柿"]) == ["西红柿"]  # 跨语言同义折叠
 
 
 def test_decide_before_shopping():
