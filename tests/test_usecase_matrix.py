@@ -174,7 +174,7 @@ def test_B_fusion_highest_confidence_wins_per_appliance():
     ("换第3步", ("switch", 3)),
     ("跳到2", ("switch", 2)),
     ("切到第4步", ("switch", 4)),
-    ("换第三步", ("unknown", None)),            # 中文数字不支持 → 如实 unknown
+    ("换第三步", ("switch", 3)),              # 中文数字已支持（2026-12-18）
     ("随便说点什么", ("unknown", None)),
     ("", ("empty", None)),
     (None, ("empty", None)),

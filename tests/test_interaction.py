@@ -78,7 +78,7 @@ def test_timer_attached_to_matching_step(sinks):
     ("下一步", "next", None), ("那就下一步吧", "next", None),
     ("继续吧", "next", None), ("开始", "next", None),
     ("重复", "repeat", None), ("再说一遍", "repeat", None),
-    ("换第3步", "switch", 3), ("跳到2", "switch", 2), ("切到第一个", "unknown", None),
+    ("换第3步", "switch", 3), ("跳到2", "switch", 2), ("切到第一个", "switch", 1),
     ("还要多久", "status", None), ("做到哪了", "status", None),
     ("今天天气不错", "unknown", None), ("", "empty", None),
 ])

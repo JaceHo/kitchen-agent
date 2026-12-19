@@ -330,11 +330,28 @@ class CookSession:
 
     def __init__(self, dish: dict, sinks: dict, servings: int = 2):
         self.dish = dish
-        self.steps = dish.get("steps", [])
-        self.timers = dish.get("timers", [])
+        self.steps = list(dish.get("steps", []))
+        # 数据时序守卫：at 越界的计时器永远不会触发，静默丢弃而不是装样子
+        self.timers = [t for t in dish.get("timers", [])
+                       if isinstance(t.get("at"), int) and 1 <= t["at"] <= len(self.steps)]
         self.sinks = sinks
         self.idx = 0
         self.done = False
+
+    def to_dict(self) -> dict:
+        """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度。"""
+        return {"name": dish_name(self.dish), "idx": self.idx,
+                "done": self.done}
+
+    @classmethod
+    def restore(cls, snap: dict, dishes: list[dict], sinks: dict) -> "CookSession":
+        cand = [d for d in dishes if dish_name(d) == snap.get("name")]
+        if not cand:
+            raise ValueError(f"找不到菜谱 {snap.get('name')!r}，无法恢复会话")
+        s = cls(cand[0], sinks)
+        s.idx = max(0, min(int(snap.get("idx", 0)), len(s.steps)))
+        s.done = bool(snap.get("done", False))
+        return s
 
     def _emit(self, voice: str, screen: str = "") -> None:
         self.sinks.get("voice", lambda m: None)(voice)
@@ -409,7 +426,22 @@ _CMD_WORDS = {
     "状态": "status", "做到哪": "status", "到哪一步": "status",
     "还要多久": "status",
 }
-_NUM_CMD = re.compile(r"^(?:换|跳到?|切到?)(?:第)?(\d+)(?:步|个)?$")
+_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+            "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_NUM_CMD = re.compile(r"^(?:换|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?$")
+
+
+def _cn_to_int(s: str) -> int | None:
+    """阿拉伯或中文数字 -> int；纯中文支持到十（ASR 常出「第三步」）。"""
+    if s.isdigit():
+        return int(s)
+    if s == "十":
+        return 10
+    if len(s) == 1 and s in _CN_NUM:
+        return _CN_NUM[s]
+    if len(s) == 2 and s[0] == "十":
+        return 10 + _CN_NUM.get(s[1], 0)
+    return None
 
 
 def parse_command(text: str) -> tuple[str, int | None]:
@@ -418,12 +450,14 @@ def parse_command(text: str) -> tuple[str, int | None]:
         return ("empty", None)
     m = _NUM_CMD.match(t)
     if m:
-        return ("switch", int(m.group(1)))
+        n = _cn_to_int(m.group(1))
+        if n is not None:
+            return ("switch", n)
     if t in _CMD_WORDS:
         return (_CMD_WORDS[t], None)
-    for k, v in _CMD_WORDS.items():          # 子串兜底（「那就下一步吧」）
+    for k in sorted(_CMD_WORDS, key=len, reverse=True):   # 长词优先，歧义可预期
         if k in t:
-            return (v, None)
+            return (_CMD_WORDS[k], None)
     return ("unknown", None)
 
 
