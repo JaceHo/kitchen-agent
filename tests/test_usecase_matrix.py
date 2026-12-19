@@ -360,7 +360,7 @@ def test_F_recipe_data_audit_all_timer_hooks_valid():
     # coverage 是质量软目标（verify_env.py 定为 WARN，非硬闸）；
     # 硬保证是「任意常见食材都不沉默」——推不出必给兜底话术，绝不假装没事。
     stats = coverage_stats(recipes)
-    assert stats["covered"] > 0 and stats["underused"] != [], stats
+    assert stats["covered"] > 0 and stats["pass"] is True, stats   # pass=池覆盖达标（WARN 口径）
     from kitchen.cooking import recommend_or_tell
     for item in [x for g in COMMON_INGREDIENTS.values() for x in g][:20]:
         out = recommend_or_tell([item])
