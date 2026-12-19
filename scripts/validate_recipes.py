@@ -18,8 +18,7 @@ sys.path.insert(0, str(ROOT))
 from kitchen.cooking import (COMMON_INGREDIENTS, PANTRY, coverage_stats,  # noqa: E402
                              load_recipes, _norm)
 
-TAGS_OK = {"家常", "快", "下饭", "素", "辣", "甜酸", "甜", "汤", "炖菜", "蒸",
-           "早餐", "硬菜", "川", "凉菜", "主食"}
+from kitchen.cooking import RECIPE_TAGS, TAG_ALIASES  # 单一真源（P1）
 
 
 def check(r: dict) -> str:
@@ -40,8 +39,9 @@ def check(r: dict) -> str:
             return "bad_mins"
     except (TypeError, ValueError):
         return "bad_mins"
-    tags = r.get("tags") or []
-    if len(tags) > 3 or any(t not in TAGS_OK for t in tags):
+    tags = [TAG_ALIASES.get(str(t).strip(), str(t).strip())
+            for t in (r.get("tags") or [])]
+    if len(tags) > 3 or any(t not in RECIPE_TAGS for t in tags):
         return "bad_tags"
     return ""
 

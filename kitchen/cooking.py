@@ -169,13 +169,16 @@ def recommend(
         score = len(hit) / len(needs) if needs else 0.0
         if not (score == 1.0 or (score >= 0.5 and missing)):
             continue
+        union = have | set(needs)
         scored.append({
             "name": r["name"], "score": round(score, 2),
+            "jacc": round(len(hit) / len(union), 3) if union else 0.0,
             "missing": missing, "mins": r.get("mins", 15),
             "tags": r.get("tags", []), "steps": r.get("steps", []),
             "timers": r.get("timers", []), "needs_raw": needs,
         })
-    scored.sort(key=lambda s: (-s["score"], s["mins"]))
+    # 排序：命中率 → Jaccard（防「needs 短的菜满分占便宜」，探针 P1-修）→ 时长
+    scored.sort(key=lambda s: (-s["score"], -s["jacc"], s["mins"]))
     out = []
     for s in scored:
         if all(_jaccard(s["needs_raw"], o["needs_raw"]) <= max_sim for o in out):
@@ -184,6 +187,7 @@ def recommend(
             break
     for s in out:
         s.pop("needs_raw", None)
+        s.pop("jacc", None)
     return out
 
 
@@ -257,6 +261,19 @@ COMMON_INGREDIENTS = {
 }
 PANTRY = ["小葱", "大蒜", "生姜", "干辣椒", "花椒", "八角", "桂皮",
           "生抽", "老抽", "料酒", "醋", "糖", "盐", "淀粉", "蚝油", "香油"]
+# 权威标签表（单一真源）：fetch_recipes 生成与 validate_recipes 校验共用，
+# 防两侧白名单漂移（探针 P1 修：13 道存量标签在旧白名单外，根因即双侧各存一份）。
+# 「家常菜」等一律规范为下列同义标准词。
+RECIPE_TAGS = ["家常", "快", "下饭", "素", "辣", "甜", "甜酸", "汤", "炖菜",
+               "蒸", "早餐", "硬菜", "川", "湘", "东北", "凉菜", "主食",
+               "嫩", "鲜", "一锅出", "无刺", "素可荤"]
+TAG_ALIASES = {"家常菜": "家常"}
+
+# 单字食材的独立认定表：中文无分词下，「虾」会被「龙虾」「虾皮」误中含；
+# 仅当菜名命中下列真实搭配时才认（可审计、保守）。
+SINGLE_CHAR_DISHES = {"虾": ("白灼虾", "油焖大虾", "香辣小龙虾", "椒盐虾",
+                             "蒜蓉虾", "白灼基围虾")}
+
 COVERAGE_TARGET = 0.95
 
 

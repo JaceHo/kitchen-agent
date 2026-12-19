@@ -48,7 +48,7 @@ SRC_URL = ("https://hf-mirror.com/datasets/wh1223/Chinese_Recipe_small"
            "/resolve/main/cookery1.csv")
 CSV_PATH = Path.home() / "cowork/scratch/kitchen-agent/cookery1.csv"
 OUT = Path.home() / "cowork/scratch/kitchen-agent/candidates.real.jsonl"
-TAGS_OK = ["家常", "快", "下饭", "素", "辣", "甜酸", "汤", "炖菜", "蒸", "早餐"]
+from kitchen.cooking import RECIPE_TAGS as TAGS_OK  # 单一真源（P1）
 
 # needs 不走模型：实测小模型会虚构食材（「清蒸多宝鱼」抽出五花肉/猪肝）。
 # 改为本地关键词命中（文本∪菜名 ∩ 常见食材池），零幻觉、可复算；
@@ -131,11 +131,16 @@ def structure(name: str, text: str) -> dict | None:
     # ① needs：本地关键词命中，绝不让模型经手（防虚构食材）
     blob = name + text
     needs, seen = [], set()
+    from kitchen.cooking import SINGLE_CHAR_DISHES
     for p in sorted(POOL, key=len, reverse=True):          # 长名优先，防「鸡」类短串误中
         if _norm(p) in seen:
             continue
-        if p in blob or any(alias in blob for alias, std in ALIAS.items()
-                           if std == p):
+        hit = (p in blob or any(alias in blob for alias, std in ALIAS.items()
+                                if std == p))
+        if (hit and len(p) == 1
+                and not any(d in name for d in SINGLE_CHAR_DISHES.get(p, ()))):
+            continue                                       # 单字名需真实搭配（探针 P5）
+        if hit:
             seen.add(_norm(p))
             needs.append(p)
     needs = needs[:5]
