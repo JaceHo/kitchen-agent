@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -100,8 +102,14 @@ def _ask_vision(path: str, prompt: str, api: str, model: str,
     req = urllib.request.Request(
         api, data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        out = json.load(resp)
+    # 网络层异常按「无结果」处理（2026-12-18 探针 D3：黑洞端点曾把 HTTPError
+    # 直接穿透到调用方；两段重试只覆盖坏 JSON，不吞连接失败）
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            out = json.load(resp)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return ""
     return out["choices"][0]["message"].get("content") or ""
 
 
@@ -363,13 +371,13 @@ class CookSession:
         self.sinks.get("voice", lambda m: None)(voice)
         self.sinks.get("screen", lambda m: None)(screen or voice)
 
-    def start(self) -> dict:
+    def start(self, now: float | None = None) -> dict:
         voice = (f"今晚做{dish_name(self.dish)}，一共{len(self.steps)}步，"
                  f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
         import time as _t
         self.idx = 0
         self.done = False
-        self._t0 = _t.time()
+        self._t0 = _t.time() if now is None else float(now)   # 可注入时钟：dev 演练/探针
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
                 "done": False, "step": None}

@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import sys
+import urllib.error
 import urllib.request
 
 from . import settings
@@ -68,9 +70,16 @@ def analyze_image(
         api, data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        out = json.load(resp)
-    text = out["choices"][0]["message"]["content"]
+    # 网络层异常按「判定失败」处理（与 cooking._ask_vision 同口径；探针 D3）：
+    # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            out = json.load(resp)
+        text = out["choices"][0]["message"]["content"]
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return {"scene": "", "hazards": [], "normal": False,
+                "summary": f"判定失败（{type(e).__name__}）", "confidence": "未知"}
     return parse_verdict(text)
 
 

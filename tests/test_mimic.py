@@ -90,6 +90,19 @@ def test_patrol_degrades_on_capture_failure(tmp_path):
     assert ev["verdict"]["_error"].startswith("simulated API down")
 
 
+def test_dead_endpoint_degrades_not_raises():
+    """D3：端点黑洞时视觉调用必须返回「无结果」，不把网络异常穿透给调用方。"""
+    from kitchen.cooking import recognize_ingredients
+    from kitchen.vision import analyze_image
+    img = str(ROOT / "tests/fixtures/ingredients3.jpg")
+    r = recognize_ingredients(img, api="http://127.0.0.1:9/v1/chat/completions",
+                              timeout=5)
+    assert r["ingredients"] == [] and r["notes"] == "解析失败"
+    v = analyze_image(img, api="http://127.0.0.1:9/v1/chat/completions", timeout=5)
+    assert v["normal"] is False and "判定失败" in v["summary"]
+    assert v.get("confidence") == "未知"
+
+
 def test_summarize_hedges_on_empty_hazard_verdict():
     from kitchen.patrol import summarize
     rep = summarize([{"target_label": "灶台", "normal": False, "hazards": []}])
