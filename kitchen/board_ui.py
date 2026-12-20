@@ -541,8 +541,12 @@ class KitchenUI:
                             max_chars=max(12, int(right_w / 14)), max_lines=1)
             y += 30
 
-        self._draw_preview(c, image, left_x, top, left_w, left_h, self.frame_path,
+        preview = self.live_frame or self.frame_path
+        self._draw_preview(c, image, left_x, top, left_w, left_h, preview,
                            "等待第一张实拍画面…")
+        if self.live_frame and Path(self.live_frame).exists():
+            c.draw_string(left_x + 4, top + left_h - 18, "实时台面",
+                          self._color(image, ACCENT), scale=0.58)
 
         if self.alert:
             c.draw_rect(16, band_y, w - 32, 34, self._color(image, DANGER), thickness=-1)
@@ -1078,13 +1082,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.snapshot(snapshot_path)
             done += 1
             next_due = time.time() + max(0.0, interval)
-        # 菜谱页实时台面：抓帧刷新 + 画面变化时后台识别并并入食材池
-        if live_interval > 0 and ui.page == "recipe" and time.time() >= next_live:
+        # 实时台面预览：巡检页与菜谱页都刷新（不再只在菜谱页）；
+        # 菜谱页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
+        if live_interval > 0 and time.time() >= next_live:
             try:
                 frame = _live_grab()
                 if frame:
                     ui.set_live_frame(frame, now=time.time())
-                    discovery = (not ui.recipe_confirmed
+                    discovery = (ui.page == "recipe" and not ui.recipe_confirmed
                                  and not (ui.cook is not None and ui.cook_step)
                                  and not ui.voice_state)
                     if discovery and (cam_worker["thread"] is None

@@ -125,7 +125,7 @@ def main(argv=None) -> int:
     ap.add_argument("--photo-inbox", default="",
                     help="补拍收件箱目录；设置后启用「手机补图」")
     ap.add_argument("--live-interval", type=float, default=0.0,
-                    help="菜谱页实时台面抓帧/识别间隔秒（0=关闭；板端 launcher 默认 2.5）")
+                    help="菜谱页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.25≈4fps；只喂预览不触发识别）")
     ap.add_argument("--no-voice-input", action="store_true",
                     help="关闭板载「随口说」语音输入（SenseVoice）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
@@ -139,7 +139,16 @@ def main(argv=None) -> int:
     log_path = args.log or resolve_log()
     state = load_state(args.state_file or None, args.mode)
     cam_lock = threading.Lock()
-    _base_capture = board.make_capture_fn(args.out_dir, board.BoardCamera())
+    # UI 常驻模式用单相机实时流：同一相机供预览 + 巡检快照，避免每帧重开相机。
+    realtime_cam = None
+    base_camera = board.BoardCamera()
+    if args.ui and args.live_interval > 0:
+        realtime_cam = board.RealtimeCamera(
+            out_dir=args.out_dir,
+            save_interval=max(0.05, args.live_interval),
+        ).start()
+        base_camera = realtime_cam
+    _base_capture = board.make_capture_fn(args.out_dir, base_camera)
 
     def capture_fn(target):
         with cam_lock:
@@ -176,23 +185,24 @@ def main(argv=None) -> int:
                 "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
             })
         if not args.no_voice_input:
-            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds, preload=True)
-            upload_kwargs["listen_fn"] = voice_input.listen
-        grabber = None
-        if args.live_interval > 0:
-            live_cam = board.BoardCamera()
-
-            def _live_capture():
-                name = f"live_{time.strftime('%Y%m%d-%H%M%S')}_{time.time_ns() % 1_000_000:06d}.jpg"
-                with cam_lock:
-                    return live_cam.capture(Path(args.out_dir) / name)
-
-            grabber = board.LiveFrameGrabber(
-                _live_capture, interval=args.live_interval,
-                should_run=lambda: ui.page == "recipe").start()
+            # 实时相机占用 AX 资源时不在启动期并发加载 ASR；点「随口说」时
+            # 先 pause 让相机 close，再加载/识别，finally 恢复实时预览。
+            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds,
+                                                preload=(realtime_cam is None))
+            if realtime_cam is None:
+                upload_kwargs["listen_fn"] = voice_input.listen
+            else:
+                def _listen(on_tick=None):
+                    realtime_cam.pause()
+                    try:
+                        return voice_input.listen(on_tick)
+                    finally:
+                        realtime_cam.resume()
+                upload_kwargs["listen_fn"] = _listen
+        if realtime_cam is not None:
             upload_kwargs.update({
                 "live_interval": args.live_interval,
-                "live_frame_fn": grabber.latest,
+                "live_frame_fn": realtime_cam.latest,
             })
         try:
             with board.busy_lock(args.lock or None):
@@ -208,8 +218,8 @@ def main(argv=None) -> int:
                     **upload_kwargs,
                 )
         finally:
-            if grabber is not None:
-                grabber.stop()
+            if realtime_cam is not None:
+                realtime_cam.stop()
         return 0
 
     with board.busy_lock(args.lock or None):

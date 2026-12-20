@@ -501,3 +501,189 @@ class LiveFrameGrabber:
     def status(self) -> dict:
         with self._lock:
             return {"latest": self._latest, "ts": self._ts, "error": self._error}
+
+
+class RealtimeCamera:
+    """常驻单相机实时取帧器（真·实时预览 + 巡检快照共用）。
+
+    官方 local_vlm / yolo demo 的做法：启动时只开一次 camera.Camera，
+    常驻循环 cam.read()，UI 直接展示最新帧。不要每帧重开相机——MaixCAM2
+    重开一次要预热约 2s，且并发开相机会触发 AX_POOL / engine init failed。
+
+    - 后台线程持续 read()；每 save_interval 秒把最新帧原子写盘（a/b 两槽轮换，
+      路径变化避免 image.load 缓存旧图）；
+    - 启动后先连续读帧 warmup_sec 秒（跳过刚开相机过曝的前几帧），再发布；
+    - capture(out_path) 把当前内存帧写到巡检/识别用的证据路径，不二次开相机；
+    - pause()/resume() 供语音模型加载前让出 AX 资源（模型加载完自动恢复）。
+    """
+
+    def __init__(self, width: int = 640, height: int = 480,
+                 jpeg_quality: int = 80, *, warmup_sec: float = 1.8,
+                 save_interval: float = 0.33, frame_sleep: float = 0.02,
+                 capture_timeout: float = 8.0, out_dir: str | Path | None = None,
+                 should_run: Callable[[], bool] | None = None, _maix=None):
+        self.width = int(width)
+        self.height = int(height)
+        self.jpeg_quality = int(jpeg_quality)
+        self.warmup_sec = max(0.0, float(warmup_sec))
+        self.save_interval = max(0.02, float(save_interval))
+        self.frame_sleep = max(0.0, float(frame_sleep))
+        self.capture_timeout = max(0.1, float(capture_timeout))
+        self.should_run = should_run or (lambda: True)
+        self._maix = _maix
+        self._out_dir = (Path(out_dir) if out_dir else
+                         Path(tempfile.gettempdir()) / "kitchen_board_frames")
+        self._out_dir.mkdir(parents=True, exist_ok=True)
+        self._latest: str | None = None
+        self._jpeg: bytes | None = None
+        self._ts = 0.0
+        self._error = ""
+        self._seq = 0
+        self._cam = None
+        self._opened_at = 0.0
+        self._next_save = 0.0
+        self._lock = threading.RLock()
+        self._cv = threading.Condition(self._lock)
+        self._stop_ev = threading.Event()
+        self._pause_ev = threading.Event()
+        self._idle_ev = threading.Event()
+        self._idle_ev.set()
+        self._thread: threading.Thread | None = None
+
+    def _modules(self):
+        if self._maix is not None:
+            return self._maix
+        from maix import camera, image  # 延迟导入：dev 宿主无 maix 包
+        return camera, image
+
+    def _want(self) -> bool:
+        try:
+            return bool(self.should_run())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def start(self) -> "RealtimeCamera":
+        if self._thread is not None and self._thread.is_alive():
+            return self
+        self._stop_ev.clear()
+        self._thread = threading.Thread(target=self._loop, name="kitchen-realtime-cam",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 3.0) -> None:
+        self._stop_ev.set()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout)
+        self._close_cam()
+        self._idle_ev.set()
+
+    def pause(self, timeout: float = 3.0) -> None:
+        """暂停实时预览并等待相机真正 close（供语音模型加载/其它独占方使用）。"""
+        self._pause_ev.set()
+        self._idle_ev.wait(max(0.0, timeout))
+
+    def resume(self) -> None:
+        self._pause_ev.clear()
+
+    def _open_cam(self):
+        camera, image = self._modules()
+        return camera.Camera(self.width, self.height, image.Format.FMT_RGB888)
+
+    def _close_cam(self) -> None:
+        cam, self._cam = self._cam, None
+        if cam is not None:
+            try:
+                cam.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _publish(self, data: bytes) -> None:
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+        name = "live_a.jpg" if seq % 2 else "live_b.jpg"
+        path = self._out_dir / name
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        with self._cv:
+            self._latest = str(path)
+            self._jpeg = bytes(data)
+            self._ts = time.time()
+            self._error = ""
+            self._cv.notify_all()
+
+    def _loop(self) -> None:
+        try:
+            while not self._stop_ev.is_set():
+                if self._pause_ev.is_set() or not self._want():
+                    self._close_cam()
+                    self._idle_ev.set()
+                    time.sleep(0.05)
+                    continue
+                self._idle_ev.clear()
+                try:
+                    if self._cam is None:
+                        self._cam = self._open_cam()
+                        self._opened_at = time.time()
+                        self._next_save = self._opened_at + self.warmup_sec
+                    img = self._cam.read(True)
+                    now = time.time()
+                    if now >= self._next_save:
+                        jpg = img.to_jpeg(self.jpeg_quality)
+                        data = bytes(jpg.to_bytes()) if hasattr(jpg, "to_bytes") else bytes(jpg)
+                        if data:
+                            self._publish(data)
+                        self._next_save = now + self.save_interval
+                    if self.frame_sleep > 0:
+                        time.sleep(self.frame_sleep)
+                except Exception as e:  # noqa: BLE001 — 记错并重试，保留上一帧
+                    with self._lock:
+                        self._error = f"{type(e).__name__}: {e}"
+                    self._close_cam()
+                    time.sleep(0.5)
+                finally:
+                    if self._pause_ev.is_set() or not self._want():
+                        self._close_cam()
+                        self._idle_ev.set()
+        finally:
+            self._close_cam()
+            self._idle_ev.set()
+
+    def latest(self) -> str | None:
+        with self._lock:
+            return self._latest
+
+    def _wait_frame(self, timeout: float | None = None) -> bytes | None:
+        """等首帧（或已有帧直接返回），返回内存 JPEG；超时返回 None。"""
+        with self._cv:
+            if self._jpeg is None:
+                self._cv.wait(self.capture_timeout if timeout is None else max(0.0, timeout))
+            return self._jpeg
+
+    def capture(self, out_path: str | Path) -> str:
+        """巡检/识别用快照：复制当前实时帧，不再二次开相机。"""
+        data = self._wait_frame()
+        if not data:
+            with self._lock:
+                err = self._error
+            raise RuntimeError(f"实时相机暂不可用（{err or '等待首帧超时'}）")
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, p)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return str(p)
+
+    def status(self) -> dict:
+        with self._lock:
+            return {"latest": self._latest, "ts": self._ts,
+                    "error": self._error, "seq": self._seq}
