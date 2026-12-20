@@ -72,13 +72,19 @@ def append_event(log_path: str | Path, event: Event) -> str:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX)
         try:
             f.seek(0)
-            lines = [l for l in f.read().splitlines() if l.strip()]
+            text = f.read()
+            lines = [l for l in text.splitlines() if l.strip()]
             prev_hash = ""
             if lines:
                 try:
-                    prev_hash = json.loads(lines[-1]).get("hash", "")
+                    last = json.loads(lines[-1])
+                    prev_hash = last.get("hash", "") if isinstance(last, dict) else ""
                 except json.JSONDecodeError:
                     prev_hash = ""          # 半行崩溃残留：按空链续写，复核会报断点
+            # 半行残行没有换行符结尾：先补一个换行再写（探针 N3）。否则新事件
+            # 会直接黏在残行尾部，一起变成坏行——一次断电丢掉两条事件。
+            if text and not text.endswith("\n"):
+                f.write("\n")
             event.prev_hash = prev_hash
             event.hash = _event_hash(prev_hash, event)
             f.write(event.to_json() + "\n")
@@ -115,20 +121,26 @@ def verify_chain(log_path: str | Path) -> dict:
     events, raws = [], [l for l in p.read_text().splitlines() if l.strip()]
     for i, line in enumerate(raws, 1):
         try:
-            events.append((i, json.loads(line)))
+            obj = json.loads(line)
         except json.JSONDecodeError:
             return {"ok": False, "count": len(events), "broken_at": i,
                     "reason": "bad_json"}
+        if not isinstance(obj, dict):
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_event"}
+        events.append((i, obj))
     prev = ""
     for i, e in events:
-        body = dict(e)
-        claimed = body.pop("hash", "")
-        body.pop("prev_hash", None)
-        tmp = Event(**body)  # 仅用于复用 payload 的规范序列化
+        claimed = e.get("hash", "")
+        # 直接对原始 dict 做规范序列化（探针 N6）：固件 OTA 后事件多出新字段时，
+        # 旧复核器不能 Event(**body) 崩溃，也不能丢字段算错哈希——按原样入哈希。
+        body = {k: v for k, v in e.items() if k not in ("prev_hash", "hash")}
         expect = hashlib.sha256(
-            (prev + tmp.payload()).encode()).hexdigest()
+            (prev + json.dumps(body, ensure_ascii=False, sort_keys=True)).encode()
+        ).hexdigest()
         if claimed != expect or e.get("prev_hash", "") != prev:
-            return {"ok": False, "count": len(events), "broken_at": i}
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "hash_mismatch"}
         prev = claimed
     return {"ok": True, "count": len(events), "broken_at": None}
 

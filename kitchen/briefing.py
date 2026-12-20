@@ -36,18 +36,25 @@ def render_briefing(summary: dict, risk: str = "safe",
                     day_label: str = "今天") -> tuple[str, str]:
     """返回 (voice, screen)。risk ∈ safe|warn|danger（来自 state.risk_level）。"""
     n, high = summary["total"], summary["high"]
+    screen = f"简报 · {day_label}\n巡检 {n} 次\n高置信留意 {high} 次\n状态：{risk}"
+    # 当前 danger 优先于「今天没记录」：新的一天日志还没落盘/刚轮转时，
+    # 灶台正在危险中不能让晨报说「一切正常/要不要巡逻」（探针 N4）
+    if risk == "danger":
+        if n == 0:
+            voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
+                     f"{day_label}还没有巡检记录，请尽快回去查看。")
+        else:
+            voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
+                     f"今天共巡检{n}次，请尽快回去查看。")
+        return voice, screen
     if n == 0:
         voice = f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
         return voice, "今日无记录"
-    if risk == "danger":
-        voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
-                 f"今天共巡检{n}次，请尽快回去查看。")
-    elif high == 0:
+    if high == 0:
         voice = f"{day_label}厨房一切正常，共巡检{n}次，没有需要处理的事。"
     else:
         items = "、".join(summary["top_hazards"]) or "有小状况"
         voice = f"{day_label}厨房巡检{n}次，有{high}次需要留意：{items}。详情已发到手机。"
-    screen = f"简报 · {day_label}\n巡检 {n} 次\n高置信留意 {high} 次\n状态：{risk}"
     return voice, screen
 
 

@@ -285,17 +285,21 @@ def _priority_pool(seen: list[str]) -> list[str]:
     没有已见线索时退化为「主材 > 配菜 > 主食」分组序。
     """
     seen_norm = {_norm(x) for x in seen}
+    # 佐料（PANTRY）默认家里有，绝不进问句/提示（探针 N5：装满常见食材后
+    # 问句曾漏出「家里还有小葱吗？」）
+    pantry_norm = {_norm(x) for x in PANTRY}
     cooccur: dict[str, int] = {}
     for r in load_recipes():
         needs = [_norm(x) for x in r["needs"]]
         if any(n in seen_norm for n in needs):
             for n in needs:
-                if n not in seen_norm:
+                if n not in seen_norm and n not in pantry_norm:
                     cooccur[n] = cooccur.get(n, 0) + 1
     front = [n for n, _ in sorted(cooccur.items(), key=lambda kv: -kv[1])]
     front_norm = set(front)
     back = [x for _, g in STAPLE_GROUPS for x in g
-            if _norm(x) not in seen_norm and _norm(x) not in front_norm]
+            if _norm(x) not in seen_norm and _norm(x) not in front_norm
+            and _norm(x) not in pantry_norm]
     return front + back
 
 
@@ -393,7 +397,7 @@ class CookSession:
         self.idx = 0
         self.done = False
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
-        self._last_cmd: tuple[str, float] | None = None
+        self._last_cmd: tuple[str, int | None, float] | None = None
         self._t0: float | None = None         # 会话起点：timer 到点由此起算
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
@@ -430,6 +434,10 @@ class CookSession:
         import time as _t
         self.idx = 0
         self.done = False
+        # 重做/重开是一顿新饭：已响计时与防抖缓存必须清零（探针 N1：
+        # 旧实现让第二遍的计时器永远沉默、首条指令被上一遍的防抖吞掉）
+        self._fired.clear()
+        self._last_cmd = None
         self._t0 = _t.time() if now is None else float(now)   # 可注入时钟：dev 演练/探针
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
@@ -526,11 +534,19 @@ class CookSession:
         import time as _t
         now = now if now is not None else _t.time()
         act, arg = parse_command(text)
-        if self._last_cmd and act == self._last_cmd[0] \
-                and now - self._last_cmd[1] < self.DEBOUNCE_SEC:
+        # 防抖按（动作, 参数）配对：切到别的步是纠错不是 ASR 复读（探针 N2）；
+        # unknown/empty/negated 没有状态副作用，也不该被静默吞掉
+        if (act not in ("unknown", "empty", "negated")
+                and self._last_cmd
+                and act == self._last_cmd[0] and arg == self._last_cmd[1]
+                and now - self._last_cmd[2] < self.DEBOUNCE_SEC):
             return {"voice": "", "screen": "", "deduped": True,
                     "done": self.done, "step": None}
-        self._last_cmd = (act, now)
+        self._last_cmd = (act, arg, now)
+        if act == "negated":
+            msg = "好，先不往下走——需要时叫「下一步」。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done, "step": None}
         if act == "next":
             return self.next()
         if act == "repeat":
@@ -575,7 +591,20 @@ _CMD_WORDS = {
 }
 _CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-_NUM_CMD = re.compile(r"^(?:换|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?$")
+# 「换到第3步」与「换第3步」都要认（探针 N2：口语里「到」字最常见）
+_NUM_CMD = re.compile(r"^(?:换到?|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?$")
+# 否定前缀：用户喊「先别继续 / 不要下一步 / 别重复了」不能被当成前进口令
+_NEG_PREFIX = re.compile(r"^(?:先?别|不要|不用|不想|停止|取消|停下|不许)")
+
+
+def _is_negated(t: str) -> bool:
+    m = _NEG_PREFIX.match(t)
+    if not m:
+        return False
+    rest = t[m.end():]
+    if not rest or rest in ("了", "动"):
+        return True
+    return any(k in rest for k in _CMD_WORDS) or bool(_NUM_CMD.match(rest))
 
 
 def _cn_to_int(s: str) -> int | None:
@@ -595,6 +624,8 @@ def parse_command(text: str) -> tuple[str, int | None]:
     t = re.sub(r"[\s，。！？!?]", "", str(text or ""))
     if not t:
         return ("empty", None)
+    if _is_negated(t):
+        return ("negated", None)
     m = _NUM_CMD.match(t)
     if m:
         n = _cn_to_int(m.group(1))
