@@ -42,3 +42,9 @@
 | 并行语音时帧率 / 最大帧间隔 | o5 通话中跑巡检 | 待填 |
 | unknown 率（双灶三态 ≥3 张/态） | 自家真机位 | 待填 |
 | 小时 token / 费用 | 1 小时真实使用 | 待填 |
+
+## 板上数字采集（一条命令，2026-12-20 新增）
+
+1. 板到 D1 先跑 `python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env --output data/board_evidence.json`，产出 `hostkind=board` 的设备/资源/时钟/MAP 验权证据；
+2. 板上跑 `python3 scripts/review_packet.py --live`（对 `tests/fixtures/` 3 张夹具走官方 MAP 计时，写 `data/map_latency.json`，自动标注 `hostkind=board`），把 p50/max/覆盖抄回上表并删掉对应「待填」；
+3. dev/Mac 上 `--live` 的数字只证明真实 MAP 链路与量级（`docs/REVIEW-PACKET.md` 会标注「非板端」），**不能**填入板上表。

@@ -67,7 +67,12 @@ def fuse(vision_events: list[dict] | None = None,
             continue
         # 真实视觉链路（vision.parse_verdict）器具键是 name；合成/旧事件用
         # appliance。两套命名都认，否则全部塌缩成「未知」一条（探针 K1）。
-        name = ev.get("appliance") or ev.get("name") or "未知"
+        name_raw = ev.get("appliance") or ev.get("name") or "未知"
+        # 探针 I3：字段类型漂移（name 写成 list/dict）曾是 unhashable TypeError，
+        # 整个巡检崩掉；非字符串名称不给器具结论，跳过。
+        if not isinstance(name_raw, str):
+            continue
+        name = name_raw.strip() or "未知"
         if name == "none":
             continue                      # 提示词约定：拿不准填 none，不是器具
         st_raw = ev.get("state", "unknown")
@@ -90,6 +95,9 @@ def fuse(vision_events: list[dict] | None = None,
         if not isinstance(a, dict):
             continue
         kind = a.get("kind", "")
+        if not isinstance(kind, str):
+            continue                              # 探针 I3：list/dict kind 不崩
+        kind = kind.strip()
         if kind in _AUDIO_HINT:
             heard.append({"kind": kind, "hint": _AUDIO_HINT[kind][0],
                           "confidence": normalize_confidence(a.get("confidence", "低"))})

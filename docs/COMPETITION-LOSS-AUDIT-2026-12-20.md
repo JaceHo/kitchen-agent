@@ -104,6 +104,25 @@
 | 5 | 流程失误 | 仓库权限、视频时长、用错表单 | — | D13 提交 checklist + 回执截图 |
 | 6 | 同簇撞车被淹没 | A 簇（家居/厨房）基数最大【未验证】 | COMPETITION.md 撞车矩阵 | 终扫 + 差异对照表 10 行附进项目说明 |
 
+## 4b. 整改台账（2026-12-20 dev 落地，全部可复算）
+
+| 风险 | dev 已落地 | 状态 | 仍需板端/人工 |
+|---|---|---|---|
+| F1 动作←判定 | `scripts/golden_path_demo.py`：away 灶热→danger 实际执行 `push/voice_callout/screen_alert` 并写入事件 `actions`；`tests/test_competition_ready.py` C1 锁死 | ✅ dev | 板端首帧用同一事件结构 |
+| F2 可复现/硬件参与 | `scripts/review_packet.py` 自动汇总 commit/测试收集数/覆盖/链；`scripts/board_preflight.py` 板到一条命令采证 | ✅ dev / ⏳ 板端 | 板上跑 preflight，`hostkind=board` |
+| F3 故事线 | 黄金路径：盘点→推荐→防抖/否定/计时→离家→断网→折返→简报→链（9 事件全绿） | ✅ dev | 板端实拍替换夹具 |
+| F4 失败路径/过程可查 | 断网→unknown 转人工事件（不伪造 safe）+ SHA-256 链；`claims_lint.py` 扫隐私/效果表述 | ✅ dev | 断网物理演练在板端复测 |
+| F5 材料清单 | `review_packet.py` 必查 20 文件 + PENDING 列表；`--strict` 最终闸门 | ✅ dev | 视频、板证据、EVAL 回填（PENDING） |
+| F6 口径漂移 | 单一真源扫描 9 个对外文件；当场修掉：提交手册漏「推理帧」出网项、旧「49/82 / 82 道」数字（实际 158 道，池 82/82） | ✅ dev | 问卷/视频字幕沿用 PITCH §0.1 |
+| W1 机制主张 | REVIEW-PACKET §1 F1 行 + replay 可回放 | ✅ dev | — |
+| W2 数字 | 测试收集数、菜谱 158 道/池 82 覆盖 ratio 1.0（coverage_report 实算）、MAP `--live` 延迟（标注宿主） | ✅ dev / ⏳ 板上表 | 板上 `--live` 数字填 EVAL |
+| W3 10 分钟故事 | `docs/DEMO-SCRIPT.md` + 黄金路径脚本 | ✅ 脚本 | 实拍视频（PENDING） |
+| W4 传播钩子 | `docs/PITCH.md` / `docs/STRATEGY-DISTRIBUTION.md` | ✅ | — |
+| W5 隐私一处不漏 | `claims_lint.py` 禁词 + 必含精确口径 + 菜谱数字一致，接入 `dev_setup.sh --full` 与 review_packet 硬闸 | ✅ dev | 提交前在最终材料上重跑 |
+| W6 叙事收敛 | 主线「一机双专家」；证据包按初审/终评两页组织 | ✅ | 视频脚本按 §0.1 口径 |
+
+自曝刀口：**板端全链、板上数字、实拍视频仍是 PENDING**——本轮只把「dev 能证明的」全部变成硬闸，PENDING 在 `docs/REVIEW-PACKET.md` §5 明列，`--strict` 不清零就不放行。
+
 ## 5. 证据索引
 
 - 官方规则一手页：https://openbmb.cn/docs/community/minicpm-spark-program-hardware

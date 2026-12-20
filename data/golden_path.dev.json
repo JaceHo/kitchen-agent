@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "log": "/Users/jace/code/kitchen-agent/data/golden_path.dev.jsonl",
+  "cook": {
+    "inventory": [
+      "西红柿",
+      "鸡蛋",
+      "土豆"
+    ],
+    "inventory_failed": 0,
+    "dish": "西红柿炒鸡蛋",
+    "servings": 2,
+    "steps_total": 4,
+    "completed": true,
+    "first_step": "鸡蛋打散加少量盐，西红柿切块",
+    "debounce_deduped": true,
+    "negated_ok": true,
+    "timers_total": 1,
+    "timers_fired": 1,
+    "tick_idempotent": true,
+    "voice_calls": 8,
+    "saving_note": true
+  },
+  "away": {
+    "risk": "danger",
+    "actions": [
+      "log_only",
+      "push",
+      "screen_alert",
+      "voice_callout"
+    ],
+    "push_calls": 2,
+    "voice_calls": 2
+  },
+  "failure": {
+    "risk": "unknown",
+    "event": {
+      "i": 5,
+      "hazard": "灶台判定失败转人工",
+      "confidence": "未知",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "463aebd9"
+    }
+  },
+  "return": {
+    "risk": "safe",
+    "push_calls": 0
+  },
+  "briefing": {
+    "total": 9,
+    "high": 2,
+    "voice": "今天厨房巡检9次，有2次需要留意：明火离人、灶台判定失败转人工、风险danger：离家无人看管，灶台热度0.95。详情已发到手机。",
+    "screen": "简报 · 今天\n巡检 9 次\n高置信留意 2 次\n状态：safe"
+  },
+  "chain": {
+    "ok": true,
+    "count": 9,
+    "broken_at": null
+  },
+  "events": [
+    {
+      "i": 1,
+      "hazard": "明火离人",
+      "confidence": "高",
+      "actions": [
+        "screen_alert",
+        "voice_callout",
+        "push"
+      ],
+      "hash8": "3a2c8904"
+    },
+    {
+      "i": 2,
+      "hazard": "",
+      "confidence": "低",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "f7d3a8fa"
+    },
+    {
+      "i": 3,
+      "hazard": "",
+      "confidence": "低",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "ec0cbf45"
+    },
+    {
+      "i": 4,
+      "hazard": "风险danger：离家无人看管，灶台热度0.95",
+      "confidence": "高",
+      "actions": [
+        "screen_alert",
+        "voice_callout",
+        "push"
+      ],
+      "hash8": "99e2f442"
+    },
+    {
+      "i": 5,
+      "hazard": "灶台判定失败转人工",
+      "confidence": "未知",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "463aebd9"
+    },
+    {
+      "i": 6,
+      "hazard": "",
+      "confidence": "低",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "0931c4c8"
+    },
+    {
+      "i": 7,
+      "hazard": "",
+      "confidence": "低",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "e6e93481"
+    },
+    {
+      "i": 8,
+      "hazard": "",
+      "confidence": "低",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "c8a74d7e"
+    },
+    {
+      "i": 9,
+      "hazard": "风险解除（原danger）",
+      "confidence": "中",
+      "actions": [
+        "log_only"
+      ],
+      "hash8": "938dde78"
+    }
+  ]
+}

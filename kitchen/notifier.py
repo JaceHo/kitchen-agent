@@ -21,12 +21,36 @@ from . import settings
 TIMEOUT = 5
 
 
-def _post(url: str, payload: dict, timeout: int = TIMEOUT) -> int:
+def _post(url: str, payload: dict, timeout: int = TIMEOUT):
+    """POST 并返回解析后的回执对象（兼容旧桩：失败由异常表达）。
+
+    探针 I1：Server酱/WxPusher 用「HTTP 200 + JSON code」表达业务失败
+    （如 SendKey 无效 code=40001）；只读 HTTP 状态会把失败当成功回执。
+    """
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status
+        raw = resp.read()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _receipt_ok(channel: str, receipt) -> bool:
+    # 兼容历史单测/桩：_post 被 monkeypatch 成返回 HTTP 状态码 int
+    if isinstance(receipt, int) and not isinstance(receipt, bool):
+        return 200 <= receipt < 300
+    if not isinstance(receipt, dict):
+        return False
+    code = receipt.get("code")
+    if code is None:
+        return False
+    want = "1000" if channel == "wxpusher" else "0"
+    return str(code).strip() == want
 
 
 def send_wechat(channel: str | None = None, title: str = "", content: str = "") -> bool:
@@ -38,18 +62,18 @@ def send_wechat(channel: str | None = None, title: str = "", content: str = "") 
             key = os.environ.get("WX_SENDKEY", "")
             if not key:
                 return False
-            _post(f"https://sctapi.ftqq.com/{key}.send",
-                  {"title": title, "desp": content})
-            return True
+            receipt = _post(f"https://sctapi.ftqq.com/{key}.send",
+                            {"title": title, "desp": content})
+            return _receipt_ok(channel, receipt)
         if channel == "wxpusher":
             token = os.environ.get("WXPUSHER_APP_TOKEN", "")
             uid = os.environ.get("WXPUSHER_UID", "")
             if not token or not uid:
                 return False
-            _post("https://wxpusher.zjiecode.com/api/send/message",
-                  {"appToken": token, "content": content, "summary": title,
-                   "uids": [uid], "contentType": 1})
-            return True
+            receipt = _post("https://wxpusher.zjiecode.com/api/send/message",
+                            {"appToken": token, "content": content, "summary": title,
+                             "uids": [uid], "contentType": 1})
+            return _receipt_ok(channel, receipt)
         return False
     except Exception:
         return False

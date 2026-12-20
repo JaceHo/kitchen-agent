@@ -51,7 +51,7 @@
 | `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证 → 灶热证据（无证据报 unknown） |
 | `kitchen/audio.py` | 麦克风通道接口与频谱兜底（板端接 MiniCPM-o/轻量 VAD） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + `inventory_questions`/`merge_inventory` 盘点 + `CookSession` 交互状态机 + `parse_command` 口语指令映射（全双工控制面）+ `console_sinks`（dev 发声口） |
-| `kitchen/recipes.json` | 本地菜谱库（82 道：真实 UGC 结构化 + 人工策展；确定性检索，不靠模型自由发挥）。来源化流程见 `scripts/fetch_recipes.py` 与 `docs/COOKING-SKILL.md` §九 |
+| `kitchen/recipes.json` | 本地菜谱库（158 道：真实 UGC 结构化 + 人工策展；确定性检索，不靠模型自由发挥）。来源化流程见 `scripts/fetch_recipes.py` 与 `docs/COOKING-SKILL.md` §九 |
 | `kitchen/camera.py` | 采集抽象层：任意来源帧统一压到 max_side≤800（红线，哈希缓存幂等）——mimic 夹具与板上 CPM Harness 走同一入口 |
 | `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成；单点采集/判定异常降级为「未知转人工」事件，不整轮崩 |
 | `kitchen/state.py` | 双模式跨帧状态机（本版核心修正） |
@@ -74,14 +74,20 @@ python3 tests/smoke_local.py                      # 冒烟（需 :8081 本地模
 python3 tests/eval_ingredients.py                 # 真机识别评测 → docs/EVAL.md
 python3 -c "from kitchen.cooking import recommend; print(recommend(['西红柿','鸡蛋']))"
 python3 scripts/journey_demo.py        # 用户旅程演示（无模型依赖，证据链复核）
+python3 scripts/golden_path_demo.py   # 黄金路径 + 断网降级 + 证据链（F1/F3/F4）
+python3 scripts/claims_lint.py        # 口径守卫：隐私/效果表述 + 菜谱数字一致（F6/W5）
+python3 scripts/review_packet.py      # 评审证据包 docs/REVIEW-PACKET.md（--live 实测 MAP；--strict 终闸）
+python3 scripts/board_preflight.py   # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
 ```
 
 板上运行：API 指向平台模型或 CPM Harness 工具，sink 换成扬声器/屏幕/IO 调用，接口签名不变。
 
+隐私口径以 `docs/PITCH.md` §0.1 为准（判定本地闭环；推理帧经 MAP；非连续录像、只在判定时刻抓单帧）；对外表述由 `python3 scripts/claims_lint.py` 守门。
+
 ## 已知限制（诚实清单）
 
 - 识别样本小（3 张公开图），现场准确率待板到复测；
-- 菜谱库 82 道上限；完全匹配覆盖 49/82、演示高频 20 样全 ≥2 道，其余部分匹配兜底（`python3 scripts/coverage_report.py`）；极约束场景不出新菜；
+- 菜谱库 158 道（持续按真实来源扩充）；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；极约束场景不出新菜；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
 - 安全线只做辅助留痕，不能替代燃气报警器与法定检查。

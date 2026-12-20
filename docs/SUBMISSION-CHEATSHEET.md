@@ -1,6 +1,6 @@
 # 提交速查一页纸（R6 · 申请问卷可直接粘贴）
 
-> 2026-12-18 版；数字均可复算（`pytest -q` = 37 passed；`scripts/coverage_report.py` = 完全匹配覆盖 49/82、高频 20 样全 ≥2 道）。
+> 2026-12-20 版；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 158 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
 
 ## 项目名称
 **松果厨房助手 KitchenAgent —— 一个身体，多种技能的厨房助手**
@@ -22,11 +22,19 @@
 每条 Event 落盘含 `source|verdict|confidence|score|actions|evidence|SHA-256链`（`kitchen/events.py`），无人工环节。
 
 ## 三个硬数字
-- **37** tests 全绿（感知/状态机 17 + 料理/会话/容错 18 + 回放器 2）；**82 道真实菜谱**（UGC 结构化+策展，非模型随机生成），完全匹配覆盖 49/82、高频 20 样全 ≥2 道；
-- **4–12s/帧** 真机单帧推理（≤800px），据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
+- 全量 pytest 500+ 用例全绿（感知/状态机/料理/管线守门/数据回归/旅程，见 `tests/` 与 `pytest --collect-only -q` 实数）；**158 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道；
+- **4–12s/帧** 本机 llama.cpp 单帧推理（≤800px；板上 MAP 数字待回填 `EVAL.md`），据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
 
 ## 撞车结论（2026-12-18 终扫）
 「厨房/灶台监控」在 B站/小红书/GitHub/公开网页 **0 命中**；Discord `#showcase` 为盲区待人工复核（`COLLISION-SCAN-2026-12-18.md`）。与最强竞品差异见 `COMPETITION.md`。
 
+## 提交前最终闸门（2026-12-20 新增）
+```bash
+python3 scripts/claims_lint.py                     # 隐私/效果口径 + 菜谱数字一致（0 违规才过）
+python3 scripts/review_packet.py --live --strict   # 硬闸 + PENDING 清零（板证据/板数字/视频/EVAL 待填）
+```
+
+产物 `docs/REVIEW-PACKET.md` 把初审 F1–F6 与终评 W1–W6 逐条对到可复算证据（黄金路径实跑、哈希链、测试收集数、菜谱覆盖、口径扫描）。`--strict` 只在板到、EVAL 回填、视频就位后通过；在此之前带着 PENDING 如实提交，不删项不造数。
+
 ## 隐私口径（精确版）
-本地状态机闭环；仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅事件哈希；**非连续录像、只在判定时刻抓单帧**。
+本地状态机闭环；视觉语义理解仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅限：① 推理帧 ② 结构化事件（类型/时间/SHA-256 哈希）；**非连续录像、只在判定时刻抓单帧**。

@@ -174,14 +174,15 @@ def recognize_ingredients(
         text = _ask_vision(path, p, api, model, mt, temp, timeout)
         if text:
             d = parse_json_loose(text)
-            if isinstance(d, dict):
-                items = d.get("ingredients", [])
+            # 探针 I2：合法 JSON 但不含 ingredients 字段（如 {"foo":1}）旧实现
+            # 当「0 食材成功」直接返回，既不走严格重试，盘点 failed 账也记 0。
+            if (isinstance(d, dict) and "ingredients" in d
+                    and isinstance(d.get("ingredients"), (list, str))):
+                items = d.get("ingredients")
                 if isinstance(items, str):
                     items = [items]
                 # 内层类型漂移（探针 O1）：null/数字/字典不能变「None」「3」这种假食材；
                 # 非列表（null/5）不能让迭代崩掉——一律按空列表兜底
-                if not isinstance(items, list):
-                    items = []
                 clean = [str(x).strip() for x in items
                          if isinstance(x, (str, int, float))
                          and not isinstance(x, bool) and str(x).strip()]
@@ -467,6 +468,32 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
     return {"ingredients": out, "sources": len(paths), "failed": failed}
 
 
+def _clean_servings(value, default: int = 2) -> int:
+    """探针 I4：份量来自语音/表单/快照，None/非数字/布尔不能崩掉开始做菜；
+    非正数按 1 人份兜底（沿用 F1 口径），不可解析回默认 2 人份。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, n)
+
+
+def _clean_done(value) -> bool:
+    """探针 I4：快照 done 的字符串 'false'/'0' 旧实现 bool('false')=True，
+    恢复出来直接谎报「做好了」；按真值表解析，未知值保守 False。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value) and value == value      # NaN → False
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "yes", "1", "是", "完成", "已完成"):
+            return True
+    return False
+
+
 def _locked(fn):
     """CookSession 公开入口串行化：ASR 线程与 tick 线程同会话不竞态（U1）。
     与 RLock 配合，handle 内部再调 next/status 不会自锁。"""
@@ -515,10 +542,7 @@ class CookSession:
             return abs(sec) != float("inf")
 
         self.timers = [t for t in raw_timers if _valid_timer(t)]
-        try:
-            self.servings = max(1, int(servings))
-        except (TypeError, ValueError):
-            self.servings = 2                     # 脏份量按默认 2 人份，不崩
+        self.servings = _clean_servings(servings)   # 脏份量按默认 2 人份，不崩（I4）
         self.sinks = sinks
         self.idx = 0
         self.done = False
@@ -550,10 +574,7 @@ class CookSession:
         if not cand:
             raise ValueError(f"找不到菜谱 {name!r}，无法恢复会话")
         # 份量随快照恢复（探针 O4）：旧实现 4 人份重启后变 2 人份；旧快照无此键按 2
-        try:
-            servings = max(1, int(snap.get("servings", 2)))
-        except (TypeError, ValueError):
-            servings = 2
+        servings = _clean_servings(snap.get("servings", 2))
         s = cls(cand[0], sinks, servings=servings)
         raw_idx = snap.get("idx", 0)
         if isinstance(raw_idx, bool):
@@ -563,7 +584,7 @@ class CookSession:
         except (TypeError, ValueError):
             raise ValueError(f"恢复快照损坏：idx={raw_idx!r}") from None
         s.idx = max(0, min(idx, len(s.steps)))
-        s.done = bool(snap.get("done", False))
+        s.done = _clean_done(snap.get("done", False))
         valid_ats = {int(t["at"]) for t in s.timers}
         fired_raw = snap.get("fired", [])
         if isinstance(fired_raw, list):

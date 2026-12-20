@@ -24,6 +24,8 @@
 
 ## 3. 资源与环境自检
 
+- [ ] 一条命令留证（先于首帧判定）：`python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env --output data/board_evidence.json`（采集主机/内存/磁盘/时钟偏差/MAP 验权/busy 锁/runtime；`hostkind=board` 且无 FAIL 才算过）；
+- [ ] 板上首帧数字：`python3 scripts/review_packet.py --live`（写 `data/map_latency.json` 并回填 `EVAL.md` 待真机补测表）；提交前最终闸门 `python3 scripts/review_packet.py --live --strict` 必须无 PENDING；
 - [ ] `free -m`：Linux 可用内存紧（1GB 变体约 447MB 可见）——驻留进程只保留必要服务；
 - [ ] `python3 -c "import maix..."` 或直接跑 `--selftest`（`./o5-harness-rs --headless --selftest`）做硬件自检；
 - [ ] MAP Key 验权：`GET /v1/models` 应列出目标模型（缺 o5 = 内测授权/可见范围问题，找官方）；

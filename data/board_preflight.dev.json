@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "collected_at": "2026-12-20T05:17:27+00:00",
+  "hostkind": "dev-host",
+  "hostname": "Mac",
+  "platform": "Darwin 27.3.0 arm64",
+  "python": "3.12.12",
+  "map_env_file": false,
+  "checks": [
+    {
+      "id": "host",
+      "title": "主机身份",
+      "status": "SKIP",
+      "detail": "Darwin 27.3.0 · arm64 · dev-host（非板端，结论不算板端验收）"
+    },
+    {
+      "id": "python",
+      "title": "Python 版本",
+      "status": "PASS",
+      "detail": "3.12.12"
+    },
+    {
+      "id": "pyyaml",
+      "title": "PyYAML（env/*.yaml 需要）",
+      "status": "PASS",
+      "detail": "已安装"
+    },
+    {
+      "id": "memory",
+      "title": "可用内存",
+      "status": "SKIP",
+      "detail": "无 /proc/meminfo（非 Linux 或容器屏蔽）"
+    },
+    {
+      "id": "disk",
+      "title": "磁盘余量",
+      "status": "PASS",
+      "detail": "/ · 剩余 92534 MB"
+    },
+    {
+      "id": "busy_lock",
+      "title": "设备忙碌锁",
+      "status": "SKIP",
+      "detail": "/maixapp/modelbest/run 不存在（非板端）"
+    },
+    {
+      "id": "clock",
+      "title": "时钟同步",
+      "status": "PASS",
+      "detail": "时钟偏差 0.1s"
+    },
+    {
+      "id": "map_auth",
+      "title": "MAP Key 验权",
+      "status": "PASS",
+      "detail": "Key 有效，10 个模型，含目标模型 MiniCPM-V-4.7-1B"
+    },
+    {
+      "id": "kitchen_env",
+      "title": "KITCHEN_ENV",
+      "status": "PASS",
+      "detail": "KITCHEN_ENV=dev"
+    },
+    {
+      "id": "runtime",
+      "title": "板端运行时/相机",
+      "status": "SKIP",
+      "detail": "非板端，无法验证 AX_POOL/设备独占"
+    }
+  ],
+  "counts": {
+    "PASS": 6,
+    "WARN": 0,
+    "FAIL": 0,
+    "SKIP": 4
+  },
+  "ok": true
+}

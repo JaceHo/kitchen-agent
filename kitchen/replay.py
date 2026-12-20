@@ -19,6 +19,14 @@ from .events import Event, read_events, verify_chain
 _EVENT_FIELDS = {f.name for f in fields(Event)}
 
 
+def _safe_text(v) -> str:
+    if isinstance(v, str):
+        return v
+    if v is None:
+        return ""
+    return str(v)
+
+
 def _row_to_event(row: dict) -> Event:
     """旧回放器读新/旧事件（探针 O6）：OTA 后多出的字段忽略，缺的必填字段给中性默认，
     不因 Event(**row) 的 TypeError 让整晚证据链无法回放。"""
@@ -26,6 +34,12 @@ def _row_to_event(row: dict) -> Event:
     for name, default in (("ts", 0.0), ("source", ""), ("position", ""),
                           ("scene", "")):
         kw.setdefault(name, default)
+    # 探针 I2：固件/坏盘行里 hash/source/position 可能是 null 或数字，
+    # 旧实现 verbose `:{'<5'}` 与 ev.hash[:12] 直接 TypeError 打崩整晚回放。
+    for name in ("source", "position", "scene", "hazard", "confidence",
+                 "evidence", "note", "prev_hash", "hash"):
+        if name in kw:
+            kw[name] = _safe_text(kw[name])
     return Event(**kw)
 
 

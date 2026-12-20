@@ -179,6 +179,33 @@ def structure(name: str, text: str) -> dict | None:
     return None
 
 
+def _load_done_names(out_path: Path) -> set[str]:
+    """续跑读取已有候选（探针 I1）：断电可能截在 JSON 半行/汉字 UTF-8 中间；
+    逐字节行解码，坏行跳过并告警，不能让一次断电永久卡死续抓。"""
+    p = Path(out_path)
+    if not p.exists():
+        return set()
+    done: set[str] = set()
+    skipped = 0
+    for bline in p.read_bytes().splitlines():
+        if not bline.strip():
+            continue
+        try:
+            row = json.loads(bline.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            skipped += 1
+            continue
+        name = row.get("name") if isinstance(row, dict) else None
+        if isinstance(name, str) and name.strip():
+            done.add(_norm(name))
+        else:
+            skipped += 1
+    if skipped:
+        print(f"[fetch] 已有候选 {p} 有 {skipped} 行损坏/无效，已跳过续跑",
+              file=sys.stderr)
+    return done
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="只处理前 N 道（试跑）")
@@ -199,12 +226,15 @@ def main() -> int:
           flush=True)
 
     out_path = Path(args.out)
-    done = set()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    done = _load_done_names(out_path)
     if out_path.exists():
-        for line in out_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                done.add(_norm(json.loads(line)["name"]))
         print(f"[fetch] 已有候选 {len(done)} 道，跳过", flush=True)
+        # 截断尾行没有换行符：先补换行，否则新候选会黏在坏尾行后面一起丢（探针 I1）
+        raw = out_path.read_bytes()
+        if raw and not raw.endswith(b"\n"):
+            with out_path.open("ab") as fh:
+                fh.write(b"\n")
 
     ok = fail = 0
     with out_path.open("a", encoding="utf-8") as fh:

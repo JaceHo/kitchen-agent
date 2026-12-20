@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -39,6 +40,27 @@ def check(r: dict) -> str:
             return "bad_mins"
     except (TypeError, ValueError):
         return "bad_mins"
+    # 探针 I3：计时器也是「步骤对不对」的一部分——旧 check 完全不看 timers，
+    # 越界/0 秒/布尔/重复 at 都能过守门，入库后被 CookSession 静默丢弃。
+    timers = r.get("timers")
+    if timers is not None:
+        if not isinstance(timers, list):
+            return "bad_timers"
+        seen_at = set()
+        for t in timers:
+            if not isinstance(t, dict):
+                return "bad_timers"
+            at = t.get("at")
+            if (isinstance(at, bool) or not isinstance(at, int)
+                    or not (1 <= at <= len(steps)) or at in seen_at):
+                return "bad_timers"
+            sec = t.get("sec")
+            if (isinstance(sec, bool) or not isinstance(sec, (int, float))
+                    or not math.isfinite(sec) or sec <= 0):
+                return "bad_timers"
+            if "say" in t and t["say"] is not None and not isinstance(t["say"], str):
+                return "bad_timers"
+            seen_at.add(at)
     tags = [TAG_ALIASES.get(str(t).strip(), str(t).strip())
             for t in (r.get("tags") or [])]
     if len(tags) > 3 or any(t not in RECIPE_TAGS for t in tags):

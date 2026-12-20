@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""口径守卫：公开表述里的隐私/效果 claim 必须与实际链路一致（W5 / F6）。
+
+背景（docs/COMPETITION-LOSS-AUDIT-2026-12-20.md）：
+- 旧 PITCH 第一版写「画面绝不出家门」，但板上推理帧走官方 MAP API；
+- 对外材料里的绝对值（「零误报」「100% 准确」）会被评委按证据反打。
+本脚本扫描对外口径面（README + 指定 docs），做两件事：
+1. 禁词扫描：夸大/与 MAP 链路矛盾的说法一律 FAIL；
+2. 必含句子扫描：PITCH/SUBMISSION-CHEATSHEET/PROJECT/README 必须写出精确版口径。
+竞争推演/审计类文档（COMPETITION*.md、*-AUDIT*.md、REVIEW-PACKET.md）不扫，
+它们允许引用旧说法作为「已修正」的历史记录。
+
+用法：python3 scripts/claims_lint.py [--json]
+退出码：0 全部通过；1 有违规。
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# 对外口径面（历史审计/竞争推演文档不在内）
+CLAIM_FILES = [
+    "README.md",
+    "docs/PITCH.md",
+    "docs/PROJECT.md",
+    "docs/SUBMISSION.md",
+    "docs/SUBMISSION-CHEATSHEET.md",
+    "docs/DEMO-SCRIPT.md",
+    "docs/STRATEGY-DISTRIBUTION.md",
+    "docs/EVAL.md",
+    "docs/DEPLOY.md",
+]
+
+# 禁词：与链路事实矛盾，或无法复算的绝对化承诺
+BANNED = [
+    (r"绝不出家门|永不出户|画面永不?出", "隐私过度承诺：推理帧在判定时刻会经 MAP API 上传"),
+    (r"完全离线|纯离线|零云端|绝不上传", "隐私过度承诺：板上视觉语义理解走 MAP，出网含推理帧与结构化事件"),
+    (r"100\s*%\s*(?:准确|识别率|成功率)|零误报|绝不误报", "效果绝对化：样本量小，按 EVAL 口径必须给可复算数字"),
+    # 仅当不是「不靠/不做 7×24 连续录像」这类否定语境时才违规
+    (r"7\s*[×x]\s*24\s*连续录像", "与「非连续录像」口径矛盾（仅在判定时刻抓单帧）", True),
+    (r"49/82", "旧菜谱覆盖口径已过时：用 scripts/coverage_report.py 现数，不引用历史数字"),
+]
+
+# 「菜谱规模」数字句：必须等于 kitchen/recipes.json 的真实条数（W2 可复算）
+RECIPE_TOTAL_PATTERNS = [
+    r"菜谱库[（(]\s*(\d+)\s*道",
+    r"菜谱库\s*(\d+)\s*道",
+    r"recipes\.json[（(]\s*(\d+)\s*道",
+    r"\*\*(\d+)\s*道真实菜谱\*\*",
+    r"菜谱模板库[^\n]*?——\s*(\d+)\s*道菜单",
+    r"(\d+)\s*道菜单",
+    r"\|\s*`kitchen/recipes\.json`\s*\|\s*(\d+)\s*道",
+]
+
+# 必含句子：隐私精确口径的骨架（措辞可变，但关键词必须在）
+REQUIRED = {
+    "docs/PITCH.md": ["出网内容仅限", "非连续录像", "MAP", "结构化事件"],
+    "docs/SUBMISSION-CHEATSHEET.md": ["非连续录像", "MAP", "结构化事件"],
+    "docs/PROJECT.md": ["MAP", "结构化事件"],
+    "README.md": ["PITCH.md", "隐私"],
+}
+
+
+def lint_texts(texts: dict[str, str]) -> dict:
+    """纯函数：{相对路径: 文本} -> {ok, violations, checked}。"""
+    violations = []
+    for rel, text in texts.items():
+        for rule in BANNED:
+            pattern, why = rule[0], rule[1]
+            negatable = len(rule) > 2 and rule[2]
+            for m in re.finditer(pattern, text):
+                if negatable:
+                    prefix = text[max(0, m.start() - 10):m.start()]
+                    if any(ch in prefix for ch in ("不", "非", "无", "禁")):
+                        continue
+                line = text.count("\n", 0, m.start()) + 1
+                violations.append({"file": rel, "line": line,
+                                   "kind": "banned", "match": m.group(0),
+                                   "why": why})
+    for rel, needles in REQUIRED.items():
+        text = texts.get(rel)
+        if text is None:
+            violations.append({"file": rel, "line": 0, "kind": "missing_file",
+                               "match": "", "why": "必查口径文件不存在"})
+            continue
+        for needle in needles:
+            if needle not in text:
+                violations.append({"file": rel, "line": 0,
+                                   "kind": "missing_claim", "match": needle,
+                                   "why": f"缺少精确口径关键词「{needle}」"})
+    return {"ok": not violations, "violations": violations,
+            "checked": sorted(texts)}
+
+
+def lint_recipe_total(texts: dict[str, str], total: int) -> list[dict]:
+    """核对材料里写出的菜谱条数是否等于真实条数。"""
+    out = []
+    for rel, text in texts.items():
+        for i, line in enumerate(text.splitlines(), 1):
+            for pattern in RECIPE_TOTAL_PATTERNS:
+                for m in re.finditer(pattern, line):
+                    if int(m.group(1)) != total:
+                        out.append({"file": rel, "line": i, "kind": "stale_number",
+                                    "match": m.group(0),
+                                    "why": f"菜谱条数写成 {m.group(1)}，实际 {total}"})
+    return out
+
+
+def lint(root: Path | str = ROOT, recipe_total: int | None = None) -> dict:
+    root = Path(root)
+    texts = {}
+    for rel in CLAIM_FILES:
+        p = root / rel
+        if p.exists():
+            texts[rel] = p.read_text(encoding="utf-8")
+    res = lint_texts(texts)
+    if recipe_total is None:
+        rp = root / "kitchen" / "recipes.json"
+        if rp.exists():
+            try:
+                data = json.loads(rp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    data = data.get("recipes")
+                recipe_total = len(data) if isinstance(data, list) else None
+            except Exception:              # noqa: BLE001
+                recipe_total = None
+    if recipe_total:
+        res["violations"].extend(lint_recipe_total(texts, recipe_total))
+        res["recipe_total"] = recipe_total
+        res["ok"] = not res["violations"]
+    return res
+
+
+def main() -> int:
+    res = lint(ROOT)
+    if "--json" in sys.argv:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"claims_lint: {'PASS' if res['ok'] else 'FAIL'} "
+              f"({len(res['checked'])} files, {len(res['violations'])} violations)")
+        for v in res["violations"]:
+            print(f"  [{v['kind']}] {v['file']}:{v['line']} "
+                  f"「{v['match']}」 — {v['why']}")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
