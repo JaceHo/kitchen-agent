@@ -2,14 +2,17 @@
 # 部署 kitchen-agent 到松果CAM（qa profile）。默认 dry-run；--apply 才真的传。
 #
 # 用法：
-#   ./scripts/deploy_qa.sh                 # dry-run（默认 HOST=root@10.8.161.1，可 PINECAM_SSH 覆盖）
+#   ./scripts/deploy_qa.sh                 # dry-run（自动探测：USB 10.8.161.1 → WiFi 192.168.1.43）
 #   ./scripts/deploy_qa.sh --apply         # 传仓库 + 安装 launcher 应用 + 注册 app.info
+#
+# 智能连接：未设置 PINECAM_SSH 时，依次探测 USB 虚拟网卡与 WiFi 的 SSH，
+# 用先通的那条；拔掉 USB 后自动回落 LAN IP，不用改命令。
+# 覆盖项：PINECAM_SSH=root@host 强制指定；PINECAM_USB_SSH / PINECAM_WIFI_SSH 覆盖候选（默认 root@10.8.161.1 / root@192.168.1.43）。
 #
 # 前置（docs/DEPLOY.md）：凭证绑定、NTP 同步、退出占用摄像头的应用；
 # 板端个人 Key 放 /root/.config/kitchen-agent/map.env（600，不入库）。
 set -euo pipefail
 
-HOST="${PINECAM_SSH:-root@10.8.161.1}"
 APP_DIR="/maixapp/kitchen-agent"
 APPS_DIR="/maixapp/apps"
 APP_ID="kitchen_agent"   # 必须与 app.yaml id 一致，launcher 按 id 找目录/图标
@@ -17,8 +20,35 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPLY=0
 for arg in "$@"; do [ "$arg" = "--apply" ] && APPLY=1; done
 SSH_OPTS=(-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
+PROBE_OPTS=(-o ConnectTimeout=2 -o BatchMode=yes -o StrictHostKeyChecking=accept-new)
 
-echo "== kitchen-agent → ${HOST}:${APP_DIR} $([ $APPLY = 1 ] && echo '(APPLY)' || echo '(dry-run)')"
+USB_HOST="${PINECAM_USB_SSH:-root@10.8.161.1}"
+WIFI_HOST="${PINECAM_WIFI_SSH:-root@192.168.1.43}"
+if [ -n "${PINECAM_SSH:-}" ]; then
+  HOST="${PINECAM_SSH}"
+  ROUTE="PINECAM_SSH"
+else
+  HOST=""
+  ROUTE=""
+  for cand in "$USB_HOST" "$WIFI_HOST"; do
+    if ssh "${PROBE_OPTS[@]}" "$cand" true >/dev/null 2>&1; then
+      HOST="$cand"
+      [ "$cand" = "$USB_HOST" ] && ROUTE="USB" || ROUTE="WiFi"
+      break
+    fi
+  done
+  if [ -z "$HOST" ]; then
+    if [ $APPLY = 0 ]; then
+      HOST="$USB_HOST"; ROUTE="USB (不可达，dry-run 占位)"
+    else
+      echo "ERROR: camai 不可达：USB ${USB_HOST} / WiFi ${WIFI_HOST} 都连不上。" >&2
+      echo "       检查 USB 是否插好 / 设备是否已连 JC301；或用 PINECAM_SSH=root@<ip> 指定。" >&2
+      exit 2
+    fi
+  fi
+fi
+
+echo "== kitchen-agent → ${HOST}:${APP_DIR} [$ROUTE] $([ $APPLY = 1 ] && echo '(APPLY)' || echo '(dry-run)')"
 
 RSYNC_BASE=(rsync -az --delete)
 RSYNC_BASE+=(-e "ssh ${SSH_OPTS[*]}")
@@ -57,7 +87,7 @@ if [ $APPLY = 1 ]; then
   # 注册 launcher 应用（官方 gen_app_info.py；先备份 app.info，不动预装应用目录）
   ssh "${SSH_OPTS[@]}" "$HOST" "set -e; cd ${APPS_DIR}; cp -f app.info app.info.bak.\$(date +%Y%m%d-%H%M%S); python3 gen_app_info.py ${APPS_DIR}; grep -q '^\[kitchen_agent\]' app.info && echo APP_REGISTERED=kitchen_agent"
   echo "== 完成。板上冒烟："
-  echo "   ssh ${HOST} 'cd ${APP_DIR} && KITCHEN_ENV=qa python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env --rounds 1 --targets stove --no-push'"
+  echo "   ssh camai 'cd ${APP_DIR} && KITCHEN_ENV=qa python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env --rounds 1 --targets stove --no-push'"
 else
   echo "== dry-run 结束；无变更。"
 fi

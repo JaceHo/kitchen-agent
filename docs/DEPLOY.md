@@ -48,12 +48,16 @@
 设备连接：USB 口在主机侧枚举为虚拟网卡 `maixcam2`（macOS `en8`，板端 `usb1` = `10.8.161.1`），
 不是串口；默认口令 `root` / `sipeed~`，已配公钥免密。
 
-一键部署（默认 `PINECAM_SSH=root@10.8.161.1`，可覆盖）：
+一键部署（**智能选路**：自动探测 USB `root@10.8.161.1`，不通则回落 WiFi `root@192.168.1.43`；
+可用 `PINECAM_SSH=root@<ip>` 强制指定，`PINECAM_WIFI_SSH` 覆盖 WiFi 候选）：
 
 ```bash
-./scripts/deploy_qa.sh            # dry-run
+./scripts/deploy_qa.sh            # dry-run（打印实际选中的主机与 [USB]/[WiFi]）
 ./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/kitchen-agent；board_app → /maixapp/apps/kitchen_agent 并注册 app.info
 ```
+
+SSH 别名同样智能：`ssh camai` / `ssh maixcam2` 经 `~/.ssh/camai-proxy.sh` 在连接时探测，
+USB 在则走 USB，拔掉后自动走 WiFi（`CAMAI_HOSTS="ip1 ip2"` 可改候选顺序）；`ssh camai-wifi` 可强制走 WiFi。
 
 板端个人 Key（600，不入库）：
 
