@@ -139,7 +139,14 @@ def recognize_ingredients(
                 items = d.get("ingredients", [])
                 if isinstance(items, str):
                     items = [items]
-                return {"ingredients": [str(x).strip() for x in items if str(x).strip()],
+                # 内层类型漂移（探针 O1）：null/数字/字典不能变「None」「3」这种假食材；
+                # 非列表（null/5）不能让迭代崩掉——一律按空列表兜底
+                if not isinstance(items, list):
+                    items = []
+                clean = [str(x).strip() for x in items
+                         if isinstance(x, (str, int, float))
+                         and not isinstance(x, bool) and str(x).strip()]
+                return {"ingredients": clean,
                         "notes": str(d.get("notes", ""))}
             last_raw = text[:200]
     return {"ingredients": [], "notes": "解析失败", "_raw": last_raw}
@@ -218,6 +225,8 @@ INGREDIENT_ALIASES = {
 
 def _norm(s: str) -> str:
     """归一化：去空白 + 小写 + 别名到标准名（全链路复用）。"""
+    if s is None:                       # 脏条目（探针 O1）：不当成「none」食材
+        return ""
     n = str(s).strip().lower()
     return INGREDIENT_ALIASES.get(n, n)
 
@@ -402,17 +411,34 @@ class CookSession:
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
-        """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度。"""
+        """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度与份量。"""
         return {"name": dish_name(self.dish), "idx": self.idx,
-                "done": self.done}
+                "done": self.done, "servings": self.servings}
 
     @classmethod
     def restore(cls, snap: dict, dishes: list[dict], sinks: dict) -> "CookSession":
-        cand = [d for d in dishes if dish_name(d) == snap.get("name")]
+        # 断电快照可能半写/被截断：脏快照一律 ValueError 诚实失败（调用方
+        # 已有「找不到菜谱 → 重新开始」分支），不抛 AttributeError/TypeError（探针 K6）
+        if not isinstance(snap, dict):
+            raise ValueError(f"恢复快照损坏：{snap!r}，无法恢复会话")
+        name = snap.get("name")
+        cand = [d for d in (dishes or []) if dish_name(d) == name]
         if not cand:
-            raise ValueError(f"找不到菜谱 {snap.get('name')!r}，无法恢复会话")
-        s = cls(cand[0], sinks)
-        s.idx = max(0, min(int(snap.get("idx", 0)), len(s.steps)))
+            raise ValueError(f"找不到菜谱 {name!r}，无法恢复会话")
+        # 份量随快照恢复（探针 O4）：旧实现 4 人份重启后变 2 人份；旧快照无此键按 2
+        try:
+            servings = max(1, int(snap.get("servings", 2)))
+        except (TypeError, ValueError):
+            servings = 2
+        s = cls(cand[0], sinks, servings=servings)
+        raw_idx = snap.get("idx", 0)
+        if isinstance(raw_idx, bool):
+            raw_idx = 0
+        try:
+            idx = int(raw_idx)
+        except (TypeError, ValueError):
+            raise ValueError(f"恢复快照损坏：idx={raw_idx!r}") from None
+        s.idx = max(0, min(idx, len(s.steps)))
         s.done = bool(snap.get("done", False))
         return s
 
@@ -456,6 +482,11 @@ class CookSession:
             return {"voice": msg, "screen": "完成", "done": True, "step": None}
         step = self.steps[self.idx]
         timer = next((t for t in self.timers if t.get("at") == self.idx + 1), None)
+        # 没走 start() 直接从「下一步/开始」开火也是真实用法：首次报步时补锚点，
+        # 否则口播承诺「计时 N 秒，到点我叫你」却永远不响（探针 K5）
+        if timer and self._t0 is None:
+            import time as _t
+            self._t0 = _t.time()
         voice = f"第{self.idx + 1}步，{step}"
         screen = f"{self.idx + 1}/{len(self.steps)} {step}"
         if timer:
@@ -534,6 +565,9 @@ class CookSession:
         import time as _t
         now = now if now is not None else _t.time()
         act, arg = parse_command(text)
+        # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
+        if act in ("next", "switch") and self._t0 is None:
+            self._t0 = now
         # 防抖按（动作, 参数）配对：切到别的步是纠错不是 ASR 复读（探针 N2）；
         # unknown/empty/negated 没有状态副作用，也不该被静默吞掉
         if (act not in ("unknown", "empty", "negated")

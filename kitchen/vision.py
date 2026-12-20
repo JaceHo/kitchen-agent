@@ -98,12 +98,24 @@ def parse_verdict(text: str) -> dict:
     d["hazards"] = d.get("hazards") if isinstance(d.get("hazards"), list) else []
     d["appliances"] = (d.get("appliances")
                        if isinstance(d.get("appliances"), list) else [])
+    # 列表内层类型漂移（探针 O1）：弱模型会把 hazards 写成 ["干烧"]、
+    # appliances 写成 ["燃气灶"]。统一规整成 dict：字符串隐患收成低置信条目，
+    # 非 dict 器具（无状态可依）丢弃；否则 patrol/summarize/fuse 会连环崩。
+    clean_h = []
     for h in d["hazards"]:
         if isinstance(h, dict):
-            h.setdefault("item", "")
-            h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
+            clean_h.append(h)
+        elif isinstance(h, str) and h.strip():
+            clean_h.append({"item": h.strip(), "confidence": "低",
+                            "evidence": "", "action": "", "score": 0.0})
+    d["hazards"] = clean_h
+    d["appliances"] = [a for a in d["appliances"]
+                       if isinstance(a, dict) and a.get("name")]
+    for h in d["hazards"]:
+        h.setdefault("item", "")
+        h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
     for a in d["appliances"]:
-        if isinstance(a, dict) and a.get("name") and a["name"] != "none":
+        if a["name"] != "none":
             a["score"] = _CONF_MAP.get(a.get("confidence", ""), 0.0)
     return d
 

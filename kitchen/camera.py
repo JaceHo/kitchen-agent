@@ -11,31 +11,42 @@ import hashlib
 import tempfile
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import settings
 
 
 def prepare_frame(src: str | Path, max_side: int | None = None,
                   cache_dir: str | Path | None = None) -> str:
-    """返回可直接送模型的本地路径；超限等比压缩（LANCZOS），不改动原文件。"""
+    """返回可直接送模型的本地路径；超限等比压缩（LANCZOS），不改动原文件。
+
+    EXIF 方向（探针 O3）：手机竖拍补拍图常是横向像素 + Orientation=6/8。
+    先按 EXIF 旋正再判长边/压缩，且归一化输出不带旧方向标签——否则模型
+    看到的是横躺的一桌菜。
+    """
     p = Path(src)
     side = int(max_side or settings.get("model.max_image_side", 800) or 800)
     with Image.open(p) as im0:
-        w, h = im0.size
-        if max(w, h) <= side:
+        try:
+            orient = im0.getexif().get(274, 1)
+        except Exception:
+            orient = 1
+        im = ImageOps.exif_transpose(im0) if orient not in (None, 1) else im0
+        w, h = im.size
+        if max(w, h) <= side and orient in (None, 1):
             return str(p)
-        im = im0.convert("RGB")
-    scale = side / max(w, h)
-    im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))),
-                   Image.LANCZOS)
+        if max(w, h) > side:
+            scale = side / max(w, h)
+            im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))),
+                           Image.LANCZOS)
+        im = im.convert("RGB")
     cache = Path(cache_dir) if cache_dir else Path(
         tempfile.gettempdir()) / "kitchen-agent-frames"
     cache.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
     out = cache / f"{p.stem}_{key}_{side}.jpg"
     if not out.exists():
-        im.save(out, quality=88)
+        im.save(out, quality=88)          # 不带 EXIF：像素已旋正
     return str(out)
 
 

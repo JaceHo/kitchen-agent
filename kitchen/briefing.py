@@ -11,16 +11,26 @@ from .events import read_events
 
 def daily_summary(log_path: str, since_ts: float | None = None) -> dict:
     """聚合一件事：今天检查了几次、几处留意、最重的是什么。"""
-    events = read_events(log_path)
+    events = [e for e in read_events(log_path) if isinstance(e, dict)]
     if since_ts is not None:
-        events = [e for e in events if e.get("ts", 0) >= since_ts]
+        in_win = []
+        for e in events:
+            try:                              # 脏时间戳（探针 O5：字符串/null）
+                ts = float(e.get("ts", 0))
+            except (TypeError, ValueError):
+                continue                      # 不可判日时不计入当日窗，也不崩简报
+            if ts >= since_ts:
+                in_win.append(e)
+        events = in_win
     by_conf: dict[str, int] = {}
     hazards: dict[str, int] = {}
     for e in events:
         c = e.get("confidence", "低")
+        c = c if isinstance(c, str) else str(c)
         by_conf[c] = by_conf.get(c, 0) + 1
         h = e.get("hazard", "")
-        if h:
+        if h is not None and str(h):
+            h = h if isinstance(h, str) else str(h)
             hazards[h] = hazards.get(h, 0) + 1
     # 计数降序、同计数按字典序（U6：简报不因插入顺序抖动）
     top = sorted(hazards.items(), key=lambda kv: (-kv[1], kv[0]))[:3]

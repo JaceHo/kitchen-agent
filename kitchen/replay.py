@@ -10,10 +10,30 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import fields
 from pathlib import Path
 
 from .actions import ACTIONS, DEFAULT_SINKS, run, tier_of
 from .events import Event, read_events, verify_chain
+
+_EVENT_FIELDS = {f.name for f in fields(Event)}
+
+
+def _row_to_event(row: dict) -> Event:
+    """旧回放器读新/旧事件（探针 O6）：OTA 后多出的字段忽略，缺的必填字段给中性默认，
+    不因 Event(**row) 的 TypeError 让整晚证据链无法回放。"""
+    kw = {k: v for k, v in row.items() if k in _EVENT_FIELDS}
+    for name, default in (("ts", 0.0), ("source", ""), ("position", ""),
+                          ("scene", "")):
+        kw.setdefault(name, default)
+    return Event(**kw)
+
+
+def _fmt_score(score) -> str:
+    try:
+        return f"{float(score):.2f}"
+    except (TypeError, ValueError):
+        return str(score)
 
 
 def replay(log_path: str | Path, sinks: dict | None = None,
@@ -24,7 +44,9 @@ def replay(log_path: str | Path, sinks: dict | None = None,
     sinks = sinks or DEFAULT_SINKS
     rows = []
     for e in events:
-        ev = Event(**e)
+        if not isinstance(e, dict):
+            continue
+        ev = _row_to_event(e)
         planned = ACTIONS[tier_of(getattr(ev, "score", 0.0))]
         done = run(ev, sinks)
         row = {
@@ -41,7 +63,7 @@ def replay(log_path: str | Path, sinks: dict | None = None,
         rows.append(row)
         if verbose:
             print(f"[{row['hash']}] {ev.source:<5} {ev.position:<7} "
-                  f"{ev.hazard or '-':<8} score={ev.score:.2f}→{row['tier']:<4} "
+                  f"{ev.hazard or '-':<8} score={_fmt_score(ev.score)}→{row['tier']:<4} "
                   f"计划{planned} 实际{done}")
     if verbose:
         state = "ok" if chain["ok"] else f"BROKEN@{chain['broken_at']}"

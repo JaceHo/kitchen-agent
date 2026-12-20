@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 _STATE_SCORE = {"running": 0.95, "warm": 0.70, "off": 0.0}
+_STATE_RANK = {"off": 0, "unknown": 1, "warm": 2, "running": 3}
 _CONF = {"高": 1.0, "中": 0.6, "低": 0.3}
 
 # 音频 -> 推断（只在无人视觉确认时作为旁证；单独音频不足以定高危）
@@ -39,17 +40,31 @@ def fuse(vision_events: list[dict] | None = None,
     """融合一帧视觉与一段音频，产出灶台级证据。"""
     states: dict[str, dict] = {}
     for ev in vision_events or []:
-        name = ev.get("appliance") or "未知"
+        if not isinstance(ev, dict):            # 脏条目（探针 O1）：跳过不崩
+            continue
+        # 真实视觉链路（vision.parse_verdict）器具键是 name；合成/旧事件用
+        # appliance。两套命名都认，否则全部塌缩成「未知」一条（探针 K1）。
+        name = ev.get("appliance") or ev.get("name") or "未知"
+        if name == "none":
+            continue                      # 提示词约定：拿不准填 none，不是器具
         st = ev.get("state", "unknown")
         conf = ev.get("confidence", "低")
         prev = states.get(name)
-        if prev is None or _CONF.get(conf, 0) > _CONF.get(prev["confidence"], 0):
+        new_c = _CONF.get(conf, 0)
+        prev_c = _CONF.get(prev["confidence"], 0) if prev else -1
+        # 同置信度冲突（VLM 抖动：同一器具两条相反状态）：取更保守（更热/更
+        # 存疑）的那个，结果与证据顺序无关（探针 K1，旧实现先到先得）
+        if (prev is None or new_c > prev_c
+                or (new_c == prev_c
+                    and _STATE_RANK.get(st, 0) > _STATE_RANK.get(prev["state"], 0))):
             states[name] = {"state": st, "evidence": ev.get("evidence", ""),
                             "confidence": conf}
 
     # 音频只作旁证：标注「听到」，不单独把任何器具判 running
     heard = []
     for a in audio_events or []:
+        if not isinstance(a, dict):
+            continue
         kind = a.get("kind", "")
         if kind in _AUDIO_HINT:
             heard.append({"kind": kind, "hint": _AUDIO_HINT[kind][0],

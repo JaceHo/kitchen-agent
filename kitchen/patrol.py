@@ -48,10 +48,12 @@ def summarize(verdicts: list[dict]) -> str:
     bad = [v for v in verdicts if not v.get("normal", True)]
     if not bad:
         return "今天家里一切正常。"
-    items = "、".join(
-        f"{v.get('target_label', '')}{h['item']}"
-        for v in bad for h in (v.get("hazards") or [])[:1]
-    ).strip()
+    parts = []
+    for v in bad:
+        for h in (v.get("hazards") or [])[:1]:
+            item = h.get("item", "") if isinstance(h, dict) else str(h)
+            parts.append(f"{v.get('target_label', '')}{item}".strip())
+    items = "、".join(parts).strip()
     if not items:
         # VLM 抖动：判异常但给不出条目（实测同帧两跑会翻转）——不伪造具体隐患，如实存疑
         items = "判定存疑（无具体条目，见事件链）"
@@ -79,8 +81,18 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                  "summary": f"采集/判定失败（{type(e).__name__}），转人工确认",
                  "_error": str(e)[:200]}
         v["target_label"] = target["label"]
+        v["target_id"] = target.get("id", "")
         v["position"] = "kitchen"
         verdicts.append(v)
+        # 脏 hazards（字符串条目、非 dict）容错（探针 O1）：不让一条畸形判定
+        # 打崩整轮巡检（否则本轮报告与状态机更新全部丢失）
+        clean_hazards = []
+        for h in (v.get("hazards") or []):
+            if isinstance(h, dict):
+                clean_hazards.append(h)
+            elif isinstance(h, str):
+                clean_hazards.append({"item": h, "confidence": "低", "score": 0})
+        v["hazards"] = clean_hazards
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
         # 两条降级路径同口径：捕获异常(_error) 与 analyze 返回未知(判定失败)
@@ -106,13 +118,26 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     ids = {t["id"] for t in targets}
     if state is not None and {"stove", "person"} <= ids:
         now = time.time()
-        stove_v = next((v for v in verdicts if v.get("target_label") == "灶台"),
-                       {"normal": True, "hazards": [], "appliances": []})
-        person_v = next((v for v in verdicts if v.get("target_label") == "人在场"),
-                        {"normal": True, "hazards": []})
+
+        def _find(tid: str, label: str) -> dict:
+            # 优先按 target id 找（探针 O2：自定义/英文 label 的板子曾经按中文
+            # label 落空，person 取默认 normal=True → 无人也判 safe）；label 兜底
+            return (next((v for v in verdicts if v.get("target_id") == tid), None)
+                    or next((v for v in verdicts
+                             if v.get("target_label") == label), None) or {})
+
+        stove_v = _find("stove", "灶台") or {"normal": True, "hazards": [],
+                                             "appliances": []}
+        person_v = _find("person", "人在场") or {"normal": True, "hazards": []}
         # 多模态融合：视觉 appliance 事件 + 音频旁证；无有效证据时保持上一轮热度
         fused = fuse(stove_v.get("appliances", []), audio_events)
-        stove_hot, present = to_state_inputs(fused, bool(person_v.get("normal", True)))
+        # 人在场真值：真实视觉输出（vision.parse_verdict）带 person_present 布尔；
+        # normal 只是「有无隐患」，人不在画面也可能无隐患（探针 K2）。优先
+        # person_present，兼容只有 normal 的合成/旧事件。
+        person_raw = person_v.get("person_present")
+        person_here = (person_raw if isinstance(person_raw, bool)
+                       else bool(person_v.get("normal", True)))
+        stove_hot, present = to_state_inputs(fused, person_here)
         if stove_hot < 0:                      # -1 = unknown，沿用旧值不伪造
             stove_hot = state.stove_hot
         report["fused"] = fused
