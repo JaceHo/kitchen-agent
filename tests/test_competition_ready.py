@@ -192,7 +192,10 @@ def test_c4_review_packet_dev_gate_and_strict(tmp_path):
     assert res["coverage"]["pass"] is True
     assert res["claims"]["ok"] is True
     pending = " ".join(res["pending"])
-    assert "板端 preflight" in pending
+    # 板端证据已在松果CAM 上采集（data/board_evidence.json + data/map_latency.json），
+    # 这两项不应再留在 PENDING；只剩 EVAL 待填与演示视频。
+    assert "板端 preflight" not in pending
+    assert "板上延迟" not in pending
     assert "演示视频" in pending
     assert "待填" in pending
     md = out.read_text(encoding="utf-8")

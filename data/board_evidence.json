@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "collected_at": "2026-12-20T13:53:49+00:00",
+  "hostkind": "board",
+  "hostname": "maixcam2-943c",
+  "platform": "Linux 4.19.125 aarch64",
+  "python": "3.13.2",
+  "map_env_file": true,
+  "checks": [
+    {
+      "id": "host",
+      "title": "主机身份",
+      "status": "PASS",
+      "detail": "Linux 4.19.125 · aarch64 · board"
+    },
+    {
+      "id": "python",
+      "title": "Python 版本",
+      "status": "PASS",
+      "detail": "3.13.2"
+    },
+    {
+      "id": "pyyaml",
+      "title": "PyYAML（env/*.yaml 需要）",
+      "status": "PASS",
+      "detail": "已安装"
+    },
+    {
+      "id": "memory",
+      "title": "可用内存",
+      "status": "PASS",
+      "detail": "可用 324 MB / 共 447.0 MB"
+    },
+    {
+      "id": "disk",
+      "title": "磁盘余量",
+      "status": "PASS",
+      "detail": "/maixapp/modelbest · 剩余 51043 MB"
+    },
+    {
+      "id": "busy_lock",
+      "title": "设备忙碌锁",
+      "status": "PASS",
+      "detail": "/maixapp/modelbest/run 可写（probe 已清理）"
+    },
+    {
+      "id": "clock",
+      "title": "时钟同步",
+      "status": "PASS",
+      "detail": "时钟偏差 0.1s"
+    },
+    {
+      "id": "map_auth",
+      "title": "MAP Key 验权",
+      "status": "PASS",
+      "detail": "Key 有效，10 个模型，含目标模型 MiniCPM-V-4.7-1B"
+    },
+    {
+      "id": "kitchen_env",
+      "title": "KITCHEN_ENV",
+      "status": "PASS",
+      "detail": "KITCHEN_ENV=qa"
+    },
+    {
+      "id": "runtime",
+      "title": "板端运行时/相机",
+      "status": "PASS",
+      "detail": "maix 模块=有；/dev/video*=0 个"
+    }
+  ],
+  "counts": {
+    "PASS": 10,
+    "WARN": 0,
+    "FAIL": 0,
+    "SKIP": 0
+  },
+  "ok": true
+}

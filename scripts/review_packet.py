@@ -312,9 +312,14 @@ def render_packet(res: dict) -> str:
       f"实际动作 `{away.get('actions')}`（push×{away.get('push_calls', 0)}，"
       f"voice×{away.get('voice_calls', 0)}）；事件行 `actions` 字段可回放 | "
       f"{'PASS' if away.get('risk') == 'danger' and 'push' in (away.get('actions') or []) else 'FAIL'} |")
+    pending_all = " ".join(res.get("pending") or [])
+    board_ok = "板端 preflight 证据" not in pending_all
+    lat_ok = "板上延迟/成功率数字" not in pending_all
+    board_note = ("板端证据=**已采**（`data/board_evidence.json`，hostkind=board）"
+                  if board_ok else "板端证据=**PENDING**（见 §5）")
     a(f"| F2 硬件参与 + 材料可复现 | commit `{res.get('commit')}`；pytest 收集 {res.get('tests')} 例；"
-      f"`./scripts/dev_setup.sh --full` 一键复跑；板端证据=**PENDING**（见 §5） | "
-      f"{'PASS(dev)' if not res.get('fail') else 'FAIL'} / 板端 PENDING |")
+      f"`./scripts/dev_setup.sh --full` 一键复跑；{board_note} | "
+      f"{('PASS(dev+board)' if board_ok else 'PASS(dev) / 板端 PENDING') if not res.get('fail') else 'FAIL'} |")
     a(f"| F3 一条故事线走通 | 盘点 `{cook.get('inventory')}` → 推荐 `{cook.get('dish')}`"
       f"（{cook.get('servings')}人份/{cook.get('steps_total')}步）→ 计时 {cook.get('timers_fired')}/"
       f"{cook.get('timers_total')} → 离家 danger → 断网 unknown → 折返 safe → 简报 | "
@@ -325,7 +330,9 @@ def render_packet(res: dict) -> str:
     missing = res.get("missing") or []
     a(f"| F5 必交材料清单 | 必查文件 {len(REQUIRED_FILES) - len(missing)}/{len(REQUIRED_FILES)}"
       + (f"（缺：{'、'.join(missing)}）" if missing else "")
-      + f"；视频/板上证据 PENDING | {'PASS' if not missing else 'FAIL'} |")
+      + f"；板上证据{'已采' if board_ok else 'PENDING'}；视频"
+      + ("PENDING" if "演示视频文件" in pending_all else "已就位")
+      + f" | {'PASS' if not missing else 'FAIL'} |")
     a(f"| F6 口径一致性 | claims_lint {len(claims.get('checked', []))} 个对外文件、"
       f"违规 {len(claims.get('violations', []))} 条（隐私精确版 + 禁绝对化） | "
       f"{'PASS' if claims.get('ok') else 'FAIL'} |")
@@ -335,9 +342,14 @@ def render_packet(res: dict) -> str:
     a("| 胜负手 | 本包里的落点 | 状态 |")
     a("|---|---|---|")
     a("| W1 一句机制主张 | 判定本地闭环 + 证据哈希链 + 告警分级动作（§1 F1 行即机制证据） | PASS |")
+    lat_note = ("板上延迟 PENDING" if not (lat_ok and isinstance(live, dict)
+                                         and live.get("hostkind") == "board")
+                else (f"板上延迟 p50={live.get('p50_sec')}s / max={live.get('max_sec')}s"
+                      f"（{live.get('success')}/{live.get('total')} 成功）"))
     a(f"| W2 可复算数字 | 菜谱 {res.get('recipes')} 道，池覆盖 {cov.get('covered')}/{cov.get('pool')}"
       f"（ratio {cov.get('ratio')}，pass={cov.get('pass')}）；pytest {res.get('tests')} 例；"
-      f"板上延迟 PENDING | {'PASS(dev)' if cov.get('pass') else 'FAIL'} |")
+      f"{lat_note} | "
+      f"{('PASS(dev+board)' if lat_ok else 'PASS(dev)') if cov.get('pass') else 'FAIL'} |")
     a(f"| W3 10 分钟故事 | 黄金路径脚本 + `docs/DEMO-SCRIPT.md`；视频 PENDING | PASS(dev)/PENDING |")
     a("| W4 传播钩子 | `docs/PITCH.md` / `docs/STRATEGY-DISTRIBUTION.md` | PASS |")
     a(f"| W5 隐私一处不漏 | claims_lint ok={claims.get('ok')}；隐私精确版见 `docs/PITCH.md` §0.1 | "

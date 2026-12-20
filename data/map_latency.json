@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "measured_at": "2026-12-20T13:17:57+08:00",
-  "hostkind": "dev-host",
-  "host": "Darwin 27.3.0 arm64",
+  "measured_at": "2026-12-20T21:54:15+08:00",
+  "hostkind": "board",
+  "host": "Linux 4.19.125 aarch64",
   "api": "https://api.modelbest.cn/v1",
   "model": "MiniCPM-V-4.7-1B",
   "rows": [
@@ -18,7 +18,7 @@
         "sugar"
       ],
       "coverage": 0.0,
-      "sec": 0.68,
+      "sec": 1.62,
       "ok": true
     },
     {
@@ -26,33 +26,33 @@
       "got": [
         "西红柿",
         "鸡蛋",
-        "大蒜",
-        "酱油酒",
+        "蒜",
+        "酒",
         "糖"
       ],
       "coverage": 1.0,
-      "sec": 0.68,
+      "sec": 1.29,
       "ok": true
     },
     {
       "image": "ingredients3.jpg",
       "got": [
-        "西红柿",
         "鸡蛋",
+        "西红柿",
         "土豆",
         "奶酪",
         "香菜"
       ],
       "coverage": 1.0,
-      "sec": 0.78,
+      "sec": 0.96,
       "ok": true
     }
   ],
   "success": 3,
   "total": 3,
   "mean_coverage": 0.67,
-  "p50_sec": 0.68,
-  "max_sec": 0.78,
-  "note": "非板端（Mac/host）+ 官方 MAP：只证明真实 API 链路与量级，板上数字待板到后在同一脚本重跑替换",
+  "p50_sec": 1.29,
+  "max_sec": 1.62,
+  "note": "板端实测",
   "ok": true
 }
