@@ -54,6 +54,35 @@ def test_request_writes_structured_event(tmp_path):
     assert rec["id"] == req["id"] and rec["reason"] == "台面仅识别到 1 样"
 
 
+def test_phone_upload_page_serves_and_accepts_image(tmp_path):
+    """手机浏览器 GET / 拿到上传页，POST 图片能被收件箱接收（端到端 HTTP）。"""
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    box = PhotoInbox(tmp_path / "inbox")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), box.handler())
+    tid = threading.Thread(target=srv.serve_forever, daemon=True)
+    tid.start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        page = urllib.request.urlopen(base + "/", timeout=5).read().decode("utf-8")
+        assert 'type="file"' in page and "capture=" in page  # 手机拍照入口
+        assert "/upload?name=" in page and "arrayBuffer" in page  # raw POST 端点
+        img = _png((7, 8, 9))
+        req = urllib.request.Request(base + "/upload?name=fridge.jpg", data=img,
+                                     headers={"Content-Type": "image/jpeg"})
+        res = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+        assert res["ok"] and not res["duplicate"]
+        assert box.stats()["pending"] == 1
+        health = json.loads(urllib.request.urlopen(base + "/health", timeout=5).read())
+        assert health["ok"] and health["pending"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        tid.join(timeout=5)
+
+
 def test_collect_is_idempotent_and_ledgered(tmp_path):
     box = PhotoInbox(tmp_path)
     box.receive(_png(), "fridge.png")

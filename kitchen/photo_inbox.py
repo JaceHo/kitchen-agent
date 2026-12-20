@@ -34,6 +34,49 @@ DEFAULT_PORT = 8765
 MAX_BYTES = 12_000_000          # 12MB 上限，手机原图足够，挡住异常大包
 VALID_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+# 手机上传页：GET / 打开，选图/拍照后 raw POST 到既有 /upload（验图去重逻辑不变）。
+# 无外部依赖、无鉴权（仅可信局域网 / --lan），不承载敏感数据。
+UPLOAD_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>补拍上传</title><style>
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:20px;background:#f5f6f8;color:#18181b}
+h1{font-size:19px;margin:0 0 8px}p{font-size:13px;line-height:1.6;color:#52525b;margin:0 0 16px}
+.card{background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:18px;margin-bottom:14px}
+input[type=file]{width:100%;font-size:13px;padding:12px;border:1px dashed #a1a1aa;border-radius:8px}
+button{width:100%;min-height:50px;font-size:16px;border:0;border-radius:10px;background:#2563eb;color:#fff;margin-top:14px}
+button:disabled{background:#a1a1aa}
+#msg{font-size:14px;margin-top:12px;min-height:20px}.ok{color:#15803d}.err{color:#b91c1c}
+code{font-size:12px;background:#f4f4f5;padding:2px 5px;border-radius:4px}
+</style></head><body>
+<h1>补拍上传</h1>
+<p>拍冰箱或橱柜内腔，传回板子拼进盘点。仅在同一可信局域网内使用。</p>
+<div class="card">
+<input id="f" type="file" accept="image/*" capture="environment">
+<button id="b" onclick="up()">上传照片</button>
+<div id="msg"></div>
+</div>
+<div class="card"><p style="margin:0">收件箱：<span id="st">读取中…</span></p></div>
+<script>
+function show(t,c){var m=document.getElementById('msg');m.textContent=t;m.className=c||''}
+fetch('/health').then(function(r){return r.json()}).then(function(j){
+document.getElementById('st').textContent='待收 '+j.pending+' 张 / 已用 '+j.consumed+' 张'
+}).catch(function(){document.getElementById('st').textContent='状态读取失败'})
+async function up(){
+var f=document.getElementById('f').files[0];
+if(!f){show('先选一张照片','err');return}
+var b=document.getElementById('b');b.disabled=true;show('上传中…','');
+try{
+var buf=await f.arrayBuffer();
+var r=await fetch('/upload?name='+encodeURIComponent(f.name||'fridge.jpg'),
+{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:buf});
+var j=await r.json();
+if(j.ok){show(j.duplicate?'同一张已收到，回板子点「重新收图」':'上传成功，回板子点「重新收图」','ok')}
+else{show('失败：'+(j.reason||'未知'),'err')}
+}catch(e){show('上传出错：'+e,'err')}finally{b.disabled=false}
+}
+</script></body></html>"""
+
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -195,7 +238,7 @@ class PhotoInbox:
 
     # ------------------------------------------------------------ dev HTTP 端点
     def handler(self):
-        """返回 BaseHTTPRequestHandler 子类；只服务 GET /health 与 POST /upload。"""
+        """返回 BaseHTTPRequestHandler 子类；服务 GET /（手机上传页）、GET /health、POST /upload。"""
         inbox = self
 
         class _Handler(__import__("http.server", fromlist=["BaseHTTPRequestHandler"])
@@ -213,9 +256,20 @@ class PhotoInbox:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _html(self, body: str) -> None:
+                raw = body.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
             def do_GET(self):  # noqa: N802
-                if self.path.split("?", 1)[0] == "/health":
+                path = self.path.split("?", 1)[0]
+                if path == "/health":
                     self._json(200, {"ok": True, **inbox.stats()})
+                elif path in ("/", "/upload"):
+                    self._html(UPLOAD_PAGE)
                 else:
                     self._json(404, {"ok": False, "reason": "not_found"})
 

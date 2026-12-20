@@ -134,17 +134,21 @@ KITCHEN_PHOTO_INBOX=/maixapp/kitchen-agent/data/photo_inbox
 板端由 CPM Harness 工具把手机传来的图片写进这个目录（文件名任意，验图/去重在收件箱层）。
 launcher 重启后生效；不设该变量 = 旧流程（不主动询问），零行为改动。
 
-**怎么上传**（dev / 本机联调）：
+**怎么上传**（dev / 本机联调）——手机直接打开网页拍照/选图，不用命令行：
 ```sh
 cd ~/code/kitchen-agent
-python3 -m kitchen.photo_inbox --root data/photo_inbox --port 8765
-# 手机同网段（或本机 curl）传图：
-curl -F 'x=1' --data-binary @fridge.jpg \
-  'http://127.0.0.1:8765/upload?name=fridge.jpg'
-curl http://127.0.0.1:8765/health      # 看待收/已消费计数
+python3 -m kitchen.photo_inbox --root data/photo_inbox --lan   # 手机同网段要 --lan
+# 手机浏览器打开：http://<跑服务那台机器的局域网IP>:8765/
+# 页面里「选择文件/拍照」→「上传照片」→ 看到"上传成功"即可回板子点「重新收图」
 ```
-`--lan` 才监听所有网卡（仅可信局域网用；无鉴权，不传敏感图）。
-板上不跑 HTTP 服务（MaixPy 无完整栈），走 CPM Harness 工具写目录，逻辑同构。
+页面本身就是一个上传表单（`GET /` 返回），JS 把图片 raw POST 到 `POST /upload?name=...`，
+验图/去重/落盘逻辑与板端 CPM Harness 工具写目录完全同构。
+- 本机自测也可不开网页直接传：
+  `curl --data-binary @fridge.jpg 'http://127.0.0.1:8765/upload?name=fridge.jpg'`
+- `curl http://127.0.0.1:8765/health` 看待收/已消费计数。
+- 默认只绑 `127.0.0.1`（只有跑服务的那台机器能开网页）；**手机要从自己浏览器上传必须 `--lan`**
+  监听所有网卡，且只在可信局域网用——无鉴权，不传敏感图。
+- 板上不跑 HTTP 服务（MaixPy 无完整栈），走 CPM Harness 工具把图片写进同一 inbox 目录。
 
 **屏幕操作**：询问态两个大按钮 —— 「重新收图」（收件箱合并 + 重算推荐）、
 「先看推荐」（跳过补拍，用台面已识别食材）。事件以 `upload_requested / upload_merged /
