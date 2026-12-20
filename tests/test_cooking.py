@@ -158,3 +158,11 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
     print("test_cooking OK")
+
+
+def test_recommend_or_tell_unknown_ingredients_actionable():
+    from kitchen.cooking import recommend_or_tell
+    r = recommend_or_tell(["纸巾", "塑料包装物", "白色盒子"])
+    assert r["dishes"] == []
+    assert "没认出熟悉的食材" in r["message"] and "纸巾" in r["message"]
+    assert "凑不出一道菜" in r["message"]

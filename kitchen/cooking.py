@@ -1000,6 +1000,13 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     if not avail:
         return {"dishes": [],
                 "message": "还没看到食材——先拍一下台面，或直接报几个菜名给我。"}
+    pool = {_norm(x) for r in (recipes if recipes is not None else load_recipes())
+            for x in r.get("needs", [])}
+    if not any(_norm(x) in pool for x in avail):
+        shown = "、".join(avail[:3])
+        return {"dishes": [],
+                "message": (f"家里这些暂时凑不出一道菜——没认出熟悉的食材（看到：{shown}），"
+                            "把食材放镜头中央，拍一下再试。")}
     tips = [x for x in _priority_pool(avail)][:3]
     suffix = f"，常见的还差：{'、'.join(tips)}，买齐就能做。" if tips else "。"
     return {"dishes": [],
