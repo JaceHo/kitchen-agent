@@ -46,11 +46,15 @@ def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
             continue
         # 单个外设挂掉（TTS/推送服务抽风）不能中断处置链：跳过并留痕（探针 V1 修）
         try:
-            fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
-               f"({getattr(event,'confidence','')})")
+            res = fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
+                     f"({getattr(event,'confidence','')})")
         except Exception as e:
             print(f"[kitchen] 动作 {name} 执行失败：{type(e).__name__}: {e}",
                   file=sys.stderr)
+            continue
+        # 外部通道显式返回 False（如推送未配置/发送失败）：不能在证据链里
+        # 记为「已执行」；None 是传统 sink 的成功回调（console/lambda append）
+        if res is False:
             continue
         done.append(name)
     return done

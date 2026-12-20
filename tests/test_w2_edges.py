@@ -46,7 +46,7 @@ def test_r2_dev_push_is_silent(monkeypatch):
     monkeypatch.setenv("KITCHEN_ENV", "dev")
     sink = push_sink()                                          # dev 也允许构造 sink
     assert callable(sink)
-    assert sink("test message") is None                         # 可调且不抛
+    assert sink("test message") is False                        # 未配置：可调、不抛、显式 False
     assert send_wechat(title="t", content="c") is False         # 无通道不投递
 
 

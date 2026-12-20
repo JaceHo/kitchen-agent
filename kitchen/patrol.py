@@ -30,6 +30,19 @@ def _append_quiet(log_path: str | None, ev: Event) -> None:
     except Exception as e:      # noqa: BLE001 — 磁盘满/只读/权限，任何写盘故障都隔离
         print(f"[kitchen] 事件落盘失败：{type(e).__name__}: {e}", file=sys.stderr)
 
+def _safe_score(raw) -> float:
+    """脏 score 归一（适配层可能吐 "high"/None/bool/NaN）：坏值按 0 分保守处理。"""
+    if isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if val != val or val in (float("inf"), float("-inf")):
+        return 0.0
+    return val
+
+
 # 主作品：一块板、一个厨房机位、三个同视场目标
 # 注意语义（v3.1）：person 只回答「人在不在画框」，不回答「人是否离家」；
 # 后者由 mode(home/away) 提供，两者联合才决定风险（见 state.py）。
@@ -124,7 +137,9 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         clean_hazards = []
         for h in (v.get("hazards") or []):
             if isinstance(h, dict):
-                clean_hazards.append(h)
+                hc = dict(h)                 # 复制：不原地改分析层共享缓存
+                hc["score"] = _safe_score(hc.get("score", 0))
+                clean_hazards.append(hc)
             elif isinstance(h, str):
                 clean_hazards.append({"item": h, "confidence": "低", "score": 0})
         v["hazards"] = clean_hazards
@@ -217,6 +232,16 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
             _append_quiet(log_path, ev)
+        # 用户可见口径一致性（本轮）：画面三点都 normal，但时序状态机已经判
+        # warn/danger（如人站出画框、灶仍热且超过宽限）——不能再对用户说
+        # 「今天家里一切正常」。风险结论优先，汇总如实点破风险。
+        if (report["risk"] in ("warn", "danger")
+                and "一切正常" in report["summary"]):
+            where = "离家" if new_state.mode == "away" else "家中"
+            tail = "请立即查看。" if report["risk"] == "danger" else "请留意。"
+            report["summary"] = (
+                f"巡检目标均无异常，但当前风险为{report['risk']}："
+                f"{where}无人看管、灶台仍热，{tail}")
     return report
 
 

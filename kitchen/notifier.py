@@ -56,9 +56,13 @@ def send_wechat(channel: str | None = None, title: str = "", content: str = "") 
 
 
 def push_sink(channel: str | None = None):
-    """actions.run 的 push sink（签名 fn(str)，与 screen/voice 同构）。"""
-    def _push(msg: str) -> None:
-        send_wechat(channel=channel, title="松果厨房助手", content=msg)
+    """actions.run 的 push sink（签名 fn(str)，与 screen/voice 同构）。
+
+    返回 bool：True=通道接受，False=未配置/失败——actions.run 据此决定是否
+    把 push 记入事件 actions（证据链不得把没发出去写成已执行）。
+    """
+    def _push(msg: str) -> bool:
+        return send_wechat(channel=channel, title="松果厨房助手", content=msg)
     return _push
 
 

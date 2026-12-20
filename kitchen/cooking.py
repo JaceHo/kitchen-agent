@@ -131,9 +131,10 @@ def _ask_vision(path: str, prompt: str, api: str, model: str,
         "max_tokens": max_tokens,
         "temperature": temperature,
     }
+    endpoint = settings.chat_completions_url(api)
     req = urllib.request.Request(
-        settings.chat_completions_url(api), data=json.dumps(body).encode(),
-        headers=settings.api_headers())
+        endpoint, data=json.dumps(body).encode(),
+        headers=settings.api_headers(endpoint))
     # 网络层异常按「无结果」处理（2026-12-18 探针 D3：黑洞端点曾把 HTTPError
     # 直接穿透到调用方；两段重试只覆盖坏 JSON，不吞连接失败）
     try:
@@ -210,9 +211,13 @@ def recommend(
     if top_k <= 0:                      # 探针 L5：top_k=0 旧实现仍吐第一道
         return []
     # 忌口标签先按单一真源的别名归一（探针 L5：「别做家常菜」= 家常）
+    if isinstance(avoid_tags, str):          # 单值「家常菜」不能逐字拆成 家/常/菜
+        avoid_tags = (avoid_tags,)
     avoid = {TAG_ALIASES.get(str(t).strip(), str(t).strip())
              for t in (avoid_tags or ())}
-    have = {_norm(x) for x in available}
+    if isinstance(available, str):           # 只报了一样菜：不能逐字拆成 西/红/柿
+        available = [available]
+    have = {_norm(x) for x in (available or [])}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
@@ -379,6 +384,8 @@ def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
         per_q = 3
     if per_q < 1:
         per_q = 3
+    if isinstance(seen, str):                # 单值口头补报：不能逐字拆字
+        seen = [seen]
     seen = [str(x) for x in (seen or []) if x is not None and str(x).strip()]
     pool = _priority_pool(seen)
     qs = []
@@ -400,7 +407,13 @@ def merge_inventory(*lists: list[str]) -> list[str]:
     out: list[str] = []
     seen = set()
     for lst in lists:
-        for x in lst or []:
+        if isinstance(lst, str):
+            items = [lst]                    # 单值补报：整条食材，不拆字
+        elif isinstance(lst, (list, tuple, set)):
+            items = lst
+        else:
+            items = []                       # None/dict/数字不是库存列表，忽略
+        for x in items:
             n = _norm(x)
             if n and n not in seen:
                 seen.add(n)
@@ -475,13 +488,37 @@ class CookSession:
 
     def __init__(self, dish: dict, sinks: dict, servings: int = 2):
         self.dish = dish
-        self.steps = list(dish.get("steps") or [])
-        # 数据时序守卫：非列表/字段缺失/越界/非正秒的计时器静默丢弃而不是装样子（探针 U5）
-        raw_timers = dish.get("timers") or []
-        self.timers = [t for t in raw_timers if isinstance(t, dict)
-                       and isinstance(t.get("at"), int) and 1 <= t["at"] <= len(self.steps)
-                       and isinstance(t.get("sec"), (int, float)) and t["sec"] > 0]
-        self.servings = max(1, int(servings))     # 份量：进语音播报（F1）
+        raw_steps = dish.get("steps") if isinstance(dish, dict) else None
+        if isinstance(raw_steps, str):
+            # 单字符串步骤：整句话算一步，不能 list("洗菜切菜") 拆成单字
+            raw_steps = [raw_steps] if raw_steps.strip() else []
+        elif isinstance(raw_steps, (list, tuple)):
+            raw_steps = list(raw_steps)
+        else:
+            raw_steps = []
+        self.steps = raw_steps
+        # 数据时序守卫：非列表/字段缺失/越界/非正秒/布尔假数字的计时器静默丢弃（探针 U5）
+        raw_timers = dish.get("timers") if isinstance(dish, dict) else []
+        if not isinstance(raw_timers, (list, tuple)):
+            raw_timers = []
+
+        def _valid_timer(t) -> bool:
+            if not isinstance(t, dict):
+                return False
+            at, sec = t.get("at"), t.get("sec")
+            if isinstance(at, bool) or isinstance(sec, bool):
+                return False
+            if not isinstance(at, int) or not (1 <= at <= len(self.steps)):
+                return False
+            if not isinstance(sec, (int, float)) or sec <= 0 or sec != sec:
+                return False
+            return abs(sec) != float("inf")
+
+        self.timers = [t for t in raw_timers if _valid_timer(t)]
+        try:
+            self.servings = max(1, int(servings))
+        except (TypeError, ValueError):
+            self.servings = 2                     # 脏份量按默认 2 人份，不崩
         self.sinks = sinks
         self.idx = 0
         self.done = False
@@ -779,7 +816,10 @@ def _cn_to_int(s: str) -> int | None:
 
 
 _TAIL_FILLER = re.compile(r"(?:吧|啊|呀|呢|吗|嘛|哦|谢谢|谢了|好吗|行吗|可以吗)+$")
-_LEAD_FILLER = re.compile(r"^(?:那就|那|我们|帮我|麻烦|请你?|直接|要不|还是)")
+# 口语主语/时间垫词（「先不要继续」「我现在不想继续」「这一步先不用重复」）
+# 必须先剥掉再判否定，否则否定前缀匹配落空 → 反被当成 next/repeat
+_LEAD_FILLER = re.compile(
+    r"^(?:那就|那|我们|帮我|麻烦|请你?|直接|要不|还是|我|先|暂时|现在|今晚|今天|这一步)")
 _NUM_PREFIX = re.compile(
     r"^(?:换到?|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?")
 
@@ -836,6 +876,8 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     空库存提示先盘点；有货但凑不出一道，用 `_priority_pool` 的共现线索
     告诉用户「还差什么、买齐再做」（口径源自设计文档，此前只有文案没有实现）。
     """
+    if isinstance(available, str):
+        available = [available]
     avail = [str(x) for x in (available or []) if str(x).strip()]
     hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes)
     if hits:

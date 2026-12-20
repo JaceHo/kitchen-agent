@@ -107,7 +107,7 @@ def analyze_image(
     }
     req = urllib.request.Request(
         api, data=json.dumps(body).encode(),
-        headers=settings.api_headers(),
+        headers=settings.api_headers(api),
     )
     # 网络层异常按「判定失败」处理（与 cooking._ask_vision 同口径；探针 D3）：
     # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方。

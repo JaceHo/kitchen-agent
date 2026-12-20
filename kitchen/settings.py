@@ -11,9 +11,11 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -104,11 +106,35 @@ def model_api_key() -> str:
             or os.environ.get("MODELBEST_API_KEY") or "").strip()
 
 
-def api_headers() -> dict:
-    """模型请求头：有 Key 带 Bearer，无 Key 保持原样（dev 本地 llama.cpp）。"""
+def is_local_endpoint(url: str | None) -> bool:
+    """本机/局域网端点判定：回环、私有网段、链路本地、*.local 都算本地。"""
+    if not url:
+        return False
+    try:
+        host = (urlparse(str(url)).hostname or "").strip().lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def api_headers(api: str | None = None) -> dict:
+    """模型请求头：只有给远程模型端点才带 Bearer；本机/局域网端点绝不外送 Key。
+
+    dev_setup 会加载 map.env（为了 qa 校验），若 dev 仍打本机 llama.cpp，
+    旧实现把 MAP_API_KEY 也塞进请求头发给 :8081——密钥无谓暴露在本机日志里。
+    api 省略（旧调用口径）保持带 Key，兼容显式自管请求头的调用方。
+    """
     headers = {"Content-Type": "application/json"}
     key = model_api_key()
-    if key:
+    if key and not is_local_endpoint(api):
         headers["Authorization"] = f"Bearer {key}"
     return headers
 

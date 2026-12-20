@@ -33,8 +33,16 @@ _CONF_ALIASES = {
 
 
 def normalize_confidence(conf):
-    """英文/混合大小写置信度 → 高/中/低；不认识的原样返回（保守 0 分）。"""
+    """英文/混合大小写置信度 → 高/中/低；不认识的原样返回（保守 0 分）。
+
+    非字符串（模型偶发 confidenc=[]/{}/null）：不可哈希值归一为空串，避免
+    后续 `_CONF.get(conf)` 抛 unhashable TypeError 打崩整轮巡检。
+    """
     if not isinstance(conf, str):
+        try:
+            hash(conf)
+        except TypeError:
+            return ""
         return conf
     c = conf.strip()
     return _CONF_ALIASES.get(c.lower(), c)
