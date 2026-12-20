@@ -811,7 +811,12 @@ class CookSession:
                 i in self._fired or i in self._armed_at):
             import time as _t
             parsed_now = _clean_clock(now)
-            tnow = parsed_now if parsed_now is not None else _t.time()
+            if parsed_now is not None:
+                tnow = parsed_now
+            elif self._t0 is not None and self._t0_synthetic:
+                tnow = self._t0
+            else:
+                tnow = _t.time()
             if self._t0 is None:
                 self._t0 = tnow
                 self._t0_synthetic = parsed_now is not None
@@ -824,7 +829,12 @@ class CookSession:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
         parsed_now = _clean_clock(now)
-        now = parsed_now if parsed_now is not None else _t.time()
+        if parsed_now is not None:
+            now = parsed_now
+        elif self._t0 is not None and self._t0_synthetic:
+            now = self._t0
+        else:
+            now = _t.time()
         due = []
         for t in self.timers:
             at = int(t.get("at", 0))
@@ -852,6 +862,8 @@ class CookSession:
             if parsed_now is None:
                 return []             # 时钟脏值不猜、不误触发计时
             now = parsed_now
+        elif self._t0 is not None and self._t0_synthetic:
+            now = self._t0         # 合成时钟会话省略 now：沿用会话锚点，不拿真墙钟误触发
         else:
             now = _t.time()
         if self._t0 is None:
@@ -888,8 +900,15 @@ class CookSession:
         """
         import time as _t
         parsed_now = _clean_clock(now)
-        injected = parsed_now is not None
-        now = parsed_now if parsed_now is not None else _t.time()
+        if parsed_now is not None:
+            injected = True
+            now = parsed_now
+        elif self._t0 is not None and self._t0_synthetic:
+            injected = False
+            now = self._t0         # 仿真会话：文本指令没有时间戳，沿用注入时钟
+        else:
+            injected = False
+            now = _t.time()
         act, arg = parse_command(text)
         # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
         if act in ("next", "switch") and self._t0 is None:
@@ -906,7 +925,11 @@ class CookSession:
             # 负流逝不属于防抖窗口：放行并刷新时间锚点（随后同刻重复仍可去重）。
             return {"voice": "", "screen": "", "deduped": True,
                     "done": self.done, "step": None}
-        self._last_cmd = (act, arg, now)
+        if act not in ("unknown", "empty"):
+            # 噪声/空 ASR 不能把可执行指令的防抖锚点冲掉：否则「下一步」→
+            # 「嗯啊」（unknown）→ 0.3s 后 ASR 复读「下一步」会连续跳两步。
+            # negated 是用户真实改口，仍刷新锚点，让之后的「下一步」正常执行。
+            self._last_cmd = (act, arg, now)
         if act == "negated":
             msg = "好，先不往下走——需要时叫「下一步」。"
             self._emit(msg)

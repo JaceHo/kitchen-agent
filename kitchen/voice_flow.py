@@ -41,6 +41,10 @@ _LEAD = re.compile(
 _NEG = re.compile(r"^(?:先?别|不要|不用|不想|不|停止|取消)")
 _ORDINAL = re.compile(r"^(?:第)?([0-9零一两二三四五六七八九十]+)(?:个|道|个菜)?$")
 _CHANGE = ("换一道", "换一个", "换别的", "另一个", "别的", "下一道", "下一个")
+# 选菜阶段的否定句：「不要酸辣土豆丝」「别做第一个」「我不吃…」必须先于
+# 菜名子串匹配判断，否则名字在否定句里反而命中、直接把被拒的菜端上来。
+_CHOOSE_NEG = re.compile(
+    r"^(?:我|我们|咱们)?(?:先?别|不要|不用|不想|不|停止|取消)(?:再|去)?(?:做|吃|选|要)?")
 
 
 def _normalize(text: str) -> str:
@@ -216,6 +220,25 @@ class VoiceFlow:
 
     def _choose(self, text: str, now: float | None = None) -> dict:
         t = _normalize(text)
+        neg = _CHOOSE_NEG.match(t)
+        if neg:
+            rest = t[neg.end():]
+            rejected = None
+            ridx = self._ordinal(rest)
+            if ridx is not None and 0 <= ridx < len(self.dishes):
+                rejected = cooking.dish_name(self.dishes[ridx])
+            elif rest:
+                for d in self.dishes:
+                    name = cooking.dish_name(d)
+                    if name and (name in rest or rest in name):
+                        rejected = name
+                        break
+            if rejected:
+                msg = f"好，不做{rejected}——说别的菜名或「换一道」。"
+            else:
+                msg = "好，先不选——说别的菜名或「换一道」。"
+            self._emit(msg)
+            return self._result("choose", msg)
         idx = self._ordinal(t)
         if idx is None and t:
             for i, d in enumerate(self.dishes):

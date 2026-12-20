@@ -180,8 +180,31 @@ def _split_clauses(text: str) -> list[str]:
     import re
     global _CLAUSE_RE
     if _CLAUSE_RE is None:
-        _CLAUSE_RE = re.compile(r"[，,；;。.!！?？\n]+|还有|另外|外加")
+        # 转折词/「只有」开启新的肯定分句：「没有西红柿但是有鸡蛋」
+        # 不能因为否定词在整句开头就把后面的鸡蛋一起丢掉。
+        _CLAUSE_RE = re.compile(
+            r"[，,；;。.!！?？\n]+|但是|但|不过|可是|然而|还有|另外|外加|只有")
     return [s for s in _CLAUSE_RE.split(str(text or "")) if s and s.strip()]
+
+
+_SUBJECT_LEADS = ("我们家里", "我家里", "我家", "我们", "咱们", "我",
+                  "冰箱里", "厨房里", "家里")
+_INGREDIENT_LEADS = ("还有", "家里有", "家里还有", "冰箱里有", "冰箱里还有",
+                     "有", "嗯", "那个")
+
+
+def _strip_leads(text: str) -> str:
+    """剥掉口语句首主语与垫词（「我家」「我」「有」「嗯」…），用于否定判断。"""
+    s = str(text or "").strip()
+    changed = True
+    while changed and s:
+        changed = False
+        for p in _SUBJECT_LEADS + _INGREDIENT_LEADS:
+            if s.startswith(p):
+                s = s[len(p):].strip()
+                changed = True
+                break
+    return s.strip(" 了呀啊吧呢哦的点儿")
 
 
 def _split_spoken(text: str) -> list[str]:
@@ -245,24 +268,16 @@ def parse_spoken_ingredients(text: str) -> list[str]:
         clause = clause.strip().lower()
         if not clause:
             continue
-        # 先去语气量词头尾，再做分句级否定判断
-        probe = clause
-        for p in ("家里有", "冰箱里有", "有", "嗯", "那个"):
-            if probe.startswith(p):
-                probe = probe[len(p):]
-        probe = probe.strip(" 了呀啊吧呢哦的点儿")
+        # 先剥主语/语气量词头尾，再做分句级否定判断
+        probe = _strip_leads(clause)
         if not probe or _NEG_RE.match(probe) or _NEG_TAIL_RE.search(probe):
             continue
         for seg in _split_spoken(clause):
             seg = seg.strip().lower()
             if not seg:
                 continue
-            # 去语气/量词头尾，只用于单字整段判断；多字靠子串词表扫描
-            core = seg
-            for p in ("还有", "家里有", "家里还有", "冰箱里有", "冰箱里还有", "有", "嗯", "那个"):
-                if core.startswith(p):
-                    core = core[len(p):]
-            core = core.strip(" 了呀啊吧呢哦的点儿")
+            # 去主语/语气/量词头尾，只用于单字整段判断；多字靠子串词表扫描
+            core = _strip_leads(seg)
             if not core or _NEG_RE.match(core):
                 continue
             if core in singles:

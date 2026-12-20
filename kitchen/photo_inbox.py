@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -34,6 +35,7 @@ from . import camera
 DEFAULT_PORT = 8765
 MAX_BYTES = 12_000_000          # 12MB 上限，手机原图足够，挡住异常大包
 VALID_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+_REQ_SEQ = itertools.count(1)   # 同毫秒多次「手机补图」请求也要有不同 id
 
 # 失败原因 → 手机可读中文（手机页显示 reason 给排障，同时给这句人话）
 REASON_ZH = {
@@ -246,7 +248,7 @@ class PhotoInbox:
         rec = {
             "ts": round(time.time(), 3),
             "kind": "upload_request",
-            "id": f"req_{int(time.time() * 1000)}_{os.getpid()}",
+            "id": f"req_{int(time.time() * 1000)}_{os.getpid()}_{next(_REQ_SEQ)}",
             "reason": str(reason or "")[:160],
             "target": "fridge_or_counter",
             "suggested_dishes": suggested[:4],
@@ -314,6 +316,9 @@ class PhotoInbox:
                 continue
             if h in seen:
                 continue
+            # 同内容多文件（并发上传/人工拷贝/旧版本残留）在同一轮只送审一次：
+            # 记入 seen 后第二个同哈希文件跳过，不重复调模型、不重复记 consumed。
+            seen.add(h)
             fresh.append((h, p))
         out: list[str] = []
         for h, p in fresh:

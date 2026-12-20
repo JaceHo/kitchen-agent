@@ -183,6 +183,8 @@ def _normalize_verdict(d: dict) -> dict:
 def parse_verdict(text: str) -> dict:
     """容错解析模型输出为结构化事件。"""
     text = "" if text is None else str(text)
+    verdict_keys = {"scene", "appliances", "hazards", "normal",
+                    "summary", "person_present"}
     m = re.search(r"\{.*\}", text, re.S)
     d = None
     if m:
@@ -196,10 +198,13 @@ def parse_verdict(text: str) -> dict:
         # 探针 H6：弱模型常吐尾逗号（{"normal": true,}），灶台判「JSON 损坏」
         # 把清晰结论丢掉，而 cooking.parse_json_loose 能救同款输出——复用同一
         # 修复规则，避免两套解析器对同一模型时好时坏。
+        # 但修复结果必须真的含判定字段：若答案 JSON 后面又跟了个无关对象
+        #（如备注 {"foo":1}），parse_json_loose 会返回最后一个对象，不能把
+        # 它当判定吞掉真正的 hazards/normal。
         try:
             from .cooking import parse_json_loose
             fixed = parse_json_loose(m.group(0))
-            if isinstance(fixed, dict) and fixed:
+            if isinstance(fixed, dict) and fixed and (verdict_keys & set(fixed)):
                 d = fixed
         except Exception:
             pass
@@ -215,8 +220,6 @@ def parse_verdict(text: str) -> dict:
             return {"scene": "", "hazards": [], "normal": False,
                     "summary": "解析失败", "confidence": "未知",
                     "_raw": text[:200]}
-        verdict_keys = {"scene", "appliances", "hazards", "normal",
-                        "summary", "person_present"}
         picked = [o for o in cands if verdict_keys & set(o)]
         d = picked[-1] if picked else cands[-1]
     return _normalize_verdict(d)
