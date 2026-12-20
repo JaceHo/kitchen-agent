@@ -36,6 +36,22 @@ def http_ok(url: str, timeout: int = 4) -> bool:
         return False
 
 
+def fetch_model_ids(url: str, timeout: int = 4) -> list[str] | None:
+    """GET /v1/models 并取 id 列表；不可达/非 JSON/结构不对返回 None。"""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            if r.status != 200:
+                return None
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+        return [str(m.get("id")) for m in items
+                if isinstance(m, dict) and m.get("id")]
+    except Exception:
+        return None
+
+
 def verify(profile: str) -> bool:
     from kitchen import settings
     from kitchen.cooking import coverage_stats, load_recipes, recommend
@@ -66,12 +82,39 @@ def verify(profile: str) -> bool:
     rec_path = ROOT / str(cfg.get("recipes", "kitchen/recipes.json"))
     check("PASS" if rec_path.exists() else "FAIL", f"[{profile}] 菜谱路径存在", str(rec_path))
 
+    # 配置声明 secrets_required：自检必须真的逐项检查，不再是.env 里的摆设；
+    # 只报 <set>/未注入，绝不回显密钥值。缺失记 SKIP（板端凭证体系承接口径）。
+    checked_env: set[str] = set()
+    secrets = cfg.get("secrets_required")
+    if isinstance(secrets, str):
+        secrets = [secrets]
+    elif not isinstance(secrets, list):
+        secrets = []
+    for var in secrets:
+        if not isinstance(var, str) or not var.strip():
+            continue
+        var = var.strip()
+        checked_env.add(var)
+        val = os.environ.get(var, "")
+        check("PASS" if val else "SKIP", f"[{profile}] 环境变量 {var}",
+              "<set>" if val else "未注入（板上由平台凭证体系承接）")
+
     # ── dev：本机模仿 ─────────────────────────────────
     if profile == "dev":
         # 与运行时同一口径：从 model.api_base 归一 /models，支持 DEV_MODEL_API 指向 MAP
         ep = settings.models_url(settings.model_endpoint())
-        alive = http_ok(ep)
+        ids = fetch_model_ids(ep)
+        alive = ids is not None
         check("PASS" if alive else "FAIL", "[dev] 本地模型端点可达", ep)
+        if alive:
+            # 「端口有 200」≠「跑的是我们要的 VLM」：8081 可能是别的服务/旧模型，
+            # 不校验身份就是假绿自检（dev_setup 会说就绪，后面模型全跑偏）。
+            want = str(settings.get("model.model", "", profile_name=profile) or "")
+            ok = bool(ids) and (not want or want in ids)
+            detail = f"{ep} · {len(ids)} 个模型"
+            if want:
+                detail += f" · 期望 {want}" + ("" if ok else "（不在列表）")
+            check("PASS" if ok else "FAIL", "[dev] 模型身份匹配", detail)
         frames = ROOT / cfg["camera"]["frames_dir"]
         n_frames = len(list(frames.glob("*.jpg"))) if frames.is_dir() else 0
         check("PASS" if n_frames >= 3 else "FAIL", "[dev] 夹具帧充足", f"{n_frames} 张")
@@ -100,6 +143,8 @@ def verify(profile: str) -> bool:
         else:
             check("SKIP", "[qa] 设备 SSH 可达", f"{ssh} —— 板在途/地址未配，到货后重跑")
         for var in ("MAP_API_BASE", "MAP_MODEL", "MAP_API_KEY"):
+            if var in checked_env:
+                continue
             val = os.environ.get(var, "")
             check("PASS" if val else "SKIP", f"[qa] 环境变量 {var}",
                   ("<set>" if var == "MAP_API_KEY" and val else val)
@@ -165,8 +210,11 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.profile == "list":
+        from kitchen import settings
+        # 与运行时同一归一（去空白/小写/非法报错），旧实现原样回显 " DEV " 或
+        # 非法值让脚本误以为能跑；valid 列表保持稳定 JSON 形状。
         print(json.dumps({"valid": ["dev", "qa", "prod"],
-                          "current": os.environ.get("KITCHEN_ENV", "dev")},
+                          "current": settings.profile()},
                          ensure_ascii=False))
         return 0
 

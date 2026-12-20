@@ -29,13 +29,25 @@ def check(r: dict) -> str:
         return "bad_recipe"
     if not isinstance(r.get("name"), str) or not r["name"].strip():
         return "bad_name"
-    needs = r.get("needs") or []
+    raw_needs = r.get("needs")
+    if raw_needs is None:
+        needs = []
+    elif isinstance(raw_needs, (list, tuple)):
+        needs = list(raw_needs)
+    else:
+        return "bad_needs"            # 5/"鸡蛋"/dict 等类型漂移：拒收，不崩合入门
     pool = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
     pantry = {_norm(x) for x in PANTRY}
     for n in needs:
         if _norm(n) not in pool:
             return f"bad_needs:{n}"
-    steps = r.get("steps") or []
+    raw_steps = r.get("steps")
+    if raw_steps is None:
+        steps = []
+    elif isinstance(raw_steps, (list, tuple)):
+        steps = list(raw_steps)
+    else:
+        return "bad_steps"
     if not (3 <= len(steps) <= 8) or any(len(str(s).strip()) < 2 for s in steps):
         return "bad_steps"
     try:
@@ -65,8 +77,13 @@ def check(r: dict) -> str:
             if "say" in t and t["say"] is not None and not isinstance(t["say"], str):
                 return "bad_timers"
             seen_at.add(at)
+    raw_tags = r.get("tags")
+    if raw_tags is None:
+        raw_tags = []
+    elif not isinstance(raw_tags, (list, tuple)):
+        return "bad_tags"
     tags = [TAG_ALIASES.get(str(t).strip(), str(t).strip())
-            for t in (r.get("tags") or [])]
+            for t in raw_tags]
     if len(tags) > 3 or any(t not in RECIPE_TAGS for t in tags):
         return "bad_tags"
     return ""

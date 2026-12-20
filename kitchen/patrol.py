@@ -104,6 +104,8 @@ def _hazard_items(raw):
 
 def summarize(verdicts: list[dict]) -> str:
     """生成一句话巡检报告（板上可换 MiniCPM 文本模型做更自然的总结）。"""
+    if not verdicts:
+        return "本轮没有可巡检的目标，未产生结论。"
     bad = [v for v in verdicts if not _norm_flag(v.get("normal", True))]
     if not bad:
         return "今天家里一切正常。"
@@ -127,7 +129,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
     （见 state.py）；mode="away"|"home" 可切换全家模式。
     """
-    targets = targets or KITCHEN_TARGETS
+    if targets is None:                 # 显式空列表是「没配点位」，不能偷偷跑默认三目标
+        targets = KITCHEN_TARGETS
     verdicts = []
     for target in targets:
         try:

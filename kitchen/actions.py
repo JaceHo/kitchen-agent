@@ -8,6 +8,7 @@ demo 里「分级」本身是亮点（对比无脑全量误报）。
 """
 from __future__ import annotations
 
+import math
 import sys
 from typing import Callable
 
@@ -15,12 +16,18 @@ HIGH, MID, LOW = 0.75, 0.40, 0.0
 
 
 def tier_of(score) -> str:
-    """分级只看分数；脏值保守归 low（探针 U2：None/字符串/NaN 不崩）。"""
+    """分级只看分数；脏值保守归 low（探针 U2：None/字符串/NaN 不崩）。
+
+    本轮补：JSON true/false 与 ±Inf 同样是坏数据——旧实现 float(True)=1.0
+    把损坏日志当高置信告警；Inf 也永不可能是合法评分，一律保守归 low。
+    """
+    if isinstance(score, bool):
+        return "low"
     try:
         s = float(score)
     except (TypeError, ValueError):
         return "low"
-    if s != s:                                   # NaN
+    if not math.isfinite(s):                     # NaN / +Inf / -Inf
         return "low"
     if s >= HIGH:
         return "high"
