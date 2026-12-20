@@ -23,6 +23,10 @@ from kitchen.cooking import RECIPE_TAGS, TAG_ALIASES  # 单一真源（P1）
 
 
 def check(r: dict) -> str:
+    # 探针 J6：候选 JSONL 可能是合法 JSON 却不是对象（null/[]/数字）——
+    # 旧实现 r.get 直接 AttributeError 打崩整个合入门。
+    if not isinstance(r, dict):
+        return "bad_recipe"
     if not isinstance(r.get("name"), str) or not r["name"].strip():
         return "bad_name"
     needs = r.get("needs") or []
@@ -84,14 +88,22 @@ def main() -> int:
     cand_path = Path(args.candidates)
     n_cand = 0
     if cand_path.exists():
-        for line in cand_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
+        # 探针 J6：候选文件可能因断电留下半行/截断 UTF-8（同 I1）。旧实现
+        # read_text() 整文件解码 + json.loads 逐行无保护 → 一行坏数据就让
+        # 合入门崩溃、整批好候选进不去。按字节切行，坏行记 rejected 继续。
+        for bline in cand_path.read_bytes().splitlines():
+            if not bline.strip():
                 continue
-            r = json.loads(line)
             n_cand += 1
+            try:
+                r = json.loads(bline.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                rejected.append({"name": "?", "why": "bad_json"})
+                continue
             err = check(r)
             if err:
-                rejected.append({"name": r.get("name", "?"), "why": err})
+                nm = r.get("name", "?") if isinstance(r, dict) else "?"
+                rejected.append({"name": nm, "why": err})
                 continue
             if _norm(r["name"]) in names:
                 rejected.append({"name": r["name"], "why": "dup_name"})

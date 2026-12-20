@@ -69,9 +69,30 @@ def capture(target: dict) -> str:
     raise NotImplementedError("板上实现：调用 CPM Harness 摄像头工具")
 
 
+_TRUE_WORDS = {"true", "yes", "是", "有", "在", "1"}
+_FALSE_WORDS = {"false", "no", "否", "没有", "不在", "无", "0"}
+
+
+def _norm_flag(value) -> bool:
+    """探针 J4：适配层布尔字段的未知字符串（"unknown"/"不确定"/None/容器）
+    旧实现按真值判断 → 被当成「正常」「有人在」，真实隐患静默变 safe。
+    只认明确的真值写法；其余一律保守按 False（未知 ≠ 可以放过）。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value) and value == value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _TRUE_WORDS:
+            return True
+        if low in _FALSE_WORDS:
+            return False
+    return False
+
+
 def summarize(verdicts: list[dict]) -> str:
     """生成一句话巡检报告（板上可换 MiniCPM 文本模型做更自然的总结）。"""
-    bad = [v for v in verdicts if not v.get("normal", True)]
+    bad = [v for v in verdicts if not _norm_flag(v.get("normal", True))]
     if not bad:
         return "今天家里一切正常。"
     parts = []
@@ -111,17 +132,9 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 # 旧实现让后一个目标覆盖前一个，详情/事件全标错目标）
                 v = dict(v)
                 # normal 的字符串写法（"false"/"true"）也归一：否则 "false" 是
-                # 真值 → 真实隐患被当正常静默吞掉
-                nv = v.get("normal", True)
-                if isinstance(nv, str):
-                    low = nv.strip().lower()
-                    if low in ("false", "no", "否", "没有", "不在", "无", "0"):
-                        nv = False
-                    elif low in ("true", "yes", "是", "有", "在", "1"):
-                        nv = True
-                elif isinstance(nv, (int, float)) and not isinstance(nv, bool):
-                    nv = bool(nv)
-                v["normal"] = nv
+                # 真值 → 真实隐患被当正常静默吞掉。未知写法（"不确定"/None）
+                # 同样归一为 False（探针 J4）：未知不能算正常。
+                v["normal"] = _norm_flag(v.get("normal", True))
         except Exception as e:
             # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
             frame = None
@@ -189,9 +202,10 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 人在场真值：真实视觉输出（vision.parse_verdict）带 person_present 布尔；
         # normal 只是「有无隐患」，人不在画面也可能无隐患（探针 K2）。优先
         # person_present，兼容只有 normal 的合成/旧事件。
-        person_raw = person_v.get("person_present")
-        person_here = (person_raw if isinstance(person_raw, bool)
-                       else bool(person_v.get("normal", True)))
+        if "person_present" in person_v:
+            person_here = _norm_flag(person_v.get("person_present"))
+        else:
+            person_here = bool(person_v.get("normal", True))
         stove_hot, present = to_state_inputs(fused, person_here)
         if stove_hot < 0:                      # -1 = unknown，沿用旧值不伪造
             stove_hot = state.stove_hot

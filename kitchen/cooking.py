@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import re
 import sys
 import threading
@@ -446,6 +447,19 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
     recognize = recognize or recognize_ingredients
     api = api or settings.model_endpoint(DEFAULT_API)
     model = model or settings.get("model.model", DEFAULT_MODEL)
+    # 探针 J1：只拍一张照片的调用方常直接把路径字符串传进来；旧实现逐字符
+    # 当照片路径（"fixtures/..." → 25 次识别），sources/failed 全错。
+    if isinstance(paths, (str, Path)):
+        paths = [str(paths)]
+    elif isinstance(paths, (list, tuple, set)):
+        paths = list(paths)
+    elif paths is None or isinstance(paths, dict):
+        paths = []
+    else:
+        try:
+            paths = list(paths)
+        except TypeError:
+            paths = []
     out: list[str] = []
     failed = 0
     for p in paths:
@@ -469,13 +483,16 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
 
 
 def _clean_servings(value, default: int = 2) -> int:
-    """探针 I4：份量来自语音/表单/快照，None/非数字/布尔不能崩掉开始做菜；
-    非正数按 1 人份兜底（沿用 F1 口径），不可解析回默认 2 人份。"""
+    """探针 I4/J3：份量来自语音/表单/快照，None/非数字/布尔不能崩掉开始做菜；
+    非正数按 1 人份兜底（沿用 F1 口径），不可解析回默认 2 人份。
+    合法 JSON 数字 1e309 会被解析成 inf，旧实现 int(inf) 抛 OverflowError。"""
     if isinstance(value, bool):
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
         return default
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(1, n)
 
@@ -549,6 +566,7 @@ class CookSession:
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
         self._last_cmd: tuple[str, int | None, float] | None = None
         self._t0: float | None = None         # 会话起点：timer 到点由此起算
+        self._t0_synthetic = False            # start/next 是否用注入时钟（探针 J2）
         self._armed_at: dict[int, float] = {}  # timer at → 相对 _t0 的挂锚偏移（探针 L4）
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
@@ -581,7 +599,7 @@ class CookSession:
             raw_idx = 0
         try:
             idx = int(raw_idx)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(f"恢复快照损坏：idx={raw_idx!r}") from None
         s.idx = max(0, min(idx, len(s.steps)))
         s.done = _clean_done(snap.get("done", False))
@@ -617,6 +635,7 @@ class CookSession:
         self._armed_at.clear()
         self._last_cmd = None
         self._t0 = _t.time() if now is None else float(now)   # 可注入时钟：dev 演练/探针
+        self._t0_synthetic = now is not None
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
                 "done": False, "step": None}
@@ -638,10 +657,21 @@ class CookSession:
         # 否则口播承诺「计时 N 秒，到点我叫你」却永远不响（探针 K5）。
         # 锚点按步记 offset（探针 L4）：重做某步重挂计时从当前时刻重新计满。
         if timer:
+            import time as _t
+            # 探针 J2：调用方省略 now 时（直接 next() 的板端主循环）旧实现把
+            # 挂锚偏移硬写成 0 → 计时的起点变成开火时刻，用户在 2 分钟后才
+            # 喊「下一步」，秒表却已经走了 2 分钟（甚至到点立刻响）。
+            # 注入时钟的演练/测试在 next() 省略 now 时沿用同一注入时钟，保持兼容。
+            if now is not None:
+                _now = float(now)
+            elif self._t0 is not None and self._t0_synthetic:
+                _now = self._t0
+            else:
+                _now = _t.time()
             if self._t0 is None:
-                import time as _t
-                self._t0 = float(now) if now is not None else _t.time()
-            off = max(0.0, float(now) - self._t0) if now is not None else 0.0
+                self._t0 = _now
+                self._t0_synthetic = now is not None
+            off = max(0.0, _now - self._t0)
             self._armed_at.setdefault(self.idx + 1, off)
         voice = f"第{self.idx + 1}步，{step}"
         screen = f"{self.idx + 1}/{len(self.steps)} {step}"
@@ -680,6 +710,7 @@ class CookSession:
             tnow = float(now) if now is not None else _t.time()
             if self._t0 is None:
                 self._t0 = tnow
+                self._t0_synthetic = now is not None
             self._armed_at[i] = max(0.0, tnow - self._t0)
             self._fired.discard(i)
         return self.next(now=now)
@@ -745,11 +776,13 @@ class CookSession:
         （ASR 重复识别是真实故障模式：连喊两次「下一步」不该跳两步）。
         """
         import time as _t
+        injected = now is not None
         now = now if now is not None else _t.time()
         act, arg = parse_command(text)
         # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
         if act in ("next", "switch") and self._t0 is None:
             self._t0 = now
+            self._t0_synthetic = injected
         # 防抖按（动作, 参数）配对：切到别的步是纠错不是 ASR 复读（探针 N2）；
         # unknown/empty/negated 没有状态副作用，也不该被静默吞掉
         if (act not in ("unknown", "empty", "negated")

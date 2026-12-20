@@ -111,18 +111,20 @@ def is_local_endpoint(url: str | None) -> bool:
     if not url:
         return False
     try:
-        host = (urlparse(str(url)).hostname or "").strip().lower()
+        host = (urlparse(str(url)).hostname or "").strip().lower().rstrip(".")
     except Exception:
         return False
     if not host:
         return False
-    if host == "localhost" or host.endswith(".local"):
-        return True
     try:
         ip = ipaddress.ip_address(host)
         return ip.is_loopback or ip.is_private or ip.is_link_local
     except ValueError:
-        return False
+        pass
+    # 探针 J5：局域网短主机名（http://jetson:8081、http://kitchen-board:8081）
+    # 没有点、又不是 localhost，旧实现误判为远程 → api_headers 把云端
+    # MAP_API_KEY 的 Bearer 头发给了局域网板子。单标签主机名只可能是内网名。
+    return host == "localhost" or host.endswith(".local") or "." not in host
 
 
 def api_headers(api: str | None = None) -> dict:
