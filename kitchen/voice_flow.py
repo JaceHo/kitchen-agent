@@ -97,15 +97,43 @@ class VoiceFlow:
 
     PHASES = ("idle", "choosing", "cooking")
 
-    def __init__(self, *, sinks=None, recipes=None, available=None, top_k: int = 2):
+    def __init__(self, *, sinks=None, recipes=None, available=None, top_k: int = 2,
+                 inventory_fn=None):
         self.sinks = sinks if sinks is not None else cooking.console_sinks()
         self.recipes = recipes
         self.available = [str(x) for x in (available or []) if str(x).strip()]
         self.top_k = max(1, int(top_k))
+        # 选项 2：现场盘点注入点。调用时抓一帧→inventory_from_photos，返回
+        # {"ingredients":[...]} 或纯列表；失败/空回退静态 available。
+        # 不注入则退化为选项 1（用注入的食材），既有行为零改动。
+        self.inventory_fn = inventory_fn
         self.phase = "idle"
         self.dishes: list[dict] = []
         self.cook = None
         self._offer_idx = 0
+        self._last_inventory: dict = {"live": False, "sources": 0, "failed": 0}
+
+    def _collect(self) -> tuple[list[str], dict]:
+        """现场盘点优先，失败回退静态食材；如实返回来路，不伪造。"""
+        base = {"live": False, "sources": 0, "failed": 0}
+        if self.inventory_fn is None:
+            return list(self.available), base
+        try:
+            res = self.inventory_fn()
+        except Exception as e:  # noqa: BLE001 — 抓帧/识别失败不能卡死对话
+            return list(self.available), {**base, "failed": 1,
+                                          "error": type(e).__name__}
+        items = res.get("ingredients", []) if isinstance(res, dict) else res
+        got = [str(x).strip() for x in (items or []) if str(x).strip()]
+        meta = {**base, "live": True}
+        if isinstance(res, dict):
+            meta.update(sources=int(res.get("sources", 0) or 0),
+                        failed=int(res.get("failed", 0) or 0))
+        if not got:
+            # 现场没认出 → 回退静态食材，但如实标注 live=True/空
+            meta["empty_fallback"] = True
+            return list(self.available), meta
+        return got, meta
 
     def _emit(self, voice: str, screen: str = "") -> None:
         for key, msg in (("voice", voice), ("screen", screen or voice)):
@@ -118,7 +146,9 @@ class VoiceFlow:
         return {"intent": intent, "phase": self.phase, "voice": voice, **extra}
 
     def _start(self) -> dict:
-        res = cooking.recommend_or_tell(self.available, top_k=self.top_k,
+        ingredients, inv = self._collect()
+        self._last_inventory = inv
+        res = cooking.recommend_or_tell(ingredients, top_k=self.top_k,
                                         recipes=self.recipes)
         dishes = list(res.get("dishes") or [])
         self.cook = None
@@ -127,15 +157,17 @@ class VoiceFlow:
             self.dishes = []
             msg = res.get("message") or "还没认出食材，先拍一下台面。"
             self._emit(msg)
-            return self._result("cook_start", msg, dishes=[])
+            return self._result("cook_start", msg, dishes=[], inventory=inv)
         self.dishes = dishes
         self._offer_idx = 0
         self.phase = "choosing"
         names = "、".join(cooking.dish_name(d) for d in dishes[:self.top_k])
-        msg = (f"看到 {len(self.available)} 样食材，可以做{names}。"
+        seen = ("刚拍的台面" if inv["live"] and not inv.get("empty_fallback")
+                else "现有食材")
+        msg = (f"看到 {len(ingredients)} 样食材（{seen}），可以做{names}。"
                "做哪道？说「第一个」或直接报菜名。")
         self._emit(msg)
-        return self._result("cook_start", msg, dishes=dishes)
+        return self._result("cook_start", msg, dishes=dishes, inventory=inv)
 
     def _ordinal(self, t: str) -> int | None:
         m = _ORDINAL.match(t)
@@ -209,3 +241,31 @@ class VoiceFlow:
         msg = "没听懂——说「今天吃什么」开始，或「下一步」接着做。"
         self._emit(msg)
         return self._result("unknown", msg)
+
+
+def make_live_inventory(capture_fn, *, api: str | None = None,
+                        model: str | None = None, prepare: bool = True):
+    """把板上抓帧函数打包成 `VoiceFlow(inventory_fn=...)` 可用的现场盘点器。
+
+    `capture_fn` 语义与 `board_ui.run_ui_loop` 的 capture_fn 一致：调用一次
+    返回一帧图片路径（板层负责相机预热/抓图/close + busy 锁）。本 helper：
+      抓一帧 → camera.prepare_frame（可选，旋正压缩+内容哈希缓存）
+             → cooking.inventory_from_photos([frame])
+             → {"ingredients": [...], "sources": 1, "failed": n}
+    抓帧抛异常时向上抛，由 VoiceFlow._collect 回退静态食材并如实播报。
+
+    用法（板上）：
+        flow = VoiceFlow(..., inventory_fn=make_live_inventory(capture))
+    dev 联调可直接注入返回路径的 lambda，无需真机。
+    """
+    def _live() -> dict:
+        frame = capture_fn()
+        if not frame:
+            return {"ingredients": [], "sources": 0, "failed": 1}
+        path = str(frame)
+        if prepare:
+            from . import camera
+            path = camera.prepare_frame(path)
+        return cooking.inventory_from_photos([path], api=api, model=model)
+
+    return _live

@@ -106,3 +106,65 @@ def test_safety_is_handed_back_not_taken_over():
     assert r["intent"] == "safety" and r["handled"] is False, r
     assert flow.phase == before == "cooking", "安全词不改会话、不碰状态机"
     assert r["voice"] == "", "安全词不抢话，交回主流程"
+
+
+def test_live_inventory_recommends_from_captured_frame():
+    out, sinks = _sinks()
+    # 现场抓帧识别到土豆 → 用它推荐（不是静态 available）
+    flow = VoiceFlow(sinks=sinks, available=["鸡蛋"],
+                     inventory_fn=lambda: {"ingredients": ["土豆"],
+                                           "sources": 1, "failed": 0},
+                     recipes=load_recipes())
+    r = flow.handle("今天吃什么")
+    assert r["phase"] == "choosing", r
+    assert r["inventory"]["live"] is True and r["inventory"]["sources"] == 1, r
+    assert "酸辣土豆丝" in r["voice"], r  # 用现场土豆，不是静态鸡蛋
+    assert "刚拍的台面" in r["voice"], r
+
+
+def test_live_inventory_failure_falls_back_to_static():
+    out, sinks = _sinks()
+    def boom():
+        raise RuntimeError("camera busy")
+    flow = VoiceFlow(sinks=sinks, available=["土豆"], inventory_fn=boom,
+                     recipes=load_recipes())
+    r = flow.handle("今天吃什么")
+    assert r["phase"] == "choosing", r
+    assert "酸辣土豆丝" in r["voice"], r  # 回退静态食材仍能推荐
+    inv = r["inventory"]
+    assert inv["live"] is False and inv["failed"] == 1 and inv["error"] == "RuntimeError", inv
+    assert "现有食材" in r["voice"], r  # 如实标注来路
+
+
+def test_live_inventory_empty_falls_back_with_honest_tag():
+    out, sinks = _sinks()
+    flow = VoiceFlow(sinks=sinks, available=["西红柿", "鸡蛋"],
+                     inventory_fn=lambda: {"ingredients": [], "sources": 1, "failed": 1},
+                     recipes=load_recipes())
+    r = flow.handle("今天吃什么")
+    assert "西红柿炒鸡蛋" in r["voice"], r
+    assert r["inventory"].get("empty_fallback") is True, r
+    assert "现有食材" in r["voice"], r
+
+
+def test_make_live_inventory_helper_wires_capture_to_recognize(monkeypatch):
+    from kitchen import cooking
+    from kitchen.voice_flow import make_live_inventory
+    calls = {"capture": 0, "recognize": 0}
+
+    def fake_capture():
+        calls["capture"] += 1
+        return "frame.png"
+
+    def fake_inventory(paths, **kw):
+        calls["recognize"] += 1
+        assert paths == ["frame.png"], paths  # 抓的帧确实进了盘点
+        return {"ingredients": ["土豆"], "sources": 1, "failed": 0}
+
+    monkeypatch.setattr(cooking, "inventory_from_photos", fake_inventory)
+    inv_fn = make_live_inventory(fake_capture, prepare=False)
+    out, sinks = _sinks()
+    flow = VoiceFlow(sinks=sinks, inventory_fn=inv_fn, recipes=load_recipes())
+    r = flow.handle("今天吃什么")
+    assert calls == {"capture": 1, "recognize": 1}, calls
+    assert r["inventory"]["live"] is True and "酸辣土豆丝" in r["voice"], r
