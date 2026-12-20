@@ -2,6 +2,11 @@ id: kitchen_agent
 name: KitchenAgent
 name[zh]: KitchenAgent 厨房安全
 version: 0.1.0
+icon: icon.png
 author: Jace / KitchenAgent
 desc: Kitchen safety patrol (MiniCPM-V + MAP) with screen and voice alerts
 desc[zh]: 厨房安全巡检：灶台/水槽/人在场，本地屏幕与语音告警
+files:
+  - app.yaml
+  - main.py
+  - icon.png

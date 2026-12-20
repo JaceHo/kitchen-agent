@@ -52,7 +52,7 @@
 
 ```bash
 ./scripts/deploy_qa.sh            # dry-run
-./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/kitchen-agent；board_app → /maixapp/apps/kitchen-agent 并注册 app.info
+./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/kitchen-agent；board_app → /maixapp/apps/kitchen_agent 并注册 app.info
 ```
 
 板端个人 Key（600，不入库）：
@@ -84,5 +84,5 @@ KITCHEN_ENV=qa python3 scripts/board_run.py \
   --rounds 1 --targets stove --no-push
 ```
 
-App 入口：`/maixapp/apps/kitchen-agent/main.py` 由 launcher 启动后常驻巡检（默认 20s/轮，
+App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻巡检（默认 20s/轮，
 状态存 `data/board_state.json`，报告写 `data/board_last_report.json`）。

@@ -12,7 +12,7 @@ set -euo pipefail
 HOST="${PINECAM_SSH:-root@10.8.161.1}"
 APP_DIR="/maixapp/kitchen-agent"
 APPS_DIR="/maixapp/apps"
-APP_ID="kitchen-agent"
+APP_ID="kitchen_agent"   # 必须与 app.yaml id 一致，launcher 按 id 找目录/图标
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPLY=0
 for arg in "$@"; do [ "$arg" = "--apply" ] && APPLY=1; done
@@ -22,15 +22,16 @@ echo "== kitchen-agent → ${HOST}:${APP_DIR} $([ $APPLY = 1 ] && echo '(APPLY)'
 
 RSYNC_BASE=(rsync -az --delete)
 RSYNC_BASE+=(-e "ssh ${SSH_OPTS[*]}")
-RSYNC_BASE+=(--exclude .git --exclude __pycache__ --exclude '*.pyc'
+RSYNC_BASE+=(--no-owner --no-group --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r --exclude .git --exclude __pycache__ --exclude '*.pyc'
   --exclude data --exclude '.venv' --exclude env/local.yaml --exclude '.DS_Store'
   "$ROOT/" "${HOST}:${APP_DIR}/")
-RSYNC_APP=(rsync -az -e "ssh ${SSH_OPTS[*]}" "$ROOT/board_app/" "${HOST}:${APPS_DIR}/${APP_ID}/")
+RSYNC_APP=(rsync -az --no-owner --no-group --chmod=Du=rwx,Dg=rx,Do=rx,Fu=rw,Fg=r,Fo=r -e "ssh ${SSH_OPTS[*]}" "$ROOT/board_app/" "${HOST}:${APPS_DIR}/${APP_ID}/")
 
 if [ $APPLY = 1 ]; then
   "${RSYNC_BASE[@]}"
-  ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p '${APPS_DIR}/${APP_ID}'"
+  ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p '${APPS_DIR}/${APP_ID}' && chown root:root '${APPS_DIR}/${APP_ID}' '${APP_DIR}'"
   "${RSYNC_APP[@]}"
+  ssh "${SSH_OPTS[@]}" "$HOST" "chown -R root:root '${APPS_DIR}/${APP_ID}' '${APP_DIR}'; chmod -R u+rwX,go+rX '${APPS_DIR}/${APP_ID}' '${APP_DIR}'"
 else
   printf '  [dry-run] %s\n' "${RSYNC_BASE[*]}"
   printf '  [dry-run] %s\n' "${RSYNC_APP[*]}"

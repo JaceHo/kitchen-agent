@@ -353,3 +353,12 @@ def test_qa_profile_wires_maix_adapter_and_deploy_install():
     assert "board_app" in sh and "gen_app_info.py" in sh
     assert (ROOT / "board_app" / "main.py").exists()
     assert (ROOT / "board_app" / "app.yaml").exists()
+
+
+def test_deploy_app_id_and_icon_match_launcher_contract():
+    app_dir = ROOT / "board_app"
+    cfg = (app_dir / "app.yaml").read_text(encoding="utf-8")
+    assert "id: kitchen_agent" in cfg and "icon: icon.png" in cfg
+    assert (app_dir / "icon.png").exists()
+    sh = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
+    assert 'APP_ID="kitchen_agent"' in sh       # 目录名必须等于 app id，launcher 才能找到图标/入口
