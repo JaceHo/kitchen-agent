@@ -83,6 +83,125 @@ def test_phone_upload_page_serves_and_accepts_image(tmp_path):
         tid.join(timeout=5)
 
 
+def test_readonly_status_history_and_photo_endpoints(tmp_path):
+    """状态/历史/缩略图三个只读端点：数据真实、目录穿越被挡。"""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    box = PhotoInbox(tmp_path / "inbox")
+    box.receive(_png((5, 6, 7)), "fridge.png")
+    box.collect()  # 消费一张 → 历史里应有 1 条
+    box.request("台面仅识别到 1 样")  # 请求计数 +1
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), box.handler())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def get(path):
+        return urllib.request.urlopen(base + path, timeout=5)
+
+    try:
+        st = json.loads(get("/status").read())
+        assert st["ok"] and st["consumed"] == 1 and st["upload_requests"] == 1
+        assert st["merged"] == 1
+        hist = json.loads(get("/history").read())
+        assert len(hist["rows"]) == 1 and hist["rows"][0]["photo"]
+        # 缩略图能取到真实 JPEG/PNG 字节
+        photo = get("/photo/" + hist["rows"][0]["photo"]).read()
+        assert photo.startswith(b"\x89PNG") or photo.startswith(b"\xff\xd8")
+        # 目录穿越：../ 被 _safe_name 收敛，取不到 inbox 外的文件
+        try:
+            get("/photo/../photo_events.jsonl").read()
+            raised = False
+        except urllib.error.HTTPError:
+            raised = True
+        assert raised  # 非图片/越界 → 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_token_auth_gates_all_endpoints_and_page_injects_it(tmp_path):
+    """--token 口令：无口令 401，带口令可读；页面注入 token 供自身 JS 请求用。"""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    box = PhotoInbox(tmp_path / "inbox", token="s3cret")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), box.handler())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def fetch(path, token=None):
+        h = {"X-Token": token} if token else {}
+        try:
+            r = urllib.request.urlopen(
+                urllib.request.Request(base + path, headers=h), timeout=5)
+            return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    try:
+        code, body = fetch("/status")
+        assert code == 401 and json.loads(body)["reason"] == "unauthorized"
+        code, body = fetch("/")
+        assert code == 401  # 连上传页本身也要口令
+        code, body = fetch("/", token="s3cret")
+        assert code == 200 and b'var TOKEN="s3cret"' in body
+        code, body = fetch("/status?token=s3cret")  # URL token 也认（缩略图用）
+        assert code == 200 and json.loads(body)["ok"]
+        code, _ = fetch("/status", token="wrong")
+        assert code == 401
+        # POST 也要口令
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                base + "/upload?name=x.jpg", data=_png(),
+                headers={"X-Token": "s3cret"}), timeout=5)
+            ok = True
+        except Exception:  # noqa: BLE001
+            ok = False
+        assert ok
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_upload_failures_return_readable_chinese_and_no_broken_pipe(tmp_path):
+    """坏图/空/超大包都返回可读中文，且超大包不会掐断手机连接。"""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    box = PhotoInbox(tmp_path / "inbox", max_bytes=1024)  # 小上限，便于测超大
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), box.handler())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def post(data):
+        try:
+            r = urllib.request.urlopen(
+                urllib.request.Request(base + "/upload?name=x.jpg", data=data),
+                timeout=5)
+            return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    try:
+        code, bad = post(b"junk")  # 坏图
+        assert code == 400 and bad["reason"] == "bad_image"
+        assert "重拍" in bad["message"]  # 中文可读
+        code, empty = post(b"")  # 空数据
+        assert code == 400 and empty["reason"] == "empty" and "空" in empty["message"]
+        code, big = post(b"x" * 2000)  # 超大包：必须收到 413 而不是 broken pipe
+        assert code == 413 and big["reason"] == "too_large" and "太大" in big["message"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_collect_is_idempotent_and_ledgered(tmp_path):
     box = PhotoInbox(tmp_path)
     box.receive(_png(), "fridge.png")

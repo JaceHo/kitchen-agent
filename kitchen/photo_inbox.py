@@ -34,6 +34,16 @@ DEFAULT_PORT = 8765
 MAX_BYTES = 12_000_000          # 12MB 上限，手机原图足够，挡住异常大包
 VALID_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+# 失败原因 → 手机可读中文（手机页显示 reason 给排障，同时给这句人话）
+REASON_ZH = {
+    "empty": "照片是空的，请重新拍一张再传",
+    "too_large": "照片太大（超过 12MB），换张小点的或压缩后再传",
+    "bad_image": "这张图打不开，确认是 JPG/PNG 格式，再重拍一张",
+    "bad_request": "上传请求格式不对，请刷新页面重试",
+    "not_found": "上传地址不对，请重新打开页面",
+    "no_file": "还没选照片，先点「选择文件」或拍一张",
+}
+
 # 手机上传页：GET / 打开，选图/拍照后 raw POST 到既有 /upload（验图去重逻辑不变）。
 # 无外部依赖、无鉴权（仅可信局域网 / --lan），不承载敏感数据。
 UPLOAD_PAGE = """<!doctype html>
@@ -56,23 +66,47 @@ code{font-size:12px;background:#f4f4f5;padding:2px 5px;border-radius:4px}
 <button id="b" onclick="up()">上传照片</button>
 <div id="msg"></div>
 </div>
-<div class="card"><p style="margin:0">收件箱：<span id="st">读取中…</span></p></div>
+<div class="card"><p style="margin:0">收件箱：<span id="st">读取中…</span></p>
+<p style="margin:8px 0 0" id="ev">事件读取中…</p></div>
+<div class="card"><p style="margin:0 0 10px">历史回看（只读 · 最近 30 张）</p>
+<div id="hist"><p style="color:#71717a">加载中…</p></div></div>
 <script>
+var TOKEN="__TOKEN__";
+function H(){return TOKEN?{'X-Token':TOKEN}:{}}
+function F(p){return fetch(p,{headers:H()})}
 function show(t,c){var m=document.getElementById('msg');m.textContent=t;m.className=c||''}
-fetch('/health').then(function(r){return r.json()}).then(function(j){
-document.getElementById('st').textContent='待收 '+j.pending+' 张 / 已用 '+j.consumed+' 张'
+function loadStatus(){
+F('/status').then(function(r){return r.json()}).then(function(j){
+document.getElementById('st').textContent='待收 '+j.pending+' / 已用 '+j.consumed+' 张';
+document.getElementById('ev').textContent='请求 '+j.upload_requests+' · 收到 '+j.received+
+' · 重复 '+j.duplicates+' · 拒绝 '+j.rejected+' · 合并 '+j.merged
 }).catch(function(){document.getElementById('st').textContent='状态读取失败'})
+}
+function loadHistory(){
+F('/history').then(function(r){return r.json()}).then(function(j){
+var h=document.getElementById('hist');
+if(!j.rows.length){h.innerHTML='<p style="color:#71717a">还没有已消费的照片</p>';return}
+h.innerHTML=j.rows.map(function(x){
+var t=x.ts?new Date(x.ts*1000).toLocaleString('zh-CN'):'';
+var pq=TOKEN?('?token='+encodeURIComponent(TOKEN)):'';
+var img=x.photo?'<img src="/photo/'+encodeURIComponent(x.photo)+pq+'" style="width:64px;height:64px;object-fit:cover;border-radius:6px">':'<div style="width:64px;height:64px;background:#e4e4e7;border-radius:6px"></div>';
+return '<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid #f4f4f5">'+img+'<div style="font-size:12px;color:#52525b;word-break:break-all">'+t+'<br>'+x.name+'</div></div>'
+}).join('')
+}).catch(function(){document.getElementById('hist').textContent='历史读取失败'})
+}
+loadStatus();loadHistory();
 async function up(){
 var f=document.getElementById('f').files[0];
 if(!f){show('先选一张照片','err');return}
 var b=document.getElementById('b');b.disabled=true;show('上传中…','');
 try{
 var buf=await f.arrayBuffer();
+var hdr=Object.assign({'Content-Type':f.type||'application/octet-stream'},H());
 var r=await fetch('/upload?name='+encodeURIComponent(f.name||'fridge.jpg'),
-{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:buf});
+{method:'POST',headers:hdr,body:buf});
 var j=await r.json();
-if(j.ok){show(j.duplicate?'同一张已收到，回板子点「重新收图」':'上传成功，回板子点「重新收图」','ok')}
-else{show('失败：'+(j.reason||'未知'),'err')}
+if(j.ok){show(j.duplicate?'同一张已收到，回板子点「重新收图」':'上传成功，回板子点「重新收图」','ok');loadStatus();loadHistory()}
+else{show('上传失败：'+(j.message||j.reason||'未知'),'err')}
 }catch(e){show('上传出错：'+e,'err')}finally{b.disabled=false}
 }
 </script></body></html>"""
@@ -87,7 +121,7 @@ def _safe_name(name: str) -> str:
     base = os.path.basename(str(name or "")).strip()
     base = "".join(ch for ch in base if ch not in ("/", "\\", "\x00"))[:120]
     stem, dot, ext = base.rpartition(".")
-    if not dot or ext.lower() not in VALID_SUFFIX:
+    if not dot or "." + ext.lower() not in VALID_SUFFIX:
         return (base[:100] or "upload") + ".jpg"
     return stem[:100] + "." + ext.lower()
 
@@ -101,12 +135,14 @@ def _append_jsonl(path: Path, rec: dict) -> None:
 class PhotoInbox:
     """本地收件箱：receive() 落图 → collect() 验权消费 → 交上层合并。"""
 
-    def __init__(self, root: str | Path, *, max_bytes: int = MAX_BYTES):
+    def __init__(self, root: str | Path, *, max_bytes: int = MAX_BYTES,
+                 token: str = ""):
         self.root = Path(root)
         self.inbox_dir = self.root / "inbox"
         self.consumed_path = self.root / "consumed.jsonl"
         self.events_path = self.root / "photo_events.jsonl"
         self.max_bytes = int(max_bytes) if int(max_bytes) > 0 else MAX_BYTES
+        self.token = str(token or "")  # 非空则所有 HTTP 端点要求 X-Token 匹配
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
 
     def _consumed(self) -> set[str]:
@@ -188,7 +224,8 @@ class PhotoInbox:
             "ts": round(time.time(), 3), "kind": "upload_rejected",
             "name": str(name)[:120], "reason": reason, "detail": detail[:120],
         })
-        return {"ok": False, "reason": reason, "detail": detail}
+        return {"ok": False, "reason": reason, "detail": detail,
+                "message": REASON_ZH.get(reason, "上传失败，请重试")}
 
     def collect(self, *, prepare: bool = True) -> list[str]:
         """返回本轮新到且未消费的图片路径；已消费的按内容哈希跳过（幂等）。
@@ -236,6 +273,52 @@ class PhotoInbox:
             "root": str(self.root),
         }
 
+    def _events(self) -> list[dict]:
+        if not self.events_path.exists():
+            return []
+        out: list[dict] = []
+        for line in self.events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except (ValueError, TypeError):
+                continue
+        return out
+
+    def status(self) -> dict:
+        """只读状态：待收/已消费 + 事件计数（手机/网页状态面用）。"""
+        ev = self._events()
+
+        def count(kind: str) -> int:
+            return sum(1 for e in ev if e.get("kind") == kind)
+
+        return {
+            **self.stats(),
+            "upload_requests": count("upload_request"),
+            "received": count("upload_received"),
+            "duplicates": count("upload_duplicate"),
+            "rejected": count("upload_rejected"),
+            "merged": count("upload_consumed"),
+            "last_event_ts": max((float(e.get("ts", 0)) for e in ev), default=0.0),
+        }
+
+    def history(self, limit: int = 30) -> list[dict]:
+        """只读回看：最近消费的图片（时间/哈希/可访问文件名），缩略图走 /photo。"""
+        if not self.consumed_path.exists():
+            return []
+        rows = []
+        for line in self.consumed_path.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            h = str(rec.get("sha256", ""))
+            stored = str(rec.get("name", ""))  # 落盘时的实际文件名（已含 hash 前缀）
+            # 兼容两种账本：新账 name 即 inbox 文件名；旧账可能只有原始名，回退拼前缀
+            cand = stored if (self.inbox_dir / stored).is_file() else (
+                f"{h[:16]}_{stored}" if h and (self.inbox_dir / f"{h[:16]}_{stored}").is_file() else "")
+            rows.append({"ts": rec.get("ts"), "sha256": h, "name": stored, "photo": cand})
+        return rows[::-1][:max(0, min(int(limit), 200))]
+
     # ------------------------------------------------------------ dev HTTP 端点
     def handler(self):
         """返回 BaseHTTPRequestHandler 子类；服务 GET /（手机上传页）、GET /health、POST /upload。"""
@@ -264,16 +347,55 @@ class PhotoInbox:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _authorized(self) -> bool:
+                if not inbox.token:
+                    return True
+                # header 或 URL ?token= 二选一（手机页面把 token 带在 URL 里）
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(self.path).query)
+                supplied = (self.headers.get("X-Token")
+                            or (q.get("token") or [""])[0])
+                return supplied == inbox.token
+
             def do_GET(self):  # noqa: N802
+                if not self._authorized():
+                    self._json(401, {"ok": False, "reason": "unauthorized",
+                                     "message": "口令不对，请重新打开带口令的链接"})
+                    return
                 path = self.path.split("?", 1)[0]
                 if path == "/health":
                     self._json(200, {"ok": True, **inbox.stats()})
                 elif path in ("/", "/upload"):
-                    self._html(UPLOAD_PAGE)
+                    self._html(UPLOAD_PAGE.replace("__TOKEN__", inbox.token))
+                elif path == "/status":
+                    self._json(200, {"ok": True, **inbox.status()})
+                elif path == "/history":
+                    self._json(200, {"ok": True, "rows": inbox.history()})
+                elif path.startswith("/photo/"):
+                    # 只读缩略图：文件名来自本服务落盘账本，只做 basename 穿越防护，
+                    # 不能再跑 _safe_name（会给 fridge.png.jpg 二次补 .jpg）
+                    raw_name = path[len("/photo/"):].split("?", 1)[0]
+                    name = os.path.basename(raw_name.replace("\\", "/"))
+                    f = inbox.inbox_dir / name
+                    if (not name or name in (".", "..") or not f.is_file()
+                            or f.suffix.lower() not in VALID_SUFFIX):
+                        self._json(404, {"ok": False, "reason": "not_found"})
+                        return
+                    raw = f.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(raw)
                 else:
                     self._json(404, {"ok": False, "reason": "not_found"})
 
             def do_POST(self):  # noqa: N802
+                if not self._authorized():
+                    self._json(401, {"ok": False, "reason": "unauthorized",
+                                     "message": "口令不对，请重新打开带口令的链接"})
+                    return
                 if self.path.split("?", 1)[0] != "/upload":
                     self._json(404, {"ok": False, "reason": "not_found"})
                     return
@@ -285,8 +407,16 @@ class PhotoInbox:
                 except (ValueError, TypeError):
                     self._json(400, {"ok": False, "reason": "bad_request"})
                     return
-                if length <= 0 or length > inbox.max_bytes:
-                    self._json(413, {"ok": False, "reason": "too_large"})
+                if length <= 0:
+                    self._json(400, {"ok": False, "reason": "empty",
+                                     "message": REASON_ZH["empty"]})
+                    return
+                if length > inbox.max_bytes:
+                    # 先把大包读完再回 413，否则客户端还在写 → 收到 broken pipe，
+                    # 连错误提示都拿不到（实测缺陷，2026-12-20）
+                    self.rfile.read(length)
+                    self._json(413, {"ok": False, "reason": "too_large",
+                                     "message": REASON_ZH["too_large"]})
                     return
                 data = self.rfile.read(length)
                 result = inbox.receive(data, name)
@@ -366,11 +496,17 @@ if __name__ == "__main__":
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--lan", action="store_true", help="监听所有网卡（仅可信局域网）")
+    ap.add_argument("--token", default="", help="访问口令；--lan 对外时强烈建议设置")
     args = ap.parse_args()
     if args.selftest:
         raise SystemExit(_selftest())
     if not args.root:
         raise SystemExit("需要 --root（或 --selftest）")
     host = "0.0.0.0" if args.lan else args.host
+    if args.lan and not args.token:
+        print("[photo_inbox] 警告：--lan 对外但没设 --token，同网段任何人都能传图/看历史；"
+              "建议加 --token <口令>")
+    url_hint = f"?token={args.token}" if args.token else ""
     print(f"[photo_inbox] 监听 {host}:{args.port} → {args.root}")
-    PhotoInbox(args.root).serve(host=host, port=args.port)
+    print(f"[photo_inbox] 手机打开：http://<本机IP>:{args.port}/{url_hint}")
+    PhotoInbox(args.root, token=args.token).serve(host=host, port=args.port)
