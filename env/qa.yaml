@@ -6,7 +6,7 @@ description: >
 device:
   ssh: ${PINECAM_SSH:-root@10.8.161.1}       # 松果CAM USB 网卡 usb1（2026-12-20 实测）
   app_dir: /maixapp/kitchen-agent            # 仓库部署目录（不动预装应用）
-  app_registry: /maixapp/apps/kitchen-agent  # launcher 应用入口（app.yaml + main.py）
+  app_registry: /maixapp/apps/kitchen_agent  # launcher 应用入口（app.yaml + main.py）
   map_env: /root/.config/kitchen-agent/map.env  # 个人 MAP Key（600，不入库）
   busy_lock: /maixapp/modelbest/run/busy     # 使用相机/麦克风/模型期间写进程号，结束删除
   ntp_required: true                         # 首个事件前必须时钟同步（证据链时间戳依赖）
