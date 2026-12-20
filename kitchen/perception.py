@@ -22,6 +22,27 @@ from __future__ import annotations
 
 _STATE_SCORE = {"running": 0.95, "warm": 0.70, "off": 0.0}
 _STATE_RANK = {"off": 0, "unknown": 1, "warm": 2, "running": 3}
+# 弱模型状态词漂移（同置信度漂移 M1）：实测网关/提示漂移会把 running 写成
+# on / heating / 加热中、off 写成 关/closed。旧实现查表落空 → 0 分且 confidence
+# 低，不是 unknown，to_state_inputs 反而返回 0.0；这里先归一到五档约定，
+# 不认识的词保守归 unknown（无证据不许算冷）。
+_STATE_ALIASES = {
+    "running": "running", "on": "running", "active": "running",
+    "heating": "running", "cooking": "running", "burning": "running",
+    "开": "running", "开着": "running", "加热中": "running",
+    "燃烧中": "running", "运行中": "running", "工作中": "running",
+    "warm": "warm", "hot": "warm", "residual": "warm",
+    "余温": "warm", "温热": "warm", "热": "warm",
+    "off": "off", "closed": "off", "inactive": "off", "idle": "off",
+    "关": "off", "关闭": "off", "熄火": "off", "停止": "off", "关机": "off",
+    "unknown": "unknown",
+}
+
+
+def normalize_state(state) -> str:
+    if not isinstance(state, str):
+        return "unknown"
+    return _STATE_ALIASES.get(state.strip().lower(), "unknown")
 _CONF = {"高": 1.0, "中": 0.6, "低": 0.3}
 # 弱模型语言漂移（探针 M1）：置信度写成英文 high/medium/low（或大写）时，
 # 旧实现查表落空得 0 分 → 明火 running×0 = 0.0 → 假 safe。统一归一到中文档位。
@@ -88,10 +109,9 @@ def fuse(vision_events: list[dict] | None = None,
         if not isinstance(name_raw, str):
             continue
         name = name_raw.strip() or "未知"
-        if name == "none":
-            continue                      # 提示词约定：拿不准填 none，不是器具
-        st_raw = ev.get("state", "unknown")
-        st = str(st_raw).strip().lower() if isinstance(st_raw, str) else "unknown"
+        if name.lower() == "none":
+            continue                      # 提示词约定：拿不准填 none（大小写/空白同义）
+        st = normalize_state(ev.get("state", "unknown"))
         conf = normalize_confidence(ev.get("confidence", "低"))
         prev = states.get(name)
         new_c = _CONF.get(conf, 0)
@@ -112,7 +132,7 @@ def fuse(vision_events: list[dict] | None = None,
         kind = a.get("kind", "")
         if not isinstance(kind, str):
             continue                              # 探针 I3：list/dict kind 不崩
-        kind = kind.strip()
+        kind = kind.strip().lower()
         if kind in _AUDIO_HINT:
             heard.append({"kind": kind, "hint": _AUDIO_HINT[kind][0],
                           "confidence": normalize_confidence(a.get("confidence", "低"))})

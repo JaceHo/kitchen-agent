@@ -839,7 +839,10 @@ class CookSession:
         if (act not in ("unknown", "empty", "negated")
                 and self._last_cmd
                 and act == self._last_cmd[0] and arg == self._last_cmd[1]
-                and now - self._last_cmd[2] < self.DEBOUNCE_SEC):
+                and 0 <= now - self._last_cmd[2] < self.DEBOUNCE_SEC):
+            # 探针：时钟回拨/乱序时间戳时 now - last 为负，旧实现仍满足 `< 1.2`
+            # → 之后每一条真指令都被当成 ASR 复读吞掉，直到墙钟追回旧时刻。
+            # 负流逝不属于防抖窗口：放行并刷新时间锚点（随后同刻重复仍可去重）。
             return {"voice": "", "screen": "", "deduped": True,
                     "done": self.done, "step": None}
         self._last_cmd = (act, arg, now)

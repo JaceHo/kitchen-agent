@@ -102,6 +102,21 @@ def _hazard_items(raw):
     return []
 
 
+def _target_meta(target) -> tuple[str, str]:
+    """点位配置最小化：扩展位/用户配置常只写 id 或只写 label，旧实现
+    target["label"]/t["id"] 直接 KeyError 打崩整轮巡检（前面目标已触发的告警
+    与报告全部丢失）。缺哪个就用另一个兜底，非 dict 也不崩。"""
+    if isinstance(target, dict):
+        raw_id, raw_label = target.get("id"), target.get("label")
+    else:
+        raw_id, raw_label = "", target
+    tid = (str(raw_id).strip()
+           if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else "")
+    label = (str(raw_label).strip()
+             if isinstance(raw_label, (str, int)) and not isinstance(raw_label, bool) else "")
+    return tid, label or tid or "未命名点位"
+
+
 def summarize(verdicts: list[dict]) -> str:
     """生成一句话巡检报告（板上可换 MiniCPM 文本模型做更自然的总结）。"""
     if not verdicts:
@@ -132,7 +147,11 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     if targets is None:                 # 显式空列表是「没配点位」，不能偷偷跑默认三目标
         targets = KITCHEN_TARGETS
     verdicts = []
+    ids: set[str] = set()
     for target in targets:
+        tid, label = _target_meta(target)
+        if tid:
+            ids.add(tid)
         try:
             frame = capture_fn(target)
             v = analyze_fn(frame)
@@ -156,8 +175,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             v = {"scene": "", "hazards": [], "normal": False,
                  "summary": f"采集/判定失败（{type(e).__name__}），转人工确认",
                  "_error": str(e)[:200]}
-        v["target_label"] = target["label"]
-        v["target_id"] = target.get("id", "")
+        v["target_label"] = label
+        v["target_id"] = tid
         v["position"] = "kitchen"
         verdicts.append(v)
         # 脏 hazards（字符串条目、非 dict）容错（探针 O1）：不让一条畸形判定
@@ -180,7 +199,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                    or v.get("confidence") == "未知"
                    or summary_s.startswith(("判定失败", "解析失败", "JSON 损坏")))
         if unknown:
-            top = {"item": f"{target['label']}判定失败转人工",
+            top = {"item": f"{label}判定失败转人工",
                     "confidence": "未知", "score": 0}
         elif v.get("normal", True) is not False:
             # 正常判定绝不触发分级动作：实测 MiniCPM-V 会吐
@@ -198,7 +217,6 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
               "summary": summarize(verdicts), "detail": verdicts,
               "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
     # 时序状态机：只在包含 stove/person 的目标集上启用
-    ids = {t["id"] for t in targets}
     if state is not None and {"stove", "person"} <= ids:
         now = time.time()
 

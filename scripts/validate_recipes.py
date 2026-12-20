@@ -48,13 +48,20 @@ def check(r: dict) -> str:
         steps = list(raw_steps)
     else:
         return "bad_steps"
-    if not (3 <= len(steps) <= 8) or any(len(str(s).strip()) < 2 for s in steps):
+    if not (3 <= len(steps) <= 8) or any(
+            not isinstance(s, str) or len(s.strip()) < 2 for s in steps):
+        # 探针：旧实现 str(s) 包装把 None/数字/字典都变成"合格"步骤，
+        # 入库后用户做菜会听到「第2步，None」；先校验内层必须是字符串。
         return "bad_steps"
+    raw_mins = r.get("mins", 0)
+    if isinstance(raw_mins, bool):
+        return "bad_mins"
     try:
-        mins = int(r.get("mins", 0))
+        mins = int(raw_mins)
         if not (3 <= mins <= 180):
             return "bad_mins"
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # JSON 1e309 → inf，int(inf) 抛 OverflowError；旧实现漏捕获打崩合入门
         return "bad_mins"
     # 探针 I3：计时器也是「步骤对不对」的一部分——旧 check 完全不看 timers，
     # 越界/0 秒/布尔/重复 at 都能过守门，入库后被 CookSession 静默丢弃。

@@ -124,12 +124,17 @@ def update_state(
     if hot_in is None:
         hot_in = st.stove_hot          # 未知/脏值沿用旧值（与 -1 哨兵同口径）
     person_present = _norm_presence(person_present)
-    if mode is not None and mode != st.mode:
+    # 先归一当前模式（兼容外部直接构造的 " AWAY "）与本次传入模式
+    cur_mode = _norm_mode(st.mode) or "home"
+    if cur_mode != st.mode:
+        st = replace(st, mode=cur_mode)
+    next_mode = _norm_mode(mode) if mode is not None else None
+    if next_mode is not None and next_mode != st.mode:
         # 探针 H1：「我在这里」的确认窗只对「人在家」有效——说「我出门了」
         # 后确认窗立即作废，否则人已离家、灶还热，却靠旧确认继续报 safe 到 90s。
-        st = replace(st, mode=mode,
-                     away_since=ts if mode == "away" else None,
-                     acked_until=0.0 if mode == "away" else st.acked_until)
+        st = replace(st, mode=next_mode,
+                     away_since=ts if next_mode == "away" else None,
+                     acked_until=0.0 if next_mode == "away" else st.acked_until)
     # away 宽限必须从「最近一次开始无人」起算（2026-12-18 时序探针 J2）：
     # 出门→折返拿东西（人在画面 2 分钟）→又出门，若沿用最初出门时刻，
     # 刚走 10s 就 danger。人回画面则旧 away_since 作废；再次无人重新计时。
@@ -150,7 +155,7 @@ def update_state(
         person_absent_since=absent_since,
         away_since=st.away_since,
         acked_until=st.acked_until,
-        updated_ts=ts,
+        updated_ts=_later_ts(st.updated_ts, ts),
         last_risk=st.last_risk,
     )
 
@@ -179,7 +184,7 @@ def risk_level(state: KitchenState, ts: float | None = None) -> str:
         return "safe"                       # 「我在这里」确认窗内：人在环路已确认
     # 探针 Y4：时间戳 0.0 是合法锚点（epoch/注入时钟），旧实现用真值判断
     # 把 0.0 当「未记录」→ 离家 1000 秒仍只报 warn。必须是 is not None。
-    if st.mode == "away":
+    if (_norm_mode(st.mode) or "home") == "away":
         away_for = (ts - st.away_since) if st.away_since is not None else 0.0
         return "warn" if away_for <= AWAY_RETURN_GRACE_SEC else "danger"
     absent_for = ((ts - st.person_absent_since)
@@ -188,3 +193,31 @@ def risk_level(state: KitchenState, ts: float | None = None) -> str:
 
 
 RISK_TO_TIER = {"danger": "high", "warn": "mid", "safe": "low"}
+
+# 模式输入归一：语音/配置/OWS 适配层可能传大小写、空白或中文说法。
+# 旧实现只认精确 "home"/"away"，"AWAY" 既不清 ack 窗又走 home 的 60s 宽限。
+_MODE_ALIASES = {
+    "home": "home", "在家": "home", "回家": "home",
+    "away": "away", "离家": "away", "出门": "away", "外出": "away",
+}
+
+
+def _norm_mode(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    return _MODE_ALIASES.get(raw.strip().lower())
+
+
+def _later_ts(prev, cur: float) -> float:
+    """系统时序单调锚点：延迟/乱序帧的旧时间戳不得把 updated_ts 拨回过去。
+
+    否则下一轮 evolved() 从被拨回的时刻重新计流逝，灶温被重复衰减到阈值以下，
+    真实仍热的灶会假报 safe。非有限/脏旧值直接弃用，取当前 ts。
+    """
+    try:
+        p = float(prev)
+    except (TypeError, ValueError, OverflowError):
+        return cur
+    if not math.isfinite(p):
+        return cur
+    return max(p, cur)
