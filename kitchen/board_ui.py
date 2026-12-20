@@ -738,7 +738,10 @@ class KitchenUI:
                         self._color(image, CARD), thickness=-1)
             self._draw_text(c, image, right_x + 10, top + 8, name, ACCENT,
                             scale=0.82, max_chars=10, max_lines=1)
-            self._draw_text(c, image, right_x + 10, top + 38, meta, MUTED,
+            live_meta = f"约{mins}分钟 · {total}步"
+            if missing:
+                live_meta += " · 缺：" + "、".join(map(str, missing))
+            self._draw_text(c, image, right_x + 10, top + 38, live_meta, MUTED,
                             scale=0.52, max_chars=16, max_lines=1)
             bar_x, bar_y, bar_w = right_x + 10, top + 70, right_w - 20
             c.draw_rect(bar_x, bar_y, bar_w, 8, self._color(image, CARD_LIGHT), thickness=-1)
