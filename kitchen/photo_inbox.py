@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -128,8 +129,71 @@ def _safe_name(name: str) -> str:
 
 def _append_jsonl(path: Path, rec: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+    with path.open("a+b") as f:
+        # 上次写入若被断电截成半行（没有换行），直接 append 会把新记录粘在
+        # 坏行尾巴上一起丢失；先补一个换行，让新事件独立成行。
+        f.seek(0, os.SEEK_END)
+        if f.tell() > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(line)
+
+
+def _read_dicts(path: Path) -> list[dict]:
+    """逐行读 JSONL，坏行/半行/非法 UTF-8/非 dict 标量一律跳过不抛。
+
+    断电半行、旧版本写入 null、手工编辑错误都曾让 receive/status/history
+    整条链路 AttributeError/UnicodeDecodeError 永久崩掉；账本读取必须 fail-open。
+    """
+    if not path.exists():
+        return []
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return []
+    out: list[dict] = []
+    for bline in raw.splitlines():
+        if not bline.strip():
+            continue
+        try:
+            rec = json.loads(bline.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, TypeError):
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def _safe_limit(limit, default: int = 30) -> int:
+    if isinstance(limit, bool):
+        return default
+    try:
+        n = int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(0, min(n, 200))
+
+
+def _safe_max_bytes(raw) -> int:
+    if isinstance(raw, bool):
+        return MAX_BYTES
+    try:
+        n = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return MAX_BYTES
+    return n if n > 0 else MAX_BYTES
+
+
+def _safe_ts(raw) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 class PhotoInbox:
@@ -141,22 +205,16 @@ class PhotoInbox:
         self.inbox_dir = self.root / "inbox"
         self.consumed_path = self.root / "consumed.jsonl"
         self.events_path = self.root / "photo_events.jsonl"
-        self.max_bytes = int(max_bytes) if int(max_bytes) > 0 else MAX_BYTES
+        self.max_bytes = _safe_max_bytes(max_bytes)
         self.token = str(token or "")  # 非空则所有 HTTP 端点要求 X-Token 匹配
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
 
     def _consumed(self) -> set[str]:
         out: set[str] = set()
-        if not self.consumed_path.exists():
-            return out
-        for line in self.consumed_path.read_text(encoding="utf-8").splitlines():
-            try:
-                rec = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            h = str(rec.get("sha256", ""))
-            if h:
-                out.add(h)
+        for rec in _read_dicts(self.consumed_path):
+            h = rec.get("sha256")
+            if isinstance(h, str) and h.strip():
+                out.add(h.strip())
         return out
 
     def _pending_hashes(self) -> set[str]:
@@ -173,13 +231,25 @@ class PhotoInbox:
 
     def request(self, reason: str, *, dishes: Iterable[str] | None = None) -> dict:
         """设备主动请求补拍：写结构化事件，返回带 id 的请求（手机端据此拍照上传）。"""
+        if isinstance(dishes, str):
+            raw_dishes = [dishes]
+        elif isinstance(dishes, (list, tuple, set)):
+            raw_dishes = list(dishes)
+        else:
+            raw_dishes = []
+        suggested = []
+        for x in raw_dishes:
+            if isinstance(x, str) and x.strip():
+                s = x.strip()
+                if s not in suggested:
+                    suggested.append(s)
         rec = {
             "ts": round(time.time(), 3),
             "kind": "upload_request",
             "id": f"req_{int(time.time() * 1000)}_{os.getpid()}",
             "reason": str(reason or "")[:160],
             "target": "fridge_or_counter",
-            "suggested_dishes": [str(x) for x in (dishes or [])][:4],
+            "suggested_dishes": suggested[:4],
             "upload_hint": "POST JPEG/PNG to /upload?name=fridge.jpg",
         }
         _append_jsonl(self.events_path, rec)
@@ -274,15 +344,7 @@ class PhotoInbox:
         }
 
     def _events(self) -> list[dict]:
-        if not self.events_path.exists():
-            return []
-        out: list[dict] = []
-        for line in self.events_path.read_text(encoding="utf-8").splitlines():
-            try:
-                out.append(json.loads(line))
-            except (ValueError, TypeError):
-                continue
-        return out
+        return _read_dicts(self.events_path)
 
     def status(self) -> dict:
         """只读状态：待收/已消费 + 事件计数（手机/网页状态面用）。"""
@@ -291,6 +353,8 @@ class PhotoInbox:
         def count(kind: str) -> int:
             return sum(1 for e in ev if e.get("kind") == kind)
 
+        ts_vals = [v for v in (_safe_ts(e.get("ts")) for e in ev)
+                   if v is not None]
         return {
             **self.stats(),
             "upload_requests": count("upload_request"),
@@ -298,26 +362,22 @@ class PhotoInbox:
             "duplicates": count("upload_duplicate"),
             "rejected": count("upload_rejected"),
             "merged": count("upload_consumed"),
-            "last_event_ts": max((float(e.get("ts", 0)) for e in ev), default=0.0),
+            "last_event_ts": max(ts_vals, default=0.0),
         }
 
     def history(self, limit: int = 30) -> list[dict]:
         """只读回看：最近消费的图片（时间/哈希/可访问文件名），缩略图走 /photo。"""
-        if not self.consumed_path.exists():
-            return []
         rows = []
-        for line in self.consumed_path.read_text(encoding="utf-8").splitlines():
-            try:
-                rec = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            h = str(rec.get("sha256", ""))
-            stored = str(rec.get("name", ""))  # 落盘时的实际文件名（已含 hash 前缀）
+        for rec in _read_dicts(self.consumed_path):
+            h = rec.get("sha256")
+            h = h.strip() if isinstance(h, str) else ""
+            stored = str(rec.get("name", "") or "")  # 落盘时的实际文件名（已含 hash 前缀）
             # 兼容两种账本：新账 name 即 inbox 文件名；旧账可能只有原始名，回退拼前缀
-            cand = stored if (self.inbox_dir / stored).is_file() else (
-                f"{h[:16]}_{stored}" if h and (self.inbox_dir / f"{h[:16]}_{stored}").is_file() else "")
+            cand = stored if (stored and (self.inbox_dir / stored).is_file()) else (
+                f"{h[:16]}_{stored}" if h and stored
+                and (self.inbox_dir / f"{h[:16]}_{stored}").is_file() else "")
             rows.append({"ts": rec.get("ts"), "sha256": h, "name": stored, "photo": cand})
-        return rows[::-1][:max(0, min(int(limit), 200))]
+        return rows[::-1][:_safe_limit(limit)]
 
     # ------------------------------------------------------------ dev HTTP 端点
     def handler(self):
@@ -441,14 +501,22 @@ def merge_uploads(inbox: PhotoInbox, base_ingredients: list[str], *,
     补上「手机」来源并区分「新拍到的 / 收件箱为空 / 图没看清」。
     """
     from .cooking import inventory_from_photos, merge_inventory
+    if isinstance(base_ingredients, str):
+        raw_before = [base_ingredients]
+    elif isinstance(base_ingredients, (list, tuple, set)):
+        raw_before = list(base_ingredients)
+    else:
+        raw_before = []
+    before = merge_inventory([x for x in raw_before if isinstance(x, str)])
     paths = inbox.collect()
     if not paths:
-        return {"ingredients": list(base_ingredients or []), "added": 0,
+        return {"ingredients": before, "added": 0,
                 "recognized": [], "sources": 0, "failed": 0}
     res = inventory_from_photos(paths, recognize=recognize, api=api, model=model)
-    before = [str(x) for x in (base_ingredients or [])]
     got = res.get("ingredients", [])
     merged = merge_inventory(before, got)
+    # before 已按标准名归一：用户原盘点是「番茄」、手机补拍认出「西红柿」时
+    # 两者是同一食材，不能因为原始别名不同把 added 误报成 +1。
     added = len([x for x in merged if x not in before])
     return {"ingredients": merged, "added": added, "recognized": list(got),
             "sources": res.get("sources", len(paths)),

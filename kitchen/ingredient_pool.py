@@ -25,12 +25,19 @@ def source_label(src: str) -> str:
 
 
 def _canonical_names(names) -> list[str]:
-    """归一化去重（别名→标准名），过滤空串；保持输入顺序。"""
+    """归一化去重（别名→标准名），过滤空串/非字符串脏值；保持输入顺序。
+
+    旧实现 str(x) 包装把 None 变成「None」再归一成假食材 none，且 names 为
+    非可迭代标量（5）时直接 TypeError 打崩相机/语音写入。
+    """
     if isinstance(names, str):
         names = [names]
-    if not names:
+    elif isinstance(names, (list, tuple, set)):
+        names = list(names)
+    else:
         return []
-    cleaned = [str(x).strip() for x in names if str(x).strip()]
+    cleaned = [x.strip() for x in names
+               if isinstance(x, str) and x.strip()]
     return cooking.merge_inventory(cleaned)
 
 
@@ -43,13 +50,25 @@ class IngredientPool:
         self._order: list[str] = []
         self._sources: dict[str, set[str]] = {}
         self._excluded: set[str] = set()
-        for src, names in (sources or {}).items():
-            self.add(names, src)
+        if isinstance(sources, dict):
+            for src, names in sources.items():
+                self.add(names, src)
         if items:
             self.add(items, "camera")
         for name in _canonical_names(excluded or []):
             if name in self._sources:
                 self._excluded.add(name)
+
+    def _resolve(self, name) -> str | None:
+        """把别名/带空白/脏输入归一到池内标准键；未知返回 None。"""
+        if not isinstance(name, str):
+            return None
+        if name in self._sources:
+            return name
+        canon = _canonical_names([name])
+        if canon and canon[0] in self._sources:
+            return canon[0]
+        return None
 
     # ------------------------------------------------------------ 写入
     def add(self, names, source: str) -> list[str]:
@@ -67,10 +86,7 @@ class IngredientPool:
 
     def toggle(self, name: str) -> bool | None:
         """点一下食材：启用 ↔ 用户点掉；返回切换后的启用状态。未知条目 None。"""
-        key = next((n for n in self._order if n == name), None)
-        if key is None:
-            canon = _canonical_names([name])
-            key = canon[0] if canon and canon[0] in self._sources else None
+        key = self._resolve(name)
         if key is None:
             return None
         if key in self._excluded:
@@ -81,18 +97,16 @@ class IngredientPool:
 
     def remove(self, name: str) -> bool:
         """用户点掉某样（幂等）；未知条目 False。"""
-        key = name if name in self._sources else None
-        if key is None:
-            canon = _canonical_names([name])
-            key = canon[0] if canon and canon[0] in self._sources else None
+        key = self._resolve(name)
         if key is None:
             return False
         self._excluded.add(key)
         return True
 
     def restore(self, name: str) -> bool:
-        if name in self._excluded:
-            self._excluded.remove(name)
+        key = self._resolve(name)
+        if key is not None and key in self._excluded:
+            self._excluded.remove(key)
             return True
         return False
 
@@ -112,10 +126,12 @@ class IngredientPool:
         return [n for n in self._order if n in self._excluded]
 
     def is_excluded(self, name: str) -> bool:
-        return name in self._excluded
+        key = self._resolve(name)
+        return key is not None and key in self._excluded
 
     def sources_of(self, name: str) -> list[str]:
-        srcs = self._sources.get(name) or set()
+        key = self._resolve(name)
+        srcs = (self._sources.get(key) or set()) if key is not None else set()
         orderd = [s for s in SOURCE_ORDER if s in srcs]
         orderd.extend(sorted(s for s in srcs if s not in SOURCE_ORDER))
         return orderd
@@ -148,16 +164,33 @@ class IngredientPool:
 
 # ---------------------------------------------------------------- 随口说解析
 _NEG_PREFIX = ("没有", "没", "不要", "不用", "不想", "别", "不")
-_SPLIT_RE = None
+_CLAUSE_RE = None
+_ITEM_RE = None
+_NEG_RE = None
+_NEG_TAIL_RE = None
+
+
+def _split_clauses(text: str) -> list[str]:
+    """先按标点/独立分句词切句；否定词作用在整个分句上。
+
+    旧实现先按「和/、」拆成词段再判断否定，导致「没有西红柿和鸡蛋」只跳过
+    西红柿、把鸡蛋当肯定食材加入（否定作用域被连接词截断）。
+    「还有」视为新分句（「没有西红柿，还有鸡蛋」里的鸡蛋是肯定项）。
+    """
+    import re
+    global _CLAUSE_RE
+    if _CLAUSE_RE is None:
+        _CLAUSE_RE = re.compile(r"[，,；;。.!！?？\n]+|还有|另外|外加")
+    return [s for s in _CLAUSE_RE.split(str(text or "")) if s and s.strip()]
 
 
 def _split_spoken(text: str) -> list[str]:
-    """按标点/并列连接词切分句；连接词只切不吞，保留「还有」给词表扫描。"""
+    """在肯定分句内按顿号/并列连接词切出单个食材短语。"""
     import re
-    global _SPLIT_RE
-    if _SPLIT_RE is None:
-        _SPLIT_RE = re.compile(r"[，,、；;/。.!！?？\s]+|以及|外加|另外|还有|和|跟|与|及|加上")
-    return [s for s in _SPLIT_RE.split(str(text or "")) if s and s.strip()]
+    global _ITEM_RE
+    if _ITEM_RE is None:
+        _ITEM_RE = re.compile(r"[、/\s]+|以及|和|跟|与|及|加上")
+    return [s for s in _ITEM_RE.split(str(text or "")) if s and s.strip()]
 
 
 @lru_cache(maxsize=1)
@@ -191,9 +224,15 @@ def parse_spoken_ingredients(text: str) -> list[str]:
     """解析随口说的食材：支持「还有西红柿、鸡蛋」「两个土豆和一点青菜」。
 
     - 词表命中才算（白名单 + 菜谱库 needs），方言/英文经 cooking._norm 归一；
-    - 否定分句（没有鸡蛋/不要青菜）整段跳过；
+    - 否定分句（没有鸡蛋/不要青菜）整段跳过，连接词「和/、」不截断否定作用域；
     - 输出标准名去重保序；无命中返回 []（不猜）。
     """
+    import re
+    global _NEG_RE, _NEG_TAIL_RE
+    if _NEG_RE is None:
+        _NEG_RE = re.compile(r"^(?:也|都|还)?(?:没有|没|不要|不用|不想|别|不)")
+    if _NEG_TAIL_RE is None:
+        _NEG_TAIL_RE = re.compile(r"(?:也|都|还)?(?:没有|没|没了|不要|不用)$")
     vocab, singles, max_len = _spoken_vocab()
     out: list[str] = []
 
@@ -202,39 +241,49 @@ def parse_spoken_ingredients(text: str) -> list[str]:
         if c and c not in out:
             out.append(c)
 
-    for seg in _split_spoken(text):
-        seg = seg.strip().lower()
-        if not seg:
+    for clause in _split_clauses(text):
+        clause = clause.strip().lower()
+        if not clause:
             continue
-        # 去语气/量词头尾，只用于单字整段判断；多字靠子串词表扫描
-        core = seg
-        for p in ("还有", "家里有", "家里还有", "冰箱里有", "冰箱里还有", "有", "嗯", "那个"):
-            if core.startswith(p):
-                core = core[len(p):]
-        core = core.strip(" 了呀啊吧呢哦的点儿")
-        if not core:
+        # 先去语气量词头尾，再做分句级否定判断
+        probe = clause
+        for p in ("家里有", "冰箱里有", "有", "嗯", "那个"):
+            if probe.startswith(p):
+                probe = probe[len(p):]
+        probe = probe.strip(" 了呀啊吧呢哦的点儿")
+        if not probe or _NEG_RE.match(probe) or _NEG_TAIL_RE.search(probe):
             continue
-        if any(core.startswith(p) for p in _NEG_PREFIX):
-            continue
-        if core in singles:
-            _push(core)
-            continue
-        i = 0
-        n = len(seg)
-        matched_any = False
-        while i < n:
-            hit = None
-            for ln in range(min(max_len, n - i), 1, -1):
-                term = seg[i:i + ln]
-                if term in vocab:
-                    hit = (term, vocab[term])
-                    break
-            if hit:
-                _push(hit[1])
-                matched_any = True
-                i += len(hit[0])
-            else:
-                i += 1
-        # 段内没有任何词表命中：不猜（可能是闲聊/没听清）
-        _ = matched_any
+        for seg in _split_spoken(clause):
+            seg = seg.strip().lower()
+            if not seg:
+                continue
+            # 去语气/量词头尾，只用于单字整段判断；多字靠子串词表扫描
+            core = seg
+            for p in ("还有", "家里有", "家里还有", "冰箱里有", "冰箱里还有", "有", "嗯", "那个"):
+                if core.startswith(p):
+                    core = core[len(p):]
+            core = core.strip(" 了呀啊吧呢哦的点儿")
+            if not core or _NEG_RE.match(core):
+                continue
+            if core in singles:
+                _push(core)
+                continue
+            i = 0
+            n = len(seg)
+            matched_any = False
+            while i < n:
+                hit = None
+                for ln in range(min(max_len, n - i), 1, -1):
+                    term = seg[i:i + ln]
+                    if term in vocab:
+                        hit = (term, vocab[term])
+                        break
+                if hit:
+                    _push(hit[1])
+                    matched_any = True
+                    i += len(hit[0])
+                else:
+                    i += 1
+            # 段内没有任何词表命中：不猜（可能是闲聊/没听清）
+            _ = matched_any
     return out

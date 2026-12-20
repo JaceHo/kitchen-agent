@@ -61,6 +61,43 @@ def _is_negated_start(t: str) -> bool:
     return bool(m) and any(k in t[m.end():] for k in ("吃", "做", "菜", "饭", "推荐"))
 
 
+def _clean_names(raw) -> list[str]:
+    """单条字符串按一条处理；列表/元组/集合保留非空字符串并去重。"""
+    if isinstance(raw, str):
+        raw = [raw]
+    elif isinstance(raw, (list, tuple, set)):
+        raw = list(raw)
+    else:
+        return []
+    out: list[str] = []
+    for x in raw:
+        if isinstance(x, str):
+            s = x.strip()
+            if s and s not in out:
+                out.append(s)
+    return out
+
+
+def _safe_nonneg_int(raw) -> int:
+    if isinstance(raw, bool):
+        return 0
+    try:
+        n = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, n)
+
+
+def _safe_top_k(raw) -> int:
+    if isinstance(raw, bool):
+        return 2
+    try:
+        n = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 2
+    return max(1, n)
+
+
 def classify_intent(text: str) -> str:
     """把一句 ASR 文本分成 cook_start / cook_cmd / exit / safety / unknown / empty。"""
     raw = re.sub(r"[\s，。！？!?]", "", str(text or ""))
@@ -101,8 +138,8 @@ class VoiceFlow:
                  inventory_fn=None):
         self.sinks = sinks if sinks is not None else cooking.console_sinks()
         self.recipes = recipes
-        self.available = [str(x) for x in (available or []) if str(x).strip()]
-        self.top_k = max(1, int(top_k))
+        self.available = _clean_names(available)
+        self.top_k = _safe_top_k(top_k)
         # 选项 2：现场盘点注入点。调用时抓一帧→inventory_from_photos，返回
         # {"ingredients":[...]} 或纯列表；失败/空回退静态 available。
         # 不注入则退化为选项 1（用注入的食材），既有行为零改动。
@@ -123,12 +160,12 @@ class VoiceFlow:
         except Exception as e:  # noqa: BLE001 — 抓帧/识别失败不能卡死对话
             return list(self.available), {**base, "failed": 1,
                                           "error": type(e).__name__}
-        items = res.get("ingredients", []) if isinstance(res, dict) else res
-        got = [str(x).strip() for x in (items or []) if str(x).strip()]
+        raw_items = res.get("ingredients", []) if isinstance(res, dict) else res
+        got = _clean_names(raw_items)
         meta = {**base, "live": True}
         if isinstance(res, dict):
-            meta.update(sources=int(res.get("sources", 0) or 0),
-                        failed=int(res.get("failed", 0) or 0))
+            meta.update(sources=_safe_nonneg_int(res.get("sources", 0)),
+                        failed=_safe_nonneg_int(res.get("failed", 0)))
         if not got:
             # 现场没认出 → 回退静态食材，但如实标注 live=True/空
             meta["empty_fallback"] = True
@@ -177,10 +214,10 @@ class VoiceFlow:
         n = cooking._cn_to_int(digit) if digit.isdigit() else cooking._cn_to_int(digit)
         return (n - 1) if isinstance(n, int) and n > 0 else None
 
-    def _choose(self, text: str) -> dict:
+    def _choose(self, text: str, now: float | None = None) -> dict:
         t = _normalize(text)
         idx = self._ordinal(t)
-        if idx is None:
+        if idx is None and t:
             for i, d in enumerate(self.dishes):
                 name = cooking.dish_name(d)
                 if name and (name in t or t in name):
@@ -189,7 +226,9 @@ class VoiceFlow:
         if idx is not None and 0 <= idx < len(self.dishes):
             dish = self.dishes[idx]
             self.cook = cooking.CookSession(dish, self.sinks)
-            out = self.cook.start()
+            # now 必须穿透到 CookSession.start：dev/测试注入的时钟仿真锚点
+            # 若在这里丢掉，后续 timer 的 armed_at 会对不上，过点提醒永不触发。
+            out = self.cook.start(now=now)
             self.phase = "cooking"
             return {"intent": "choose", "phase": self.phase,
                     "dish": cooking.dish_name(dish), **out}
@@ -218,11 +257,18 @@ class VoiceFlow:
             msg = "好，先不做了。想做的时候叫我。"
             self._emit(msg)
             return self._result("exit", msg)
+        if intent == "empty":
+            if self.phase == "choosing":
+                msg = "没听清做哪道——说「第一个」或直接报菜名。"
+            else:
+                msg = "没听清——说「今天吃什么」开始，或「下一步」接着做。"
+            self._emit(msg)
+            return self._result("empty", msg)
         if intent == "cook_start":
             return self._start()
         if intent == "choose":
             if self.phase == "choosing":
-                return self._choose(text)
+                return self._choose(text, now=now)
             msg = "还没推荐菜呢——说「今天吃什么」看看。"
             self._emit(msg)
             return self._result("choose", msg)
@@ -237,7 +283,7 @@ class VoiceFlow:
             self._emit(msg)
             return self._result("cook_cmd", msg)
         if self.phase == "choosing":
-            return self._choose(text)
+            return self._choose(text, now=now)
         msg = "没听懂——说「今天吃什么」开始，或「下一步」接着做。"
         self._emit(msg)
         return self._result("unknown", msg)
