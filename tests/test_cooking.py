@@ -73,13 +73,17 @@ def test_decide_before_shopping():
 
 
 def test_inventory_from_photos_merges_and_tolerates_failure():
+    # 2026-12-20：原用 f"食材-{path}" 假串区分帧，背景污染白名单上线后非食材
+    # 一律丢弃；改用不同真实食材区分帧，保留「去重+失败帧不阻断」原语义。
+    frame_ingredient = {"a.jpg": "西红柿", "b.jpg": "鸡蛋"}
+
     def fake_recognize(path, **kw):
         if "bad" in path:
             raise RuntimeError("timeout")
-        return {"ingredients": [f"食材-{path}"]}
+        return {"ingredients": [frame_ingredient[path]]}
     r = inventory_from_photos(["a.jpg", "bad.jpg", "b.jpg", "a.jpg"],
                               recognize=fake_recognize)
-    assert r["ingredients"] == ["食材-a.jpg", "食材-b.jpg"], r  # 去重+失败帧不阻断
+    assert r["ingredients"] == ["西红柿", "鸡蛋"], r  # 去重+失败帧不阻断
     assert r["failed"] == 1 and r["sources"] == 4, r
 
 

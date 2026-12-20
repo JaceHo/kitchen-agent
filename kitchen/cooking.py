@@ -26,14 +26,23 @@ from .camera import image_data_url
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 
+# 背景污染防护（2026-12-20 真机：摄像头拍到旁边显示器，MiniCPM-V 把
+# 「何岩峙/newtrend/aiserv」三个桌面图标当成食材吐出）。两段提示都加同一句
+# 负向约束，只认真实摆放的食材；模型侧是第一道，代码侧白名单是第二道兜底。
+_PROMPT_NO_SCREEN = (
+    "忽略屏幕、显示器、文字、图标、标签和包装字样，只认画面里真实摆放的食材。"
+)
 PROMPT_RECOGNIZE = (
     "你是「今晚吃什么」的食材识别模块。看图列出能辨认的食材（中文常用名，"
     "如：西红柿、鸡蛋、土豆、青椒、豆腐、五花肉）。"
-    '只输出 JSON：{"ingredients":["..."],"notes":""}'
+    + _PROMPT_NO_SCREEN
+    + '只输出 JSON：{"ingredients":["..."],"notes":""}'
 )
 
 # 重试姿态：实测长提示+高温下模型会陷入长推理、内容区打满 token 不出 JSON
-PROMPT_RECOGNIZE_STRICT = '列出图中的食材，只输出 JSON：{"ingredients":["..."]}'
+PROMPT_RECOGNIZE_STRICT = (
+    '列出图中的食材，' + _PROMPT_NO_SCREEN + '只输出 JSON：{"ingredients":["..."]}'
+)
 
 RECIPES_PATH = Path(__file__).with_name("recipes.json")
 
@@ -350,6 +359,27 @@ COMMON_INGREDIENTS = {
 }
 PANTRY = ["小葱", "大蒜", "生姜", "干辣椒", "花椒", "八角", "桂皮",
           "生抽", "老抽", "料酒", "醋", "糖", "盐", "淀粉", "蚝油", "香油"]
+
+
+def _ingredient_whitelist() -> set[str]:
+    """可推荐食材白名单（真源=COMMON_INGREDIENTS + PANTRY + 别名原词）。
+
+    2026-12-20 真机反馈：MiniCPM-V 把摄像头里旁边显示器的桌面图标
+    「何岩峙/newtrend/aiserv」当成食材，UI 直接显示成「食材：何岩峙…」。
+    这是模型侧背景污染，代码侧用白名单兜底：非食材串一律丢弃，不进库存、
+    不进推荐、不进「看到：…」提示。别名原词（番茄/马铃薯/tomato…）须一并
+    纳入，否则 _norm 归一前的合法叫法会被误杀。
+    """
+    wl = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
+    wl |= {_norm(x) for x in PANTRY}
+    wl |= {_norm(k) for k in INGREDIENT_ALIASES}   # 别名原词归一后已是标准名
+    return wl
+
+
+def _known_ingredients(items) -> list[str]:
+    """只保留白名单内的食材（归一化后比较），非食材串直接丢弃。"""
+    wl = _ingredient_whitelist()
+    return [x for x in items if _norm(x) in wl]
 # 权威标签表（单一真源）：fetch_recipes 生成与 validate_recipes 校验共用，
 # 防两侧白名单漂移（探针 P1 修：13 道存量标签在旧白名单外，根因即双侧各存一份）。
 # 「家常菜」等一律规范为下列同义标准词。
@@ -497,7 +527,9 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
         items = d.get("ingredients", [])
         # 备用识别器/旧适配层可能吐字符串或 None（探针 L5）：与主识别同口径清洗，
         # 不能把「西红柿」逐字拆成西/红/柿，或把 None 收成 "none" 食材
-        out = merge_inventory(out, _clean_ingredients(items))
+        # 第二道防护（2026-12-20 真机）：模型把背景显示器图标读成食材时，
+        # 白名单在盘点入口兜底丢弃；不进库存→不进推荐→不进 UI「看到：…」。
+        out = merge_inventory(out, _known_ingredients(_clean_ingredients(items)))
     return {"ingredients": out, "sources": len(paths), "failed": failed}
 
 
