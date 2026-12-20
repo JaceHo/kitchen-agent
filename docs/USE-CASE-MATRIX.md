@@ -57,6 +57,7 @@
 - **如实 unknown**：`换第三步`（中文数字不支持）、任意闲聊 → `("unknown", None)`，对会话零影响。
 - 边界：`""`/`None → ("empty", None)`。
 - 会话不变量：`status` 不改 idx；未知指令后 idx 不变；跳到计时步计时不丢。
+- **顶层意图路由（`voice_flow.py`，先于 `parse_command`）**：`今天吃什么/我想做菜/今晚做啥 → cook_start` → 推荐 → 选菜 → 进 `CookSession`；`换一道` 判为换推荐、**不**被误读成 switch 第1步；安全词 `我出门了/我回来了` 交回主流程（handled=False、不抢话、不改会话）；否定「今天不吃什么」不误触发。`tests/test_voice_flow.py` 10 例。
 
 ## D · 采集红线（3 例）
 
