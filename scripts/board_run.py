@@ -121,6 +121,8 @@ def main(argv=None) -> int:
     ap.add_argument("--lock", default=board.DEFAULT_BUSY_LOCK, help="busy 锁路径（空串关闭）")
     ap.add_argument("--ui", action="store_true", help="前台触屏 UI 模式（launcher 应用入口用）")
     ap.add_argument("--snapshot", default="", help="UI 模式：渲染后把当前画布存此路径（调试）")
+    ap.add_argument("--photo-inbox", default="",
+                    help="补拍收件箱目录；设置后启用「设备主动请求手机补拍」")
     args = ap.parse_args(argv)
 
     if args.env_file:
@@ -139,6 +141,23 @@ def main(argv=None) -> int:
         _, _, _, app_mod = ui._modules()
         need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
         state = load_state(args.state_file or None, args.mode)
+        # 设备主动请求手机补拍（可选）：收件箱 + 微信推送请求 + 多帧合并重算
+        upload_kwargs: dict = {}
+        if args.photo_inbox:
+            from kitchen import photo_inbox as pi
+            box = pi.PhotoInbox(args.photo_inbox)
+            push_sink = sinks.get("push")
+
+            def _request(reason, dishes):
+                rec = box.request(reason, dishes=dishes)
+                if push_sink:
+                    push_sink(f"松果厨房助手：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
+                return rec
+
+            upload_kwargs = {
+                "request_upload_fn": _request,
+                "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
+            }
         with board.busy_lock(args.lock or None):
             board_ui.run_ui_loop(
                 ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
@@ -149,6 +168,7 @@ def main(argv=None) -> int:
                 on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
                 need_exit=need_exit,
                 snapshot_path=args.snapshot or None,
+                **upload_kwargs,
             )
         return 0
 

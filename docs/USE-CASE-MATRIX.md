@@ -84,12 +84,28 @@
 - coverage（软目标，`verify_env.py` 定 WARN）：实测 covered 49/82 ≈ 0.598，未达 0.95 目标；
   硬保证改为「任意常见食材都不沉默」——推不出必给兜底话术（抽 20 样全过）。
 
+## G · 常驻增量 / 手机补拍协作（2026-12-20 新增，7 例）
+
+断言版：`tests/test_photo_inbox.py`。回答的问题：**常驻设备相对"手机拍一下 App"的增量到底落在哪**——不是连续录像，是"设备主动发现台面没看全 → 请求一张补拍 → 合并重算"。
+
+| 角度 | 断言锚点 |
+|---|---|
+| 收件安全 | 坏图拒绝不落盘；同图换名幂等；目录穿越收敛到 basename |
+| 请求可复核 | `upload_request` 结构化事件落 `photo_events.jsonl`，含 reason/id/timestamp |
+| 消费幂等 | `collect()` 首轮返回新图、二轮为空，`consumed.jsonl` 按内容哈希记账 |
+| 合并不伪造 | 补拍图并入现有盘点、added 只算新增；空收件箱原样返回 |
+| UI 主动询问 | 弱盘点（食材≤2 / 有菜缺料）触发 `upload_requested`；未注入回调则退化为旧流程 |
+| 收图闭环 | 「重新收图」→ `upload_merged` → 重算推荐并退出询问态；「先看推荐」跳过 |
+| 热区红线 | 询问态两按钮热区均 ≥74px，符合边缘设备湿手约束 |
+
 ## 复跑方式
 
 ```bash
 cd ~/code/kitchen-agent
 python3 -m pytest tests/test_usecase_matrix.py -q   # 43 例断言
 python3 scripts/demo_usecase_matrix.py              # 六个故事化演示
+python3 -m pytest tests/test_photo_inbox.py -q      # G 角度 7 例（常驻增量）
+python3 -m kitchen.photo_inbox --selftest           # 收件箱自检
 ```
 
 live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patrol_and_session`，

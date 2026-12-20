@@ -35,6 +35,10 @@ skill_cooking:
   recipes: kitchen/recipes.json
   confirm_low_confidence: true # 低置信项上屏请用户确认
   avoid_tags: []               # 忌口：如 ["辣", "荤"]
+  # 设备主动请求手机补拍：盘点偏弱时板子开口，手机补拍冰箱/橱柜上传合并。
+  # 板上由 CPM Harness 工具把图片写进该目录；dev 用 `python3 -m kitchen.photo_inbox
+  # --root data/photo_inbox` 起本地 HTTP 端点（POST /upload?name=fridge.jpg）。
+  photo_inbox: ./data/photo_inbox
 
 check_points:
   - {id: stove,  label: 灶台,   position: kitchen, mount: 灶台斜上方约2.2m俯视}

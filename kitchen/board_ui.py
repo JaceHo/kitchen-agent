@@ -77,6 +77,9 @@ class KitchenUI:
         self.recipe_message = ""
         self.recipe_busy = False
         self.recipe_status = "点下方「拍一下盘点」开始"
+        # 设备主动请求补拍（常驻设备相对手机的增量，见 photo_inbox.py）
+        self.ask_upload = False
+        self.upload_prompt = ""
         self.cook: CookSession | None = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -154,6 +157,7 @@ class KitchenUI:
         self.cook_idx = 0
         self.cook_total = 0
         self.recipe_busy = False
+        self.clear_ask_upload()
         self.recipe_message = str(message or "")
         if frame:
             self.recipe_frame = frame
@@ -163,6 +167,17 @@ class KitchenUI:
             self.recipe_status = "没找到能做的菜"
         else:
             self.recipe_status = "没识别到食材，换个角度再拍"
+
+    def set_ask_upload(self, prompt: str = "") -> None:
+        """盘点偏弱（食材少/可能有缺）时，设备主动请求手机补拍。"""
+        self.ask_upload = True
+        self.upload_prompt = str(prompt or "台面没看全？手机补拍冰箱，拼进来一起推荐")
+        self.recipe_busy = False
+        self.recipe_status = "等设备收到手机补拍图…"
+
+    def clear_ask_upload(self) -> None:
+        self.ask_upload = False
+        self.upload_prompt = ""
 
     def next_dish(self) -> None:
         if not self.dishes:
@@ -219,7 +234,13 @@ class KitchenUI:
                 "ack": (16 + 2 * (bw + 12), y, bw, 74),
             })
         else:
-            if self.cook is not None and self.cook_step:
+            if self.ask_upload:
+                # 设备主动请求补拍：主 CTA「重新收图」+ 次级「跳过，先看推荐」
+                rects.update({
+                    "recipe_upload_retry": (16, y, 340, 74),
+                    "recipe_upload_skip": (16 + 340 + 12, y, w - 32 - 352, 74),
+                })
+            elif self.cook is not None and self.cook_step:
                 # 做菜模式：下一步主导（332px），重做 + 换一道辅按钮
                 rects.update({
                     "recipe_step": (16, y, 332, 74),
@@ -401,6 +422,8 @@ class KitchenUI:
 
         if cooked:
             self._render_cooking(c, image, w, h, top, content_bottom)
+        elif self.ask_upload:
+            self._render_ask_upload(c, image, w, h, top, content_bottom)
         else:
             self._render_recipe_home(c, image, w, h, top, content_bottom)
 
@@ -409,7 +432,12 @@ class KitchenUI:
                       self._color(image, MUTED), scale=0.64)
 
         rects = self.button_rects()
-        if cooked:
+        if self.ask_upload:
+            self._draw_button(c, image, "recipe_upload_retry", rects["recipe_upload_retry"],
+                              "重新收图", ACCENT, BG)
+            self._draw_button(c, image, "recipe_upload_skip", rects["recipe_upload_skip"],
+                              "先看推荐", GREY, FG, scale=0.8)
+        elif cooked:
             done = bool(self.cook and self.cook.done)
             primary = "再做一遍" if done else "下一步"
             self._draw_button(c, image, "recipe_step", rects["recipe_step"],
@@ -429,6 +457,18 @@ class KitchenUI:
             label = "识别中…" if self.recipe_busy else "拍一下盘点"
             self._draw_button(c, image, "recipe_scan", rects["recipe_scan"],
                               label, ACCENT, BG, scale=0.95)
+
+    def _render_ask_upload(self, c, image, w, h, top, content_bottom):
+        """设备主动请求补拍：解释为什么要手机补图，给出两个明确动作。"""
+        card_h = max(120, content_bottom - top)
+        c.draw_rect(16, top, w - 32, card_h, self._color(image, CARD), thickness=-1)
+        c.draw_string(30, top + 14, "要不要补拍？",
+                      self._color(image, ACCENT), scale=1.0)
+        self._draw_text(c, image, 30, top + 56, self.upload_prompt, FG,
+                        scale=0.72, max_chars=26, max_lines=3, line_h=34)
+        self._draw_text(c, image, 30, top + card_h - 78,
+                        "手机拍冰箱/橱柜 → 传上来拼进台面那张，\n推荐更准；不想补就直接看推荐。",
+                        MUTED, scale=0.6, max_chars=28, max_lines=2, line_h=26)
 
     def _render_cooking(self, c, image, w, h, top, content_bottom):
         """做菜模式：隐藏预览，整屏只留「菜名 + 步骤大字 + 进度」——湿手远距可读。"""
@@ -596,8 +636,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 need_exit: Callable[[], bool] | None = None,
                 snapshot_path: str | None = None,
                 recognize_fn: Callable[[str], dict] | None = None,
-                recommend_fn: Callable[[list], dict] | None = None) -> dict:
-    """前台交互主循环（巡检页 + 菜谱页；按钮按压反馈 + 退出二次确认）。"""
+                recommend_fn: Callable[[list], dict] | None = None,
+                request_upload_fn: Callable[[str, list], object] | None = None,
+                collect_upload_fn: Callable[[list], dict] | None = None) -> dict:
+    """前台交互主循环（巡检页 + 菜谱页；按钮按压反馈 + 退出二次确认）。
+
+    request_upload_fn / collect_upload_fn 为「设备主动请求补拍」的可选注入点：
+    - 盘点偏弱时调 request_upload_fn(reason, dish_names) 发请求（写事件/推送）；
+    - 用户点「重新收图」时调 collect_upload_fn(当前食材) → {ingredients,...} 合并重算。
+    不注入则退化为旧流程（不主动询问），既有行为零改动。
+    """
     targets = list(targets or KITCHEN_TARGETS)
     state = state or KitchenState(mode=mode)
     state.mode = mode
@@ -714,6 +762,23 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     dishes = rec.get("dishes", []) if isinstance(rec, dict) else []
                     msg = rec.get("message", "") if isinstance(rec, dict) else ""
                     ui.set_recipe(ing, dishes, msg, frame=frame)
+                    # 设备主动请求补拍：食材少 / 有菜缺料时，常驻设备自己开口
+                    weak = (len(ing) <= 2 or
+                            any(bool(d.get("missing")) for d in dishes if isinstance(d, dict)))
+                    if weak and request_upload_fn is not None:
+                        dish_names = [str(d.get("name", "")) for d in dishes[:4]
+                                      if isinstance(d, dict)]
+                        reason = (f"台面仅识别到 {len(ing)} 样食材"
+                                  + ("，部分菜缺料" if any(bool(d.get("missing"))
+                                     for d in dishes if isinstance(d, dict)) else ""))
+                        try:
+                            request_upload_fn(reason, dish_names)
+                            ui.set_ask_upload("台面没看全？手机补拍冰箱，拼进来一起推荐")
+                            _append_ui_event(ui_log, "upload_requested",
+                                             reason=reason, ingredients=len(ing))
+                        except Exception as e:  # noqa: BLE001 — 推送失败不阻断盘点
+                            _append_ui_event(ui_log, "upload_request_failed",
+                                             error=type(e).__name__)
                 except Exception as e:  # noqa: BLE001 — 识别失败如实显示，不崩 UI
                     ok = False
                     ui.recipe_busy = False
@@ -723,6 +788,43 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                  ok=ok, ingredients=len(ui.ingredients),
                                  dishes=len(ui.dishes),
                                  ms=int((time.time() - t0) * 1000))
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+            elif act in ("recipe_upload_retry", "recipe_upload_skip"):
+                if act == "recipe_upload_skip":
+                    ui.clear_ask_upload()
+                    ui.recipe_status = "按台面已识别的食材推荐"
+                    _append_ui_event(ui_log, "upload_skipped")
+                    ui.render()
+                    continue
+                # 重新收图：把收件箱的图合并进现有食材，重算推荐
+                ui.recipe_status = "正在收手机补拍图并合并…"
+                ui.render()
+                try:
+                    merged = (collect_upload_fn(ui.ingredients) if collect_upload_fn
+                              else {"ingredients": list(ui.ingredients), "added": 0,
+                                    "sources": 0, "failed": 0})
+                    rec = _recommend(merged.get("ingredients", []))
+                    dishes = rec.get("dishes", []) if isinstance(rec, dict) else []
+                    msg = rec.get("message", "") if isinstance(rec, dict) else ""
+                    ui.set_recipe(merged.get("ingredients", []), dishes, msg,
+                                  frame=ui.recipe_frame or ui.frame_path)
+                    if merged.get("failed"):
+                        ui.recipe_message = (f"合并了 {merged.get('sources', 0)} 张补拍图"
+                                             f"（{merged['failed']} 张没看清）。")
+                    elif merged.get("added"):
+                        ui.recipe_message = f"补拍新增 {merged['added']} 样食材。"
+                    _append_ui_event(ui_log, "upload_merged",
+                                     sources=merged.get("sources", 0),
+                                     added=merged.get("added", 0),
+                                     failed=merged.get("failed", 0))
+                except Exception as e:  # noqa: BLE001 — 合并失败如实显示，不崩 UI
+                    ui.clear_ask_upload()
+                    ui.recipe_status = f"补拍合并失败：{type(e).__name__}"
+                    ui.recipe_message = "补拍图没读出来，点「拍一下盘点」重来。"
+                    _append_ui_event(ui_log, "upload_merge_failed",
+                                     error=type(e).__name__)
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)

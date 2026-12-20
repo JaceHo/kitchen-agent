@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""手机补拍上传收件箱 —— 把「拍一下盘点」从语音触发升级为设备主动请求 + 手机补位。
+
+职责边界（与 PITCH §3.1 三触点对齐，2026-12-20 落地）：
+- ① 采集补位：手机竖拍冰箱内腔 → POST 图片到收件箱 → collect() 交给
+  cooking.inventory_from_photos 多帧合并（本文件只管「收 + 验 + 去重 + 交」）；
+- 触发方式是「设备主动请求」：request() 写结构化上传请求事件，手机端/推送
+  通道读它去拍照；这是常驻设备相对手机 App 的真正增量；
+- 板上与 dev 同构：dev 用 serve() 的本地 HTTP 端点；板上走 CPM Harness 工具
+  把图片写进同一个 inbox 目录（文件名/校验规则不变），上层逻辑零改动。
+
+诚实口径：
+- 默认只绑 127.0.0.1；--lan 才对外网卡，且只在可信局域网使用；不做鉴权，
+  不承载健康/身份敏感数据，画面仅在本地盘符间流转，不出公网；
+- 坏图/超限/目录穿越一律拒绝，不落盘；消费按内容 SHA-256 幂等，
+  同一张照片重复上传不会被重复送模型；
+- 上传请求、到达、消费都落结构化 JSONL，可复核（不是伪造的「已上传」）。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, Iterable
+
+from PIL import Image
+
+from . import camera
+
+DEFAULT_PORT = 8765
+MAX_BYTES = 12_000_000          # 12MB 上限，手机原图足够，挡住异常大包
+VALID_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _safe_name(name: str) -> str:
+    """只取 basename，挡目录穿越；空/非法后缀回退为 upload。"""
+    base = os.path.basename(str(name or "")).strip()
+    base = "".join(ch for ch in base if ch not in ("/", "\\", "\x00"))[:120]
+    stem, dot, ext = base.rpartition(".")
+    if not dot or ext.lower() not in VALID_SUFFIX:
+        return (base[:100] or "upload") + ".jpg"
+    return stem[:100] + "." + ext.lower()
+
+
+def _append_jsonl(path: Path, rec: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+class PhotoInbox:
+    """本地收件箱：receive() 落图 → collect() 验权消费 → 交上层合并。"""
+
+    def __init__(self, root: str | Path, *, max_bytes: int = MAX_BYTES):
+        self.root = Path(root)
+        self.inbox_dir = self.root / "inbox"
+        self.consumed_path = self.root / "consumed.jsonl"
+        self.events_path = self.root / "photo_events.jsonl"
+        self.max_bytes = int(max_bytes) if int(max_bytes) > 0 else MAX_BYTES
+        self.inbox_dir.mkdir(parents=True, exist_ok=True)
+
+    def _consumed(self) -> set[str]:
+        out: set[str] = set()
+        if not self.consumed_path.exists():
+            return out
+        for line in self.consumed_path.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            h = str(rec.get("sha256", ""))
+            if h:
+                out.add(h)
+        return out
+
+    def _pending_hashes(self) -> set[str]:
+        """收件箱里已经落盘但还没消费的图，按内容哈希去重（探针：同图换名重复上传）。"""
+        out: set[str] = set()
+        for p in self.inbox_dir.glob("*"):
+            if not p.is_file() or p.suffix.lower() not in VALID_SUFFIX:
+                continue
+            try:
+                out.add(_sha(p.read_bytes()))
+            except OSError:
+                continue
+        return out
+
+    def request(self, reason: str, *, dishes: Iterable[str] | None = None) -> dict:
+        """设备主动请求补拍：写结构化事件，返回带 id 的请求（手机端据此拍照上传）。"""
+        rec = {
+            "ts": round(time.time(), 3),
+            "kind": "upload_request",
+            "id": f"req_{int(time.time() * 1000)}_{os.getpid()}",
+            "reason": str(reason or "")[:160],
+            "target": "fridge_or_counter",
+            "suggested_dishes": [str(x) for x in (dishes or [])][:4],
+            "upload_hint": "POST JPEG/PNG to /upload?name=fridge.jpg",
+        }
+        _append_jsonl(self.events_path, rec)
+        return rec
+
+    def receive(self, data: bytes, name: str = "upload.jpg") -> dict:
+        """收一张图：验大小 → 验可解码 → 验后缀 → 按内容哈希去重落盘。"""
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            return self._reject(name, "empty", "空数据")
+        if len(data) > self.max_bytes:
+            return self._reject(name, "too_large", f"超过 {self.max_bytes} 字节")
+        safe = _safe_name(name)
+        try:
+            with Image.open(__import__("io").BytesIO(bytes(data))) as im:
+                im.verify()
+        except Exception as e:  # noqa: BLE001 — 坏图必须显式拒绝，不落盘
+            return self._reject(safe, "bad_image", type(e).__name__)
+        h = _sha(bytes(data))
+        if h in self._consumed() or h in self._pending_hashes():
+            _append_jsonl(self.events_path, {
+                "ts": round(time.time(), 3), "kind": "upload_duplicate",
+                "sha256": h, "name": safe,
+            })
+            return {"ok": True, "duplicate": True, "sha256": h, "path": None}
+        out = self.inbox_dir / f"{h[:16]}_{safe}"
+        tmp = out.with_name(out.name + f".{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, out)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+        _append_jsonl(self.events_path, {
+            "ts": round(time.time(), 3), "kind": "upload_received",
+            "sha256": h, "name": safe, "bytes": len(data),
+        })
+        return {"ok": True, "duplicate": False, "sha256": h,
+                "path": str(out), "bytes": len(data)}
+
+    def _reject(self, name: str, reason: str, detail: str) -> dict:
+        _append_jsonl(self.events_path, {
+            "ts": round(time.time(), 3), "kind": "upload_rejected",
+            "name": str(name)[:120], "reason": reason, "detail": detail[:120],
+        })
+        return {"ok": False, "reason": reason, "detail": detail}
+
+    def collect(self, *, prepare: bool = True) -> list[str]:
+        """返回本轮新到且未消费的图片路径；已消费的按内容哈希跳过（幂等）。
+
+        prepare=True 时统一过 camera.prepare_frame（EXIF 竖拍旋正 + ≤800px
+        压缩 + 内容哈希缓存），与固定机位帧、dev 夹具图走同一入口。
+        """
+        seen = self._consumed()
+        fresh: list[tuple[str, Path]] = []
+        for p in sorted(self.inbox_dir.glob("*")):
+            if not p.is_file() or p.suffix.lower() not in VALID_SUFFIX:
+                continue
+            try:
+                h = _sha(p.read_bytes())
+            except OSError:
+                continue
+            if h in seen:
+                continue
+            fresh.append((h, p))
+        out: list[str] = []
+        for h, p in fresh:
+            try:
+                path = camera.prepare_frame(p) if prepare else str(p)
+            except Exception:  # noqa: BLE001 — 单帧坏图不阻断其余帧
+                _append_jsonl(self.events_path, {
+                    "ts": round(time.time(), 3), "kind": "upload_prepare_failed",
+                    "sha256": h, "name": p.name,
+                })
+                continue
+            out.append(path)
+            _append_jsonl(self.consumed_path, {
+                "ts": round(time.time(), 3), "sha256": h, "name": p.name,
+            })
+            _append_jsonl(self.events_path, {
+                "ts": round(time.time(), 3), "kind": "upload_consumed",
+                "sha256": h, "name": p.name, "prepared": path,
+            })
+        return out
+
+    def stats(self) -> dict:
+        return {
+            "pending": len([p for p in self.inbox_dir.glob("*")
+                            if p.is_file() and p.suffix.lower() in VALID_SUFFIX]),
+            "consumed": len(self._consumed()),
+            "root": str(self.root),
+        }
+
+    # ------------------------------------------------------------ dev HTTP 端点
+    def handler(self):
+        """返回 BaseHTTPRequestHandler 子类；只服务 GET /health 与 POST /upload。"""
+        inbox = self
+
+        class _Handler(__import__("http.server", fromlist=["BaseHTTPRequestHandler"])
+                       .BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):  # 安静日志，避免刷屏
+                pass
+
+            def _json(self, code: int, payload: dict) -> None:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                if self.path.split("?", 1)[0] == "/health":
+                    self._json(200, {"ok": True, **inbox.stats()})
+                else:
+                    self._json(404, {"ok": False, "reason": "not_found"})
+
+            def do_POST(self):  # noqa: N802
+                if self.path.split("?", 1)[0] != "/upload":
+                    self._json(404, {"ok": False, "reason": "not_found"})
+                    return
+                try:
+                    from urllib.parse import parse_qs, urlparse
+                    q = parse_qs(urlparse(self.path).query)
+                    name = (q.get("name") or [self.headers.get("X-File-Name", "upload.jpg")])[0]
+                    length = int(self.headers.get("Content-Length", "0"))
+                except (ValueError, TypeError):
+                    self._json(400, {"ok": False, "reason": "bad_request"})
+                    return
+                if length <= 0 or length > inbox.max_bytes:
+                    self._json(413, {"ok": False, "reason": "too_large"})
+                    return
+                data = self.rfile.read(length)
+                result = inbox.receive(data, name)
+                self._json(200 if result.get("ok") else 400, result)
+
+        return _Handler
+
+    def serve(self, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> None:
+        """dev/本机上传端点；板上不走这里（见模块 docstring）。"""
+        from http.server import ThreadingHTTPServer
+        ThreadingHTTPServer((host, int(port)), self.handler()).serve_forever()
+
+
+def merge_uploads(inbox: PhotoInbox, base_ingredients: list[str], *,
+                  recognize=None, api: str | None = None,
+                  model: str | None = None) -> dict:
+    """收件箱新图 + 现有盘点结果 → 合并后的完整清单（上层直接拿去推荐）。
+
+    只消费「本轮新到」的照片；失败帧按 inventory_from_photos 的 failed 账上交，
+    不伪造食材。返回 {ingredients, added, sources, failed}。
+    """
+    from .cooking import inventory_from_photos, merge_inventory
+    paths = inbox.collect()
+    if not paths:
+        return {"ingredients": list(base_ingredients or []), "added": 0,
+                "sources": 0, "failed": 0}
+    res = inventory_from_photos(paths, recognize=recognize, api=api, model=model)
+    before = [str(x) for x in (base_ingredients or [])]
+    merged = merge_inventory(before, res.get("ingredients", []))
+    added = len([x for x in merged if x not in before])
+    return {"ingredients": merged, "added": added,
+            "sources": res.get("sources", len(paths)),
+            "failed": res.get("failed", 0)}
+
+
+def _selftest() -> int:
+    import io
+    with tempfile.TemporaryDirectory() as td:
+        box = PhotoInbox(td)
+        ok = True
+
+        def _png(color) -> bytes:
+            buf = io.BytesIO()
+            Image.new("RGB", (20, 20), color).save(buf, format="PNG")
+            return buf.getvalue()
+
+        img = _png((120, 60, 30))
+        req = box.request("识别到 1 样，冰箱内腔待补拍", dishes=["西红柿炒鸡蛋"])
+        ok &= req.get("kind") == "upload_request" and bool(req.get("id"))
+        r1 = box.receive(img, "fridge.png")
+        ok &= bool(r1.get("ok")) and r1.get("duplicate") is False
+        r2 = box.receive(img, "fridge.png")            # 同图同名 → 重复
+        ok &= bool(r2.get("duplicate"))
+        r3 = box.receive(_png((30, 120, 60)), "counter.jpg")  # 不同图 → 收
+        ok &= bool(r3.get("ok")) and r3.get("duplicate") is False
+        bad = box.receive(b"not-an-image", "bad.jpg")
+        ok &= bad.get("ok") is False and bad.get("reason") == "bad_image"
+        # 越界文件名被收敛到 basename（用第三张不同图避免被判重复）
+        trav = box.receive(_png((60, 30, 120)), "../../etc/passwd")
+        trav_name = Path(str(trav.get("path", "upload.jpg"))).name
+        ok &= trav.get("ok") is True and "passwd" in trav_name \
+            and trav_name.endswith(".jpg") and ".." not in trav_name
+        paths = box.collect()
+        ok &= len(paths) == 3 and all(Path(p).exists() for p in paths)
+        ok &= len(box.collect()) == 0  # 幂等：再收一次没有新图
+        stats = box.stats()
+        ok &= stats["consumed"] == 3 and stats["pending"] == 3
+        print("selftest", "OK" if ok else "FAIL", stats)
+        return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="松果CAM 手机补拍收件箱")
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--root", default="", help="收件箱根目录")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--lan", action="store_true", help="监听所有网卡（仅可信局域网）")
+    args = ap.parse_args()
+    if args.selftest:
+        raise SystemExit(_selftest())
+    if not args.root:
+        raise SystemExit("需要 --root（或 --selftest）")
+    host = "0.0.0.0" if args.lan else args.host
+    print(f"[photo_inbox] 监听 {host}:{args.port} → {args.root}")
+    PhotoInbox(args.root).serve(host=host, port=args.port)

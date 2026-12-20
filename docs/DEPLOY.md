@@ -120,3 +120,34 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
 所有触摸热区 ≥44px；菜谱页单一主 CTA 随状态切换（全宽「拍一下盘点」→「开始教学」→ 做菜时「下一步」）；
 做菜模式隐藏预览，整宽大字步骤卡 + 进度条 + 「重做 / 换一道」；按钮按下 80ms 高亮；
 交互事件写 `data/ui_events.jsonl`（`page_view/recipe_scan/recipe_start/recipe_next/...`）。
+
+### 6.4 设备主动请求手机补拍（2026-12-20，三触点之「采集补位」）
+
+盘点偏弱（识别食材 ≤2 样或推荐菜缺料）时，**板子主动开口**：屏显「要不要补拍？」+
+微信推送请求（`notifier.py`），手机拍冰箱/橱柜内腔上传 → 收件箱合并重算。
+
+**怎么打开**（板上）：launcher 入口读环境变量 `KITCHEN_PHOTO_INBOX`（见 `board_app/main.py`）：
+```sh
+# 在 /root/.config/kitchen-agent/map.env 追加（绝对路径，600 权限）
+KITCHEN_PHOTO_INBOX=/maixapp/kitchen-agent/data/photo_inbox
+```
+板端由 CPM Harness 工具把手机传来的图片写进这个目录（文件名任意，验图/去重在收件箱层）。
+launcher 重启后生效；不设该变量 = 旧流程（不主动询问），零行为改动。
+
+**怎么上传**（dev / 本机联调）：
+```sh
+cd ~/code/kitchen-agent
+python3 -m kitchen.photo_inbox --root data/photo_inbox --port 8765
+# 手机同网段（或本机 curl）传图：
+curl -F 'x=1' --data-binary @fridge.jpg \
+  'http://127.0.0.1:8765/upload?name=fridge.jpg'
+curl http://127.0.0.1:8765/health      # 看待收/已消费计数
+```
+`--lan` 才监听所有网卡（仅可信局域网用；无鉴权，不传敏感图）。
+板上不跑 HTTP 服务（MaixPy 无完整栈），走 CPM Harness 工具写目录，逻辑同构。
+
+**屏幕操作**：询问态两个大按钮 —— 「重新收图」（收件箱合并 + 重算推荐）、
+「先看推荐」（跳过补拍，用台面已识别食材）。事件以 `upload_requested / upload_merged /
+upload_skipped` 写 `ui_events.jsonl`，收件箱侧写 `photo_events.jsonl`，逐条可复核。
+
+诚实边界：另外两个触点（远程确认回传、只读回看）当前**未实现**，见 `PITCH.md §3.1` 状态表。

@@ -47,6 +47,8 @@ def main() -> int:
     ]
     if os.environ.get("KITCHEN_TARGETS"):
         args += ["--targets", os.environ["KITCHEN_TARGETS"]]
+    if os.environ.get("KITCHEN_PHOTO_INBOX"):
+        args += ["--photo-inbox", os.environ["KITCHEN_PHOTO_INBOX"]]
     if os.environ.get("KITCHEN_NO_PUSH") == "1":
         args.append("--no-push")
     return board_run.main(args)
