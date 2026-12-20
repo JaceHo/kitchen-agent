@@ -88,7 +88,7 @@ def test_o1_non_dict_appliances_do_not_crash_fuse_and_patrol():
     ('{"ingredients": null}', []),                 # 旧实现 TypeError 崩
     ('{"ingredients": 5}', []),
     ('{"ingredients": {"西红柿": 1}}', []),
-    ('{"ingredients": [null, 3, {"a": 1}, " 鸡蛋 "]}', ["3", "鸡蛋"]),
+    ('{"ingredients": [null, 3, {"a": 1}, " 鸡蛋 "]}', ["鸡蛋"]),
 ])
 def test_o1_recognize_ingredients_hostile_shapes(monkeypatch, raw, items):
     from kitchen import cooking

@@ -30,18 +30,20 @@ DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 # 「何岩峙/newtrend/aiserv」三个桌面图标当成食材吐出）。两段提示都加同一句
 # 负向约束，只认真实摆放的食材；模型侧是第一道，代码侧白名单是第二道兜底。
 _PROMPT_NO_SCREEN = (
-    "忽略屏幕、显示器、文字、图标、标签和包装字样，只认画面里真实摆放的食材。"
+    "忽略屏幕、显示器、文字、图标、标签和包装字样，只认画面里真实摆放的食材；"
+    "屏幕/图片里的食物、桌面物品、盒子、纸巾、电线、设备都不算食材；"
+    "不确定的不列；没有真实食材时返回空数组 []，不要猜、不要凑数。"
 )
 PROMPT_RECOGNIZE = (
-    "你是「今晚吃什么」的食材识别模块。看图列出能辨认的食材（中文常用名，"
-    "如：西红柿、鸡蛋、土豆、青椒、豆腐、五花肉）。"
-    + _PROMPT_NO_SCREEN
+    "你是「今晚吃什么」的食材识别模块。看图只列出画面里真实摆放、"
+    "清晰可见的食材（中文常用名）。" + _PROMPT_NO_SCREEN
     + '只输出 JSON：{"ingredients":["..."],"notes":""}'
 )
 
 # 重试姿态：实测长提示+高温下模型会陷入长推理、内容区打满 token 不出 JSON
 PROMPT_RECOGNIZE_STRICT = (
-    '列出图中的食材，' + _PROMPT_NO_SCREEN + '只输出 JSON：{"ingredients":["..."]}'
+    '列出图中真实摆放的食材，' + _PROMPT_NO_SCREEN
+    + '只输出 JSON：{"ingredients":["..."]}'
 )
 
 RECIPES_PATH = Path(__file__).with_name("recipes.json")
@@ -183,7 +185,7 @@ def recognize_ingredients(
     """
     api = api or settings.model_endpoint(DEFAULT_API)
     model = model or settings.get("model.model", DEFAULT_MODEL)
-    attempts = [(prompt, 0.2, 900), (PROMPT_RECOGNIZE_STRICT, 0.0, 400)]
+    attempts = [(prompt, 0.0, 900), (PROMPT_RECOGNIZE_STRICT, 0.0, 400)]
     last_raw = ""
     for p, temp, mt in attempts:
         text = _ask_vision(path, p, api, model, mt, temp, timeout)
@@ -201,6 +203,9 @@ def recognize_ingredients(
                 clean = [str(x).strip() for x in items
                          if isinstance(x, (str, int, float))
                          and not isinstance(x, bool) and str(x).strip()]
+                # 单点收口：所有调用方（板端 UI / 语音 / 评测）都过白名单，
+                # 非食材串（显示器图标/桌面文字）不进库存、不进推荐、不进 UI。
+                clean = _known_ingredients(clean)
                 return {"ingredients": clean,
                         "notes": str(d.get("notes", ""))}
             last_raw = text[:200]
@@ -377,9 +382,33 @@ def _ingredient_whitelist() -> set[str]:
 
 
 def _known_ingredients(items) -> list[str]:
-    """只保留白名单内的食材（归一化后比较），非食材串直接丢弃。"""
+    """只保留白名单内的食材（归一化后比较），非食材串直接丢弃。
+
+    兼容模型常带的修饰：`鸡蛋（煎蛋）`→`鸡蛋`、`番茄/西红柿`→取首个命中的词。
+    """
     wl = _ingredient_whitelist()
-    return [x for x in items if _norm(x) in wl]
+    out: list[str] = []
+    for raw in items:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if not text:
+            continue
+        if _norm(text) in wl:
+            out.append(raw)
+            continue
+        # 去括号修饰：「鸡蛋（煎蛋）」「土豆(切块)」
+        base = text.split("（", 1)[0].split("(", 1)[0].strip()
+        if base and _norm(base) in wl:
+            out.append(base)
+            continue
+        # 并列写法：「番茄/西红柿」「葱/蒜」
+        for part in text.replace("、", "/").split("/"):
+            part = part.strip()
+            if part and _norm(part) in wl:
+                out.append(part)
+                break
+    return out
 # 权威标签表（单一真源）：fetch_recipes 生成与 validate_recipes 校验共用，
 # 防两侧白名单漂移（探针 P1 修：13 道存量标签在旧白名单外，根因即双侧各存一份）。
 # 「家常菜」等一律规范为下列同义标准词。

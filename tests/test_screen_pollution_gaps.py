@@ -133,3 +133,28 @@ def test_pantry_is_allowed_into_inventory():
     wl = cooking._ingredient_whitelist()
     for x in PANTRY:
         assert _norm(x) in wl, x
+
+
+# ---------- ⑥ 单点收口：recognize_ingredients 自身也过白名单（板端 UI 直连路径） ----------
+
+def test_recognize_ingredients_filters_non_food_directly(monkeypatch):
+    """板端 UI 直接调 recognize_ingredients，污染词不得从这里漏出。"""
+    from kitchen import cooking
+    raw = '{"ingredients": ["何岩峙", "newtrend", "aiserv", "西红柿", "鸡蛋（煎蛋）"], "notes": ""}'
+    monkeypatch.setattr(cooking, "_ask_vision", lambda *a, **k: raw)
+    out = cooking.recognize_ingredients("/tmp/x.jpg", api="http://unused/v1", model="m")
+    assert out["ingredients"] == ["西红柿", "鸡蛋"], out
+
+
+def test_known_ingredients_handles_bracket_and_slash_modifiers():
+    assert _known_ingredients(["鸡蛋（煎蛋）", "土豆(切块)", "番茄/西红柿", "salt and pepper"]) == \
+        ["鸡蛋", "土豆", "番茄"]
+
+
+@pytest.mark.parametrize("prompt", [PROMPT_RECOGNIZE, PROMPT_RECOGNIZE_STRICT])
+def test_prompt_defaults_to_empty_not_guess(prompt):
+    """真机复现：无食材的显示器帧旧提示仍吐「土豆/豆腐」（都在示例里）。
+    新提示必须要求：无真实食材返回空数组、不猜不凑数、屏幕里的食物不算。"""
+    assert "空数组" in prompt and "不要猜" in prompt
+    assert "屏幕/图片里的食物" in prompt
+    assert "如：西红柿、鸡蛋" not in prompt
