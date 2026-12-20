@@ -287,19 +287,22 @@ class KitchenUI:
 
     def pool_visible_names(self) -> list[str]:
         """确认页 chip 顺序：启用的在前，用户点掉的在后（可点恢复）。"""
-        return (self.pool.active_names() + self.pool.excluded_names())[:12]
+        return (self.pool.active_names() + self.pool.excluded_names())[:8]
 
     def pool_chip_rects(self) -> dict[str, tuple[int, int, int, int]]:
-        """食材池确认页的食材 chip 热区（3 列 × 4 行，每块 118×44 ≥44px）。"""
+        """食材池确认页的食材 chip 热区（2 列 × 4 行，每块 99×44 ≥44px）。
+
+        布局与菜谱页主从结构一致：左侧 368×276 实时台面主视图，右侧 228px 窄栏。
+        """
         if self.page != "recipe" or not self.pool_confirm or self.voice_state:
             return {}
         w = self.w or 640
-        right_x = 232
-        right_w = w - 16 - right_x
+        right_x = w - 16 - 228          # 396（640 宽）
+        right_w = 228
         chip_x0 = right_x + 12
-        chip_y0 = 58 + 34
+        chip_y0 = 58 + 56               # 标题 + 提示行之后
         gap = 6
-        cols = 3
+        cols = 2
         chip_w = (right_w - 24 - gap * (cols - 1)) // cols
         chip_h = 44
         out = {}
@@ -449,6 +452,25 @@ class KitchenUI:
         ty = by + max(6, (bh - int(24 * scale)) // 2)
         c.draw_string(tx, ty, label, self._color(image, fg_rgb), scale=scale)
 
+    def _recipe_columns(self, w: int, top: int, content_bottom: int):
+        """菜谱页统一主从布局（SOTA 边缘屏）：4:3 实时台面是主视图（368×276，约 57% 宽），
+        文字/食材池只占右侧 228px 窄栏，不再用宽卡片挤占镜头。"""
+        gap = 12
+        preview_h = max(120, content_bottom - top)
+        preview_w = int(preview_h * 4 / 3)
+        if 16 + preview_w + gap + 200 > w - 16:
+            preview_w = max(120, w - 16 - gap - 200 - 16)
+        right_x = 16 + preview_w + gap
+        right_w = w - 16 - right_x
+        return (16, top, preview_w, preview_h), right_x, right_w
+
+    def _draw_live_badge(self, c, image, x: int, y: int, label: str = "实时台面"):
+        """在实时画面左上角叠一个小徽标，不占版面也不遮挡主体。"""
+        bw = max(88, len(label) * 16 + 34)
+        c.draw_rect(x + 8, y + 8, bw, 28, self._color(image, BG), thickness=-1)
+        c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, ACCENT), thickness=-1)
+        c.draw_string(x + 30, y + 12, label, self._color(image, ACCENT), scale=0.58)
+
     def _draw_preview(self, c, image, x, y, w, h, frame: str | None, placeholder: str):
         c.draw_rect(x, y, w, h, self._color(image, CARD), thickness=-1)
         if frame and Path(frame).exists() and hasattr(image, "load"):
@@ -459,7 +481,9 @@ class KitchenUI:
                     return
             except Exception:  # noqa: BLE001
                 pass
-        c.draw_string(x + 26, y + h // 2 - 10, placeholder,
+        plen = max(1, len(str(placeholder)))
+        px = x + max(10, (w - int(plen * 16)) // 2)
+        c.draw_string(px, y + h // 2 - 10, placeholder,
                       self._color(image, MUTED), scale=0.62)
 
     def _draw_topbar(self, c, image, title: str):
@@ -650,191 +674,187 @@ class KitchenUI:
             bg = _shade(bg, 0.7)
         c.draw_rect(x, y, w, h, self._color(image, bg), thickness=-1)
         c.draw_rect(x, y, w, h, self._color(image, ACCENT if active else GREY), thickness=1)
-        c.draw_string(x + 8, y + 4, name[:6],
-                      self._color(image, FG if active else MUTED), scale=0.62)
-        tag = (self.pool.source_text(name) if active else "已去掉 · 点恢复")[:10]
+        c.draw_string(x + 8, y + 2, name[:5],
+                      self._color(image, FG if active else MUTED), scale=0.58)
+        tag = (self.pool.source_text(name) if active else "已去掉·点恢复")[:9]
         c.draw_string(x + 8, y + 24, tag,
-                      self._color(image, ACCENT if active else WARN), scale=0.46)
+                      self._color(image, ACCENT if active else WARN), scale=0.44)
 
     def _render_pool_confirm(self, c, image, w, h, top, content_bottom):
-        """食材池确认页：左侧实时台面 + 来源，右侧可点掉/恢复的食材 chips。"""
-        left_x, left_w, left_h = 16, 200, 150
+        """食材池确认页：左侧 4:3 实时台面主视图（368×276），右侧 228px 窄栏放食材 chips。"""
+        rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
+        px, py, pw, ph = rect
         preview = self.live_frame or self.recipe_frame or self.frame_path
-        self._draw_preview(c, image, left_x, top, left_w, left_h,
-                           preview, "实时台面…")
+        self._draw_preview(c, image, px, py, pw, ph, preview, "实时台面…")
         if self.live_frame:
-            c.draw_string(left_x + 4, top + left_h - 18, "实时台面",
-                          self._color(image, ACCENT), scale=0.58)
-        sy = top + left_h + 8
-        c.draw_string(left_x, sy, "来源", self._color(image, MUTED), scale=0.62)
-        summary = (self.pool.source_summary() or "—").replace(" · ", "·")
-        self._draw_text(c, image, left_x, sy + 24, summary, FG,
-                        scale=0.62, max_chars=15, max_lines=2, line_h=22)
-        cam_txt = ("正在看台面…" if self.camera_scanning
-                   else (self.camera_message or "换角度/换食材会自动更新"))
-        self._draw_text(c, image, left_x, sy + 78, cam_txt,
-                        ACCENT if self.camera_scanning else MUTED,
-                        scale=0.58, max_chars=15, max_lines=2, line_h=21)
+            self._draw_live_badge(c, image, px, py)
+        elif self.live_error:
+            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+                          self._color(image, MUTED), scale=0.54)
 
-        right_x = 232
-        right_w = w - 16 - right_x
         card_h = max(120, content_bottom - top)
         c.draw_rect(right_x, top, right_w, card_h, self._color(image, CARD), thickness=-1)
-        c.draw_string(right_x + 14, top + 8,
+        c.draw_string(right_x + 12, top + 8,
                       f"食材池（{len(self.pool.active_names())}）",
-                      self._color(image, ACCENT), scale=0.86)
-        c.draw_string(right_x + 146, top + 15, "点食材可去掉/恢复",
-                      self._color(image, MUTED), scale=0.54)
-        for name, rect in self.pool_chip_rects().items():
-            self._draw_pool_chip(c, image, name, rect)
+                      self._color(image, ACCENT), scale=0.82)
+        c.draw_string(right_x + 12, top + 34, "点食材可去掉/恢复",
+                      self._color(image, MUTED), scale=0.5)
+        for name, chip_rect in self.pool_chip_rects().items():
+            self._draw_pool_chip(c, image, name, chip_rect)
         extra = len(self.pool.all_names()) - len(self.pool_visible_names())
         if extra > 0:
-            c.draw_string(right_x + 14, content_bottom - 30,
-                          f"还有 {extra} 样未显示", self._color(image, MUTED), scale=0.56)
-        if self.recipe_message:
-            self._draw_text(c, image, right_x + 14, content_bottom - 24,
+            c.draw_string(right_x + 12, content_bottom - 24,
+                          f"还有 {extra} 样未显示", self._color(image, MUTED), scale=0.52)
+        elif self.recipe_message:
+            self._draw_text(c, image, right_x + 12, content_bottom - 22,
                             self.recipe_message, MUTED,
-                            scale=0.54, max_chars=34, max_lines=1)
+                            scale=0.5, max_chars=14, max_lines=1)
 
     def _render_cooking(self, c, image, w, h, top, content_bottom):
-        """做菜模式：菜名 + 步骤大字 + 进度 + 右侧实时台面窗——湿手远距可读，边做边看锅。"""
+        """做菜模式：有实时画面时台面为主视图（368×276），右侧 228px 窄栏放大字步骤；
+        无实时画面时退回整宽大字卡（不伪造画面）。"""
         dish = self.dishes[self.dish_idx] if self.dishes else {}
         name = str(dish.get("name", ""))
-        # 有实时画面才分栏；没有则整屏大字（保留旧行为，远距优先）
-        live_on = bool(self.live_frame and Path(self.live_frame).exists())
-        live_w = 196 if live_on else 0
-        card_w = w - 32 - (live_w + 12 if live_on else 0)
-        c.draw_rect(16, top, card_w, 70, self._color(image, CARD), thickness=-1)
-        self._draw_text(c, image, 28, top + 6, name, ACCENT,
-                        scale=1.0, max_chars=24, max_lines=1)
         mins = dish.get("mins", "")
         missing = dish.get("missing") or []
         meta = (f"约{mins}分钟 · " + (f"缺：{'、'.join(map(str, missing))}" if missing else "食材齐")
                 + f" · 共 {self.cook_total} 步")
+        live_on = bool(self.live_frame and Path(self.live_frame).exists())
+        total = max(1, int(self.cook_total or 1))
+        done_n = max(0, min(int(self.cook_idx or 0), total))
+        done = bool(self.cook and self.cook.done)
+        head = "完成" if done else f"第 {self.cook_idx} / {self.cook_total} 步"
+
+        if live_on:
+            rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
+            px, py, pw, ph = rect
+            self._draw_preview(c, image, px, py, pw, ph, self.live_frame, "实时台面…")
+            self._draw_live_badge(c, image, px, py)
+            if self.live_error:
+                c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+                              self._color(image, MUTED), scale=0.54)
+
+            c.draw_rect(right_x, top, right_w, content_bottom - top,
+                        self._color(image, CARD), thickness=-1)
+            self._draw_text(c, image, right_x + 10, top + 8, name, ACCENT,
+                            scale=0.82, max_chars=10, max_lines=1)
+            self._draw_text(c, image, right_x + 10, top + 38, meta, MUTED,
+                            scale=0.52, max_chars=16, max_lines=1)
+            bar_x, bar_y, bar_w = right_x + 10, top + 70, right_w - 20
+            c.draw_rect(bar_x, bar_y, bar_w, 8, self._color(image, CARD_LIGHT), thickness=-1)
+            if done_n:
+                c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
+                            self._color(image, ACCENT), thickness=-1)
+            c.draw_string(right_x + 10, top + 86, head, self._color(image, WARN), scale=0.72)
+            self._draw_text(c, image, right_x + 10, top + 122, self.cook_step, FG,
+                            scale=0.86, max_chars=11, max_lines=4, line_h=34)
+            return
+
+        # 无实时画面：保持整屏大字步骤卡（远距可读优先）
+        card_w = w - 32
+        c.draw_rect(16, top, card_w, 70, self._color(image, CARD), thickness=-1)
+        self._draw_text(c, image, 28, top + 6, name, ACCENT,
+                        scale=1.0, max_chars=24, max_lines=1)
         c.draw_string(28, top + 42, meta, self._color(image, MUTED), scale=0.62)
 
         st_y = top + 78
         st_h = max(100, content_bottom - st_y)
         c.draw_rect(16, st_y, card_w, st_h, self._color(image, CARD), thickness=-1)
-        # 进度条
-        total = max(1, int(self.cook_total or 1))
-        done_n = max(0, min(int(self.cook_idx or 0), total))
         bar_x, bar_y, bar_w = 28, st_y + 12, card_w - 24
         c.draw_rect(bar_x, bar_y, bar_w, 8, self._color(image, CARD_LIGHT), thickness=-1)
         if done_n:
             c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
                         self._color(image, ACCENT), thickness=-1)
-        done = bool(self.cook and self.cook.done)
-        head = "完成" if done else f"第 {self.cook_idx} / {self.cook_total} 步"
         c.draw_string(28, st_y + 28, head, self._color(image, WARN), scale=0.8)
         self._draw_text(c, image, 28, st_y + 68, self.cook_step, FG,
-                        scale=1.0, max_chars=18 if live_on else 24,
-                        max_lines=3, line_h=40)
-
-        # 右侧实时台面窗：边跟步骤边看锅，不打断语音对话
-        if live_on:
-            lx = 16 + card_w + 12
-            lh = min(150, st_h)
-            self._draw_preview(c, image, lx, top, live_w, lh,
-                               self.live_frame, "实时台面…")
-            c.draw_string(lx + 4, top + lh + 4, "实时台面",
-                          self._color(image, MUTED), scale=0.6)
-        elif self.live_error:
+                        scale=1.0, max_chars=24, max_lines=3, line_h=40)
+        if self.live_error:
             c.draw_string(28, content_bottom - 16, f"台面画面：{self.live_error}",
                           self._color(image, MUTED), scale=0.58)
 
     def _render_recipe_home(self, c, image, w, h, top, content_bottom):
-        left_x = 16
-        left_w = 248
-        left_h = 186
-        right_x = left_x + left_w + 16
-        right_w = w - 16 - right_x
+        """菜谱首页/推荐页：左侧 4:3 实时台面主视图（368×276），右侧 228px 窄栏只放
+        当前推荐的少量关键信息，文字不再占半屏。"""
+        rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
+        px, py, pw, ph = rect
 
         preview = self.live_frame or self.recipe_frame or self.frame_path
-        self._draw_preview(c, image, left_x, top, left_w, left_h,
-                           preview, "把食材放到镜头下…")
-        if self.live_frame:
-            c.draw_string(left_x + 4, top + left_h - 18, "实时台面",
-                          self._color(image, ACCENT), scale=0.58)
-        ing_txt = "食材：" + ("、".join(self.ingredients) if self.ingredients else "（未识别）")
-        self._draw_text(c, image, left_x, top + left_h + 8, ing_txt, FG,
-                        scale=0.66, max_chars=15, max_lines=2, line_h=25)
-        if self.pool.source_summary():
-            self._draw_text(c, image, left_x, top + left_h + 58,
-                            "来源：" + self.pool.source_summary().replace(" · ", "·"), MUTED,
-                            scale=0.55, max_chars=17, max_lines=2, line_h=20)
+        self._draw_preview(c, image, px, py, pw, ph, preview, "把食材放到镜头下…")
+        if self.live_frame and Path(self.live_frame).exists():
+            self._draw_live_badge(c, image, px, py)
+        elif self.live_error:
+            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+                          self._color(image, MUTED), scale=0.54)
+        # 画面底部叠一行当前食材/来源（不另占文字栏）
+        if self.ingredients:
+            ing_txt = "食材：" + "、".join(self.ingredients)
+            c.draw_rect(px, py + ph - 30, pw, 30, self._color(image, BG), thickness=-1)
+            c.draw_string(px + 10, py + ph - 24, ing_txt[:28],
+                          self._color(image, FG), scale=0.6)
 
         if self.dishes:
             cur = self.dishes[self.dish_idx]
-            rec_h = 132
+            rec_h = 152
             c.draw_rect(right_x, top, right_w, rec_h, self._color(image, CARD), thickness=-1)
             self._draw_text(c, image, right_x + 12, top + 8, cur.get("name", ""),
-                            ACCENT, scale=1.0, max_chars=15, max_lines=1)
+                            ACCENT, scale=0.88, max_chars=10, max_lines=2, line_h=28)
             mins = cur.get("mins", "")
             missing = cur.get("missing") or []
-            meta = (f"推荐 {self.dish_idx + 1}/{len(self.dishes)} · 约{mins}分钟 · "
-                    + (f"缺：{'、'.join(map(str, missing))}" if missing else "食材齐"))
-            self._draw_text(c, image, right_x + 12, top + 44, meta, MUTED,
-                            scale=0.6, max_chars=19, max_lines=1)
-            others = [d.get("name", "") for i, d in enumerate(self.dishes[:4])
-                      if i != self.dish_idx][:2]
-            if others:
-                self._draw_text(c, image, right_x + 12, top + 74,
-                                "备选：" + " / ".join(map(str, others)), MUTED,
-                                scale=0.58, max_chars=24, max_lines=1)
+            meta = (f"推荐 {self.dish_idx + 1}/{len(self.dishes)} · 约{mins}分钟")
+            self._draw_text(c, image, right_x + 12, top + 66, meta, MUTED,
+                            scale=0.56, max_chars=16, max_lines=1)
+            if missing:
+                self._draw_text(c, image, right_x + 12, top + 92,
+                                "缺：" + "、".join(map(str, missing)), WARN,
+                                scale=0.56, max_chars=16, max_lines=1)
             needs = cur.get("needs") or cur.get("needs_raw") or []
             if needs:
-                c.draw_string(right_x + 12, top + 106,
-                              "需要：" + "、".join(map(str, needs))[:22],
-                              self._color(image, MUTED), scale=0.56)
+                self._draw_text(c, image, right_x + 12, top + 92 if not missing else top + 116,
+                                "需要：" + "、".join(map(str, needs)),
+                                MUTED, scale=0.56, max_chars=16, max_lines=1)
 
             st_y = top + rec_h + 8
-            st_h = max(70, content_bottom - st_y)
+            st_h = max(60, content_bottom - st_y)
             c.draw_rect(right_x, st_y, right_w, st_h, self._color(image, CARD), thickness=-1)
-            self._draw_text(c, image, right_x + 12, st_y + 12,
-                            "点下方绿色「开始教学」\n逐步看做法；「改食材」可回食材池调整。",
-                            FG, scale=0.68, max_chars=17, max_lines=3, line_h=28)
+            self._draw_text(c, image, right_x + 12, st_y + 10,
+                            "点下方「开始教学」\n「改食材」可回食材池",
+                            FG, scale=0.62, max_chars=12, max_lines=3, line_h=24)
         else:
             card_h = max(120, content_bottom - top)
             c.draw_rect(right_x, top, right_w, card_h, self._color(image, CARD), thickness=-1)
             if self.camera_scanning:
-                c.draw_string(right_x + 14, top + 16, "正在看台面…",
-                              self._color(image, ACCENT), scale=0.86)
-                self._draw_text(c, image, right_x + 14, top + 58,
-                                "把食材放到镜头中央，我会自动并入食材池；\n换角度或换食材也会实时更新。",
-                                MUTED, scale=0.62, max_chars=19, max_lines=4, line_h=26)
+                c.draw_string(right_x + 12, top + 12, "正在看台面…",
+                              self._color(image, ACCENT), scale=0.8)
+                self._draw_text(c, image, right_x + 12, top + 52,
+                                "把食材放到镜头中央，换角度或换食材会自动更新。",
+                                MUTED, scale=0.58, max_chars=12, max_lines=5, line_h=24)
             elif self.upload_waiting:
-                c.draw_string(right_x + 14, top + 14, "等手机补图",
-                              self._color(image, ACCENT), scale=0.86)
-                self._draw_text(c, image, right_x + 14, top + 52,
-                                "手机拍冰箱/橱柜上传后，\n回来点下方「收补图」。\n也可以直接点「随口说」。",
-                                FG, scale=0.64, max_chars=20, max_lines=5, line_h=27)
+                c.draw_string(right_x + 12, top + 12, "等手机补图",
+                              self._color(image, ACCENT), scale=0.8)
+                self._draw_text(c, image, right_x + 12, top + 52,
+                                "手机拍冰箱/橱柜上传后，回来点「收补图」。",
+                                FG, scale=0.6, max_chars=12, max_lines=5, line_h=24)
             elif self.recipe_message:
-                c.draw_string(right_x + 14, top + 12, "今晚吃什么？",
-                              self._color(image, ACCENT), scale=0.86)
-                self._draw_text(c, image, right_x + 14, top + 48, self.recipe_message,
-                                FG, scale=0.64, max_chars=19, max_lines=4, line_h=26)
-                hint = ("点「改食材」去掉不对的，或手机补图/随口说补全。"
-                        if self.ingredients else
-                        "手机补图或随口说「还有西红柿、鸡蛋」。")
-                self._draw_text(c, image, right_x + 14, content_bottom - 46, hint,
-                                MUTED, scale=0.56, max_chars=22, max_lines=2, line_h=22)
+                c.draw_string(right_x + 12, top + 12, "今晚吃什么？",
+                              self._color(image, ACCENT), scale=0.8)
+                self._draw_text(c, image, right_x + 12, top + 48, self.recipe_message,
+                                FG, scale=0.6, max_chars=12, max_lines=6, line_h=24)
             elif self.ingredients:
-                c.draw_string(right_x + 14, top + 14, "今晚吃什么？",
-                              self._color(image, ACCENT), scale=0.86)
-                self._draw_text(c, image, right_x + 14, top + 52,
-                                "这些食材暂时凑不出菜。\n点下方「改食材」核对，\n或手机补图 / 随口说补全。",
-                                FG, scale=0.64, max_chars=20, max_lines=5, line_h=27)
+                c.draw_string(right_x + 12, top + 12, "今晚吃什么？",
+                              self._color(image, ACCENT), scale=0.8)
+                self._draw_text(c, image, right_x + 12, top + 50,
+                                "暂时凑不出菜。点下方「改食材」核对，或手机补图/随口说补全。",
+                                FG, scale=0.6, max_chars=12, max_lines=6, line_h=24)
             else:
-                c.draw_string(right_x + 14, top + 14, "还没看到食材",
-                              self._color(image, ACCENT), scale=0.9)
-                self._draw_text(c, image, right_x + 14, top + 54,
-                                "把食材放到镜头下，我会自动识别。\n也可以：\n· 手机拍冰箱/橱柜补图\n· 随口说「还有西红柿、鸡蛋」",
-                                FG, scale=0.64, max_chars=20, max_lines=5, line_h=27)
+                c.draw_string(right_x + 12, top + 12, "还没看到食材",
+                              self._color(image, ACCENT), scale=0.82)
+                self._draw_text(c, image, right_x + 12, top + 52,
+                                "把食材放到镜头下，会自动识别。\n也可：\n· 手机补图\n· 随口说「还有西红柿、鸡蛋」",
+                                FG, scale=0.6, max_chars=12, max_lines=7, line_h=24)
                 if self.camera_message:
-                    self._draw_text(c, image, right_x + 14, content_bottom - 26,
+                    self._draw_text(c, image, right_x + 12, content_bottom - 22,
                                     self.camera_message, MUTED,
-                                    scale=0.54, max_chars=22, max_lines=1)
+                                    scale=0.5, max_chars=14, max_lines=1)
 
     def snapshot(self, path: str | Path) -> bool:
         """把当前离屏 canvas 存成图片（验证/调试用）。"""

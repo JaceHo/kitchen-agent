@@ -557,3 +557,47 @@ def test_run_ui_loop_recipe_live_capture(tmp_path):
     )
     assert ui.page == "recipe", ui.page
     assert grabs and ui.live_frame == str(live), (grabs, ui.live_frame)
+
+def test_recipe_layout_preview_is_main_view_and_text_rail_narrow(tmp_path):
+    """SOTA 边缘屏布局：菜谱页 4:3 实时台面是主视图（≥55% 宽），文字/食材池只占右侧窄栏。"""
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    ui.set_live_frame(str(live), now=1.0)
+    dishes = [{"name": "西红柿炒鸡蛋", "mins": 10, "needs": ["西红柿", "鸡蛋"],
+               "steps": ["西红柿切块", "鸡蛋打散炒熟盛出", "合炒调味出锅"], "missing": []}]
+    ui.set_recipe(["西红柿", "鸡蛋"], dishes, frame=str(live))
+    ui.render()
+    # 预览被画成 368×276，覆盖屏幕宽 57.5%（> 屏幕一半）
+    assert ui._canvas.images, "推荐页应画实时台面"
+    ix, iy, img = ui._canvas.images[0]
+    assert (ix, iy) == (16, 58)
+    assert img.resized == (368, 276), img.resized
+    assert img.resized[0] / 640 >= 0.55
+    # 文字卡片只在右侧 228px 窄栏（不再占 360px）
+    card_rects = [(x, y, w, h) for (x, y, w, h, _c) in ui._canvas.rects
+                  if x >= 390 and w <= 240 and h >= 60]
+    assert any(x == 396 and w == 228 for (x, _y, w, _h) in card_rects), card_rects
+    assert all(w <= 228 for (_x, _y, w, _h) in card_rects)
+
+    # 食材池确认页同样是左侧大预览 + 右侧 2×4 窄栏 chips
+    ui.add_ingredients(["青菜"], "voice")
+    ui.pool_confirm = True
+    ui.set_live_frame(str(live), now=2.0)
+    chips = ui.pool_chip_rects()
+    assert len(chips) == 3
+    assert all(x >= 396 and w >= 90 and h >= 44 for x, y, w, h in chips.values())
+    ui.render()
+    ix2, iy2, img2 = ui._canvas.images[0]
+    assert img2.resized == (368, 276)
+
+    # 做菜模式有实时帧：预览仍是主视图，右侧窄栏放大字步骤
+    ui.set_recipe(["西红柿", "鸡蛋"], dishes, frame=str(live))
+    ui.set_live_frame(str(live), now=3.0)
+    ui.cook_next()
+    ui.set_live_frame(str(live), now=3.0)
+    ui.render()
+    assert ui._canvas.images[0][2].resized == (368, 276)
+    texts = [t[2] for t in ui._canvas.texts]
+    assert "实时台面" in texts and any("西红柿切块" in t for t in texts)
