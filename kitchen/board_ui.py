@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -945,6 +946,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None}
     last_cam_sig: dict = {"sig": None, "frame": None}
+    # 巡检后台任务：VLM/MAP 判定可能 10–30s，绝不能阻塞 UI 主循环（否则启动即冻结实时预览）。
+    patrol_job: dict = {"thread": None, "result": None, "error": None,
+                        "alerts": [], "spawn_mode": mode}
 
     def _live_grab() -> str | None:
         """实时抓一帧：优先用注入的轻量抓帧器，否则复用台面目标抓帧。"""
@@ -1063,25 +1067,72 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.set_status("待机")
                 ui.render()
         _poll_cam_result()
-        if time.time() >= next_due and ui.page == "patrol":
-            ui.set_status("巡检中…")
-            ui.render()
-            cap.next_round()
-            report = patrol(cap, analyze_fn, sinks, log_path=log_path,
-                            targets=targets, state=state, mode=mode)
-            nxt = report.pop("next_state", None)
-            if nxt is not None:
-                state = nxt
-                if on_state is not None:
-                    on_state(state)
-            last_report = report
-            ui.set_report(report, frame=cap.frame, state=state)
-            ui.set_status("待机")
+        # 巡检完成回收（主线程统一改 state / UI；worker 只做取帧+MVP 判定）
+        job = patrol_job
+        just_finished = False
+        if job["thread"] is not None and not job["thread"].is_alive():
+            just_finished = True
+            job["thread"].join(timeout=0)
+            job["thread"] = None
+            err = job["error"]
+            if err:
+                _append_ui_event(ui_log, "patrol_failed", error=str(err)[:120])
+                ui.set_status(f"巡检失败：{str(err).split(':')[0]}")
+                done += 1
+            else:
+                report = job["result"] or {}
+                nxt = report.pop("next_state", None)
+                if nxt is not None:
+                    # 保留巡检期间用户手动改的模式 / “我在这里”确认窗
+                    if state.mode != job["spawn_mode"]:
+                        nxt.mode = state.mode
+                    nxt.acked_until = max(nxt.acked_until, state.acked_until)
+                    state = nxt
+                    if on_state is not None:
+                        on_state(state)
+                last_report = report
+                ui.set_report(report, frame=cap.frame, state=state)
+                if job["alerts"]:
+                    ui.alert_sink(job["alerts"][-1])
+                ui.set_status("待机")
+                done += 1
+            job.update({"result": None, "error": None, "alerts": []})
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
-            done += 1
             next_due = time.time() + max(0.0, interval)
+        if (time.time() >= next_due and ui.page == "patrol"
+                and patrol_job["thread"] is None and not just_finished):
+            ui.set_status("巡检中…")
+            ui.render()
+            cap.next_round()
+            spawn_mode = state.mode
+            spawn_state = replace(state)
+            alerts: list[str] = []
+
+            def _queue_alert(msg, _alerts=alerts):
+                _alerts.append(str(msg))
+                return True
+
+            wsinks = dict(sinks or {})
+            if "screen_alert" in wsinks:
+                wsinks["screen_alert"] = _queue_alert
+            if "manual_confirm" in wsinks:
+                wsinks["manual_confirm"] = _queue_alert
+
+            def _run_patrol(_state=spawn_state, _mode=spawn_mode, _sinks=wsinks):
+                try:
+                    patrol_job["result"] = patrol(
+                        cap, analyze_fn, _sinks, log_path=log_path,
+                        targets=targets, state=_state, mode=_mode)
+                except Exception as e:  # noqa: BLE001 — 巡检异常不能打崩 UI/预览
+                    patrol_job["error"] = f"{type(e).__name__}: {e}"
+
+            patrol_job.update({"spawn_mode": spawn_mode, "alerts": alerts,
+                               "result": None, "error": None})
+            th = threading.Thread(target=_run_patrol, name="kitchen-patrol", daemon=True)
+            patrol_job["thread"] = th
+            th.start()
         # 实时台面预览：巡检页与菜谱页都刷新（不再只在菜谱页）；
         # 菜谱页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
         if live_interval > 0 and time.time() >= next_live:

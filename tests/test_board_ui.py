@@ -226,6 +226,43 @@ def test_run_ui_loop_one_round_and_screens(tmp_path):
     assert (tmp_path / "ui.png").exists()
 
 
+def test_live_preview_keeps_updating_while_patrol_is_slow(tmp_path):
+    """启动巡检的 MAP/VLM 很慢时，主循环不能被阻塞：实时预览要持续刷新。
+
+    真机 MAP 三目标实测 ~25s；若 patrol 同步跑，默认巡检页会一直停在
+    静态/占位帧，等于回到「启动静态图」问题。
+    """
+    ui, _ = _make_ui(tmp_path)
+    frame = tmp_path / "live.jpg"
+    frame.write_bytes(b"j")
+    live_hits_during = {"n": 0}
+    state = {"analyzing": False}
+
+    def slow_analyze(path):
+        state["analyzing"] = True
+        time.sleep(0.25)
+        state["analyzing"] = False
+        return {"normal": True, "hazards": [], "summary": "ok", "confidence": "高"}
+
+    def live_frame():
+        if state["analyzing"]:
+            live_hits_during["n"] += 1
+        return str(frame)
+
+    rep = board_ui.run_ui_loop(
+        ui, lambda t: str(frame), slow_analyze,
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"), state=KitchenState(mode="home"),
+        mode="home", interval=0, rounds=1, sinks={},
+        snapshot_path=str(tmp_path / "live.png"),
+        live_interval=0.05, live_frame_fn=live_frame,
+    )
+    assert rep["points"] == 1
+    assert live_hits_during["n"] >= 2, "巡检判定期间实时预览必须仍在刷帧"
+    assert ui.live_frame == str(frame)
+    assert (tmp_path / "live.png").exists()
+
+
 def test_run_ui_loop_buttons_toggle_ack_exit(tmp_path):
     ui, _ = _make_ui(tmp_path)
     rects = ui.button_rects()
