@@ -4,9 +4,11 @@ description: >
   Mac 上模仿板端：真模型本地推理（llama.cpp :8081），测试夹具帧当摄像头，
   console sink 代替扬声器/屏幕/推送；日志与真机证据链隔离。
 model:
-  api_base: http://127.0.0.1:8081/v1/chat/completions
-  models_endpoint: http://127.0.0.1:8081/v1/models
-  model: MiniCPM-V-4_6-Q4_K_M.gguf
+  # 默认本机 llama.cpp；Mac 上也可切官方 MAP 做「云模型 mimic」：
+  #   DEV_MODEL_API=https://api.modelbest.cn/v1 DEV_MODEL=MiniCPM-V-4.7-1B \
+  #   MAP_API_KEY=...（或 source ~/.config/kitchen-agent/map.env）
+  api_base: ${DEV_MODEL_API:-http://127.0.0.1:8081/v1/chat/completions}
+  model: ${DEV_MODEL:-MiniCPM-V-4_6-Q4_K_M.gguf}
   max_image_side: 800          # >2000px 本地推理超时，红线（config.example 同口径）
 camera:
   kind: fixture                # 夹具静态帧 = 相机替身

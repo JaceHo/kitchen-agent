@@ -21,6 +21,11 @@ fallbacks:
   offline: 本地状态机 + 屏幕告警，判定降级 unknown 转人工（DEPLOY.md §5）
   harness_unavailable: PicoClaw 文本向兜底（DEPLOY.md §5）
 ota: disabled                                # 演示窗口内禁 OTA（busy 锁 + 人工确认）
+model:
+  # prod 同 qa 走官方 MAP（环境变量注入，缺配置直接拒绝，不冒充 dev 本地端点）
+  api_base: ${MAP_API_BASE}
+  model: ${MAP_MODEL}
+  max_image_side: 800
 notify:
   channel: serverchan
 log: ./data/events.jsonl

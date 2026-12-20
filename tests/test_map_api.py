@@ -143,15 +143,55 @@ def test_qa_verify_env_hits_models_with_bearer():
     try:
         env = dict(os.environ, KITCHEN_ENV="qa",
                    MAP_API_BASE=f"http://127.0.0.1:{port}/v1",
-                   MAP_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-live-test")
+                   MAP_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-live-test",
+                   PINECAM_SSH="root@pinecam.invalid")
         r = subprocess.run([sys.executable, "scripts/verify_env.py", "qa"],
                            cwd=ROOT, env=env, capture_output=True, text=True,
                            timeout=60)
         assert r.returncode == 0, r.stdout + r.stderr
         assert "MAP /v1/models 验权" in r.stdout and "PASS" in r.stdout
+        # 板不在线时必须诚实 SKIP；绝不能因空 host 连到 localhost:22 误报 PASS
+        assert "SKIP [qa] 设备 SSH 可达" in r.stdout
+        assert "PASS [qa] 设备 SSH 可达" not in r.stdout
         assert seen["path"] == "/v1/models"
         assert seen["auth"] == "Bearer sk-live-test"
         assert "sk-live-test" not in r.stdout          # 密钥不回显
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+def test_dev_verify_env_accepts_map_override_and_normalizes_models_url():
+    """Mac mini dev 也能用官方 MAP 做云模型 mimic：DEV_MODEL_API 写 base 即可。"""
+    seen = {"path": None, "auth": None}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen["path"] = self.path
+            seen["auth"] = self.headers.get("Authorization")
+            body = json.dumps({"data": [{"id": "MiniCPM-V-4.7-1B"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = dict(os.environ, KITCHEN_ENV="dev",
+                   DEV_MODEL_API=f"http://127.0.0.1:{port}/v1",
+                   DEV_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-dev-test")
+        r = subprocess.run([sys.executable, "scripts/verify_env.py", "dev"],
+                           cwd=ROOT, env=env, capture_output=True, text=True,
+                           timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "本地模型端点可达" in r.stdout and "PASS" in r.stdout
+        assert seen["path"] == "/v1/models"
+        assert "sk-dev-test" not in r.stdout
     finally:
         srv.shutdown()
         srv.server_close()

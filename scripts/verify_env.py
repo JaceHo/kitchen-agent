@@ -68,7 +68,8 @@ def verify(profile: str) -> bool:
 
     # ── dev：本机模仿 ─────────────────────────────────
     if profile == "dev":
-        ep = cfg["model"]["models_endpoint"]
+        # 与运行时同一口径：从 model.api_base 归一 /models，支持 DEV_MODEL_API 指向 MAP
+        ep = settings.models_url(settings.model_endpoint())
         alive = http_ok(ep)
         check("PASS" if alive else "FAIL", "[dev] 本地模型端点可达", ep)
         frames = ROOT / cfg["camera"]["frames_dir"]
@@ -83,9 +84,13 @@ def verify(profile: str) -> bool:
 
     # ── qa：实机链路（设备在途时诚实 SKIP）─────────────
     if profile == "qa":
-        ssh = str(settings.get("device.ssh", ""))
-        host = ssh.split("@")[-1]
+        # 必须显式按 profile 取值：否则 KITCHEN_ENV=dev 时读到 dev 配置（无 device）
+        # 得到空 host，Python 会把 "" 解析成 localhost:22 误报 PASS。
+        ssh = str(settings.get("device.ssh", "", profile_name=profile))
+        host = ssh.split("@")[-1] if ssh else ""
         try:
+            if not host:
+                raise OSError("no host")
             socket.create_connection((host, 22), timeout=3).close()
             reachable = True
         except OSError:

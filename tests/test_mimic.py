@@ -125,3 +125,47 @@ def test_patrol_half_failure_continues_other_targets(tmp_path):
     assert rep["points"] == 2
     assert rep["abnormal"] == ["水槽"]
     assert len(log.read_text().splitlines()) == 2
+
+
+def test_dev_cloud_mimic_switch_via_env():
+    """dev 不改仓库即可在 Mac 上切官方 MAP（与 qa 同一套 Bearer/URL 口径）。"""
+    code = (
+        "import sys; sys.path.insert(0, '.');"
+        "from kitchen import settings;"
+        "print(settings.model_endpoint('http://127.0.0.1:8081/v1'));"
+        "print(settings.get('model.model'));"
+        "print(settings.api_headers().get('Authorization'))"
+    )
+    env = dict(os.environ, KITCHEN_ENV="dev",
+               DEV_MODEL_API="https://api.modelbest.cn/v1",
+               DEV_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-map-test")
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[0] == "https://api.modelbest.cn/v1"
+    assert lines[1] == "MiniCPM-V-4.7-1B"
+    assert lines[2] == "Bearer sk-map-test"
+
+
+def test_prod_is_runnable_with_map_but_refuses_dev_fallback():
+    code = ("import sys; sys.path.insert(0, '.');"
+            "from kitchen import settings;"
+            "print(settings.model_endpoint('http://127.0.0.1:8081/v1'))")
+    base = dict(os.environ, KITCHEN_ENV="prod", MAP_API_BASE="", MAP_MODEL="")
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=base,
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "拒绝用 dev 端点冒充" in (r.stderr + r.stdout)
+
+    prod_env = dict(base, MAP_API_BASE="https://api.modelbest.cn/v1",
+                    MAP_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-prod-test")
+    r2 = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=prod_env,
+                        capture_output=True, text=True)
+    assert r2.returncode == 0 and "api.modelbest.cn/v1" in r2.stdout
+
+
+def test_prod_config_declares_map_model_and_redline():
+    prod = settings.load("prod")
+    assert prod["model"]["api_base"] == "${MAP_API_BASE}"
+    assert prod["model"]["max_image_side"] <= 800

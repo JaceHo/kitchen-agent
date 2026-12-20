@@ -5,9 +5,29 @@
 
 | profile | 跑在哪 | 相机 | 模型 | 推送 | 用途 |
 |---|---|---|---|---|---|
-| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 本地 llama.cpp `:8081`（MiniCPM-V-4.6） | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
+| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 默认本地 llama.cpp `:8081`（MiniCPM-V-4.6）；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
 | **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
-| **prod** | 评审现场 | 同 qa | 冻结 | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
+| **prod** | 评审现场（Mac 也可直接跑） | 同 qa | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
+
+## Mac mini dev mimic 一键就绪
+
+```bash
+./scripts/dev_setup.sh          # 起/复用本地 llama.cpp + verify_env.py all
+./scripts/dev_setup.sh --full   # 再跑全量 pytest + 用户旅程演示 + 六角度演示
+```
+
+- Mac mini 上能高保真模仿：状态机/时序/证据链/菜谱/交互/夹具帧/压缩红线/降级与坏响应/console sink。
+- 想在 Mac 上用**官方 MAP 模型**跑 dev（云模型 mimic，不占板上时间）：
+
+```bash
+source ~/.config/kitchen-agent/map.env      # 本机私密文件，仓库外
+export DEV_MODEL_API=https://api.modelbest.cn/v1
+export DEV_MODEL=MiniCPM-V-4.7-1B
+KITCHEN_ENV=dev python3 scripts/verify_env.py dev
+```
+
+- 不能替代实机验收：AX630C/NPU 性能、1GB/4GB 内存余量、MaixPy 摄像头 `close()`/AX_POOL、设备独占与 busy 锁、2.4" 触摸屏、双麦/AEC、CPM Harness/o5 全双工、Wi-Fi/OTA 物理时序。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §3。
+- prod 是冻结镜像：不注入 `MAP_API_BASE`/`MAP_MODEL` 会直接拒绝启动（不冒充 dev 本地端点）；评审前 `verify_env.py prod` 校验阈值/state/文案锁。
 
 ## 用法
 

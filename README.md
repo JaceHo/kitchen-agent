@@ -67,6 +67,8 @@
 
 ```bash
 cd ~/code/kitchen-agent
+./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
+# 等价手工：
 python3 -m pytest tests/ -q                            # 全量：单测 + mimic + 交互 + 六条旅程（含真模型 e2e，需 :8081）
 python3 tests/smoke_local.py                      # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                 # 真机识别评测 → docs/EVAL.md
