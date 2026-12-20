@@ -19,7 +19,8 @@ python3 scripts/verify_env.py prod     # 锁一致性（阈值 vs actions.py、s
 python3 scripts/verify_env.py all
 ```
 
-密钥只走环境变量（`WX_SENDKEY` 等），配置里用 `${VAR}` 占位展开；`env/local.yaml` 不入库（rsync 已排除）。
+密钥只走环境变量（`WX_SENDKEY`、`MAP_API_KEY`/`MODELBEST_API_KEY` 等），配置里用 `${VAR}` 占位展开；`env/local.yaml` 不入库（rsync 已排除）。
+qa 走官方 MAP 时：`MAP_API_BASE=https://api.modelbest.cn/v1`（或完整 `/v1/chat/completions`，代码自动归一）、`MAP_MODEL` 以 `GET /v1/models` 为准、`MAP_API_KEY` 为个人 Key（Bearer）；`verify_env.py qa` 会做真实 `/v1/models` 验权。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §4。
 
 ## 部署到实机（qa）
 

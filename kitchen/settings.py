@@ -91,3 +91,50 @@ def model_endpoint(default: str | None = None) -> str:
     raise SystemExit(
         f"环境 {profile()} 未配置 model.api_base（如 MAP_API_BASE 未注入）——"
         f"拒绝用 dev 端点冒充，请显式传参或补配置")
+
+
+# ---- MAP（platform.modelbest.cn / api.modelbest.cn）接入支持 ----
+# 官方文档：Base URL = https://api.modelbest.cn/v1，请求头
+# Authorization: Bearer <个人 API Key>；个人程序用个人 Key（设备扫码绑定的
+# 凭证是给预装应用和 O5 Harness 的，不能拿来给脚本直连）。
+# Key 只从环境变量读，绝不写进仓库/配置：MAP_API_KEY 优先，兼容官方文档的
+# MODELBEST_API_KEY。
+def model_api_key() -> str:
+    return (os.environ.get("MAP_API_KEY")
+            or os.environ.get("MODELBEST_API_KEY") or "").strip()
+
+
+def api_headers() -> dict:
+    """模型请求头：有 Key 带 Bearer，无 Key 保持原样（dev 本地 llama.cpp）。"""
+    headers = {"Content-Type": "application/json"}
+    key = model_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def chat_completions_url(api: str) -> str:
+    """把用户填的 base 归一成 chat/completions 完整端点。
+
+    官方给的是 base（.../v1），本地历史配置是完整端点（.../v1/chat/completions）；
+    两种口径都认，避免 qa 直接 POST 到 /v1 吃 404（也不 /v1/v1 双拼）。
+    """
+    s = str(api or "").strip().rstrip("/")
+    if s.endswith("/chat/completions"):
+        return s
+    if s.endswith("/v1"):
+        return s + "/chat/completions"
+    # 裸域名或自定义前缀：按 OpenAI 兼容最小猜测补 /v1（官方 base 明确是 /v1）
+    return s + "/v1/chat/completions"
+
+
+def models_url(api: str) -> str:
+    """同一口径推出 /v1/models 验权地址。"""
+    s = str(api or "").strip().rstrip("/")
+    if s.endswith("/models"):
+        return s
+    if s.endswith("/chat/completions"):
+        return s[:-len("/chat/completions")] + "/models"
+    if s.endswith("/v1"):
+        return s + "/models"
+    return s + "/v1/models"

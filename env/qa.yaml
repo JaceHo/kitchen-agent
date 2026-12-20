@@ -29,6 +29,7 @@ state:
   ack_sec: 90
 recipes: kitchen/recipes.json
 secrets_required:
+  - MAP_API_KEY                             # 个人 API Key（Bearer），仅环境变量
   - WX_SENDKEY                              # Server酱 key，仅环境变量
 deploy_script: scripts/deploy_qa.sh
 preflight_doc: docs/DEPLOY.md

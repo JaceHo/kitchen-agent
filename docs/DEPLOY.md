@@ -6,6 +6,7 @@
 ## 1. 凭证与网络
 
 - [ ] MAP 账号绑定：扫平台个人账户页二维码（api.modelbest.cn），体验额度到账；
+- [ ] 个人 API Key：脚本直连 MAP 用个人 Key（`MAP_API_KEY` / `MODELBEST_API_KEY` 环境变量，不入库）；设备扫码凭证只给预装应用/O5 Harness；
 - [ ] `/root/o5_config.json`：如用个人 Key 才写 `foreground.apiKey`；**不用时留空**
       （非空会覆盖扫码绑定的设备凭证，两套凭证不要混用）；
 - [ ] 启动前**等网络与时间同步**（NTP）就绪再发起首个模型调用与首个事件——

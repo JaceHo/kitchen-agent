@@ -91,7 +91,7 @@ def analyze_image(
 
     未显式传参时按 KITCHEN_ENV（dev/qa/prod）取 model.api_base / model.model。
     """
-    api = api or settings.model_endpoint(DEFAULT_API)
+    api = settings.chat_completions_url(api or settings.model_endpoint(DEFAULT_API))
     model = model or settings.get("model.model", DEFAULT_MODEL)
     path = prepare_frame(path)          # 红线：送模型前压到 max_side≤800（mimic 覆盖）
     b64 = base64.b64encode(open(path, "rb").read()).decode()
@@ -109,7 +109,7 @@ def analyze_image(
     }
     req = urllib.request.Request(
         api, data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers=settings.api_headers(),
     )
     # 网络层异常按「判定失败」处理（与 cooking._ask_vision 同口径；探针 D3）：
     # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方。

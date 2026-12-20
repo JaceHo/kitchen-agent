@@ -94,10 +94,38 @@ def verify(profile: str) -> bool:
             check("PASS", "[qa] 设备 SSH 可达", ssh)
         else:
             check("SKIP", "[qa] 设备 SSH 可达", f"{ssh} —— 板在途/地址未配，到货后重跑")
-        for var in ("MAP_API_BASE", "MAP_MODEL"):
+        for var in ("MAP_API_BASE", "MAP_MODEL", "MAP_API_KEY"):
             val = os.environ.get(var, "")
             check("PASS" if val else "SKIP", f"[qa] 环境变量 {var}",
-                  val or "未注入（板上由平台凭证体系承接）")
+                  ("<set>" if var == "MAP_API_KEY" and val else val)
+                  or "未注入（板上由平台凭证体系承接）")
+        # 有个人 Key 时做一次真实 /v1/models 验权（官方 MAP 鉴权链路）
+        base = os.environ.get("MAP_API_BASE", "")
+        key = os.environ.get("MAP_API_KEY") or os.environ.get("MODELBEST_API_KEY", "")
+        if base and key:
+            import urllib.error
+            url = settings.models_url(base)
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
+            try:
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    body = r.read().decode("utf-8", "ignore")
+                ids = []
+                try:
+                    data = json.loads(body)
+                    ids = [m.get("id", "") for m in data.get("data", [])
+                           if isinstance(m, dict)]
+                except Exception:
+                    pass
+                want = os.environ.get("MAP_MODEL", "")
+                ok = (not want) or (not ids) or (want in ids)
+                check("PASS" if ok else "FAIL", "[qa] MAP /v1/models 验权",
+                      f"{url} · {len(ids)} 个模型"
+                      + (f" · 缺 {want}" if not ok else ""))
+            except urllib.error.HTTPError as e:
+                check("FAIL", "[qa] MAP /v1/models 验权",
+                      f"{url} · HTTP {e.code}（检查 Key 是否有效/过期）")
+            except Exception as e:  # noqa: BLE001
+                check("FAIL", "[qa] MAP /v1/models 验权", f"{url} · {type(e).__name__}")
         dep = ROOT / str(cfg.get("deploy_script", "scripts/deploy_qa.sh"))
         syntax_ok = dep.exists() and subprocess.run(
             ["bash", "-n", str(dep)]).returncode == 0

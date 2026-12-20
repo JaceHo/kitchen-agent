@@ -134,8 +134,8 @@ def _ask_vision(path: str, prompt: str, api: str, model: str,
         "temperature": temperature,
     }
     req = urllib.request.Request(
-        api, data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"})
+        settings.chat_completions_url(api), data=json.dumps(body).encode(),
+        headers=settings.api_headers())
     # 网络层异常按「无结果」处理（2026-12-18 探针 D3：黑洞端点曾把 HTTPError
     # 直接穿透到调用方；两段重试只覆盖坏 JSON，不吞连接失败）
     try:
