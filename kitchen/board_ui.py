@@ -662,7 +662,7 @@ class KitchenUI:
                           self._color(image, ACCENT), scale=0.58)
         sy = top + left_h + 8
         c.draw_string(left_x, sy, "来源", self._color(image, MUTED), scale=0.62)
-        summary = self.pool.source_summary() or "—"
+        summary = (self.pool.source_summary() or "—").replace(" · ", "·")
         self._draw_text(c, image, left_x, sy + 24, summary, FG,
                         scale=0.62, max_chars=15, max_lines=2, line_h=22)
         cam_txt = ("正在看台面…" if self.camera_scanning
@@ -756,7 +756,7 @@ class KitchenUI:
                         scale=0.66, max_chars=15, max_lines=2, line_h=25)
         if self.pool.source_summary():
             self._draw_text(c, image, left_x, top + left_h + 58,
-                            "来源：" + self.pool.source_summary(), MUTED,
+                            "来源：" + self.pool.source_summary().replace(" · ", "·"), MUTED,
                             scale=0.55, max_chars=17, max_lines=2, line_h=20)
 
         if self.dishes:
