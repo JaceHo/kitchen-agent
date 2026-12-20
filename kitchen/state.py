@@ -47,12 +47,34 @@ class KitchenState:
     last_risk: str = "safe"            # 上一轮风险等级：用于闭环「恢复事件」（探针 J5）
 
     def evolved(self, ts: float) -> "KitchenState":
-        """按流逝时间衰减灶温。"""
+        """按流逝时间衰减灶温（脏时间源不推进、不污染状态）。"""
         if not self.updated_ts:
             return self
-        minutes = max(0.0, (ts - self.updated_ts) / 60.0)
+        try:
+            now = float(ts)
+            prev = float(self.updated_ts)
+        except (TypeError, ValueError, OverflowError):
+            return self
+        if not (math.isfinite(now) and math.isfinite(prev)):
+            return self
+        minutes = max(0.0, (now - prev) / 60.0)
         hot = max(0.0, self.stove_hot - HOT_DECAY_PER_MIN * minutes)
         return replace(self, stove_hot=hot)
+
+
+def _coerce_ts(ts) -> float:
+    """系统时序输入归一：None/NaN/Inf/字符串脏值回落到当前真实时间。"""
+    if ts is None:
+        return time.time()
+    if isinstance(ts, bool):
+        return time.time()
+    try:
+        v = float(ts)
+    except (TypeError, ValueError, OverflowError):
+        return time.time()
+    if not math.isfinite(v):
+        return time.time()
+    return v
 
 
 def _clean_hot(raw):
@@ -96,7 +118,7 @@ def update_state(
     ts: float | None = None,
     mode: str | None = None,
 ) -> KitchenState:
-    ts = ts if ts is not None else time.time()
+    ts = _coerce_ts(ts)
     st = state.evolved(ts)
     hot_in = _clean_hot(stove_hot)
     if hot_in is None:
@@ -140,13 +162,13 @@ def acknowledge(state: KitchenState, ts: float | None = None) -> KitchenState:
     摄像头给的，语音确认不该伪造它）——结果 ack 之后即使画面里已没人也永久
     safe，确认窗形同虚设。确认窗降级交给 risk_level 的 acked_until 分支。
     """
-    ts = ts if ts is not None else time.time()
+    ts = _coerce_ts(ts)
     return replace(state, acked_until=ts + ACK_SEC)
 
 
 def risk_level(state: KitchenState, ts: float | None = None) -> str:
     """safe | warn | danger。"""
-    ts = ts if ts is not None else time.time()
+    ts = _coerce_ts(ts)
     st = state.evolved(ts)
     hot = st.stove_hot >= STOVE_HOT_THRESHOLD
     if not hot:

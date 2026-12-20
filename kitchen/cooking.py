@@ -193,6 +193,27 @@ def recognize_ingredients(
     return {"ingredients": [], "notes": "解析失败", "_raw": last_raw}
 
 
+def _safe_int(raw, default: int) -> int:
+    """脏数值配置归一：inf/NaN/不可解析值回落到默认，不让入口崩掉。"""
+    if isinstance(raw, bool):
+        return int(raw)
+    try:
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _as_items(raw) -> list:
+    """把单个字符串/list/tuple/set 归一成条目列表；其他脏容器按空处理。"""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, (list, tuple, set)):
+        return list(raw)
+    return []
+
+
 def recommend(
     available: list[str],
     avoid_tags: tuple[str, ...] = (),
@@ -206,20 +227,20 @@ def recommend(
     needs 的 Jaccard 相似度 > max_sim 视为撞车（如「西红柿炒鸡蛋」vs
     「番茄炒蛋」），跳过后者换下一候选，保证 top2 不是同一盘菜的两个名字。
     """
-    try:
-        top_k = int(top_k)
-    except (TypeError, ValueError):
-        top_k = 2
+    top_k = _safe_int(top_k, 2)
     if top_k <= 0:                      # 探针 L5：top_k=0 旧实现仍吐第一道
         return []
     # 忌口标签先按单一真源的别名归一（探针 L5：「别做家常菜」= 家常）
-    if isinstance(avoid_tags, str):          # 单值「家常菜」不能逐字拆成 家/常/菜
-        avoid_tags = (avoid_tags,)
-    avoid = {TAG_ALIASES.get(str(t).strip(), str(t).strip())
-             for t in (avoid_tags or ())}
-    if isinstance(available, str):           # 只报了一样菜：不能逐字拆成 西/红/柿
-        available = [available]
-    have = {_norm(x) for x in (available or [])}
+    avoid_raw = _as_items(avoid_tags)
+    avoid = set()
+    for t in avoid_raw:
+        if t is None:
+            continue
+        label = str(t).strip()
+        if label:
+            avoid.add(TAG_ALIASES.get(label, label))
+    available = _as_items(available)         # 单值不拆字；脏容器按空库存
+    have = {_norm(x) for x in available}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
@@ -374,21 +395,14 @@ def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
     故盘点目标定为「命中一道菜所需的最小充分集」，而非库存普查。
     脏配置守卫（探针 L5）：per_q=0 曾让 range(step=0) 直接 ValueError。
     """
-    try:
-        max_q = int(max_q)
-    except (TypeError, ValueError):
-        max_q = 2
+    max_q = _safe_int(max_q, 2)
     if max_q < 0:
         max_q = 2
-    try:
-        per_q = int(per_q)
-    except (TypeError, ValueError):
-        per_q = 3
+    per_q = _safe_int(per_q, 3)
     if per_q < 1:
         per_q = 3
-    if isinstance(seen, str):                # 单值口头补报：不能逐字拆字
-        seen = [seen]
-    seen = [str(x) for x in (seen or []) if x is not None and str(x).strip()]
+    seen = [str(x) for x in _as_items(seen)
+            if x is not None and str(x).strip()]
     pool = _priority_pool(seen)
     qs = []
     for i in range(0, min(len(pool), max_q * per_q), per_q):
@@ -623,9 +637,10 @@ class CookSession:
 
     @_locked
     def start(self, now: float | None = None) -> dict:
+        mins = self.dish.get("mins", 15) if isinstance(self.dish, dict) else 15
         voice = (f"今晚做{dish_name(self.dish)}，{self.servings}人份，"
                  f"一共{len(self.steps)}步，"
-                 f"约{self.dish.get('mins', 15)}分钟。{SAVING_NOTE}")
+                 f"约{mins}分钟。{SAVING_NOTE}")
         import time as _t
         self.idx = 0
         self.done = False
@@ -810,10 +825,18 @@ class CookSession:
 
 
 def dish_name(dish: dict | None) -> str:
-    """None / 缺名 / 空名都兜底「这道菜」——UI 与语音不崩（探针 W2）。"""
+    """None / 缺名 / 空名都兜底「这道菜」——UI 与语音不崩（探针 W2）。
+
+    非 dict 菜名（调用方误传字符串/坏对象）也不得在 .get 处崩溃。
+    """
     if not dish:
         return "这道菜"
-    name = str(dish.get("name") or "").strip()
+    if isinstance(dish, dict):
+        name = str(dish.get("name") or "").strip()
+    elif isinstance(dish, str):
+        name = dish.strip()
+    else:
+        name = ""
     return name or "这道菜"
 
 
@@ -821,7 +844,7 @@ def fmt_duration(sec) -> str:
     """计时口播格式：600 -> 「10分钟」，90 -> 「1分30秒」（探针 J3）。"""
     try:
         s = int(sec)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return f"{sec}秒"
     if s < 60:
         return f"{s}秒"
@@ -930,9 +953,8 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     空库存提示先盘点；有货但凑不出一道，用 `_priority_pool` 的共现线索
     告诉用户「还差什么、买齐再做」（口径源自设计文档，此前只有文案没有实现）。
     """
-    if isinstance(available, str):
-        available = [available]
-    avail = [str(x) for x in (available or []) if str(x).strip()]
+    available = _as_items(available)
+    avail = [str(x) for x in available if x is not None and str(x).strip()]
     hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes)
     if hits:
         return {"dishes": hits, "message": ""}

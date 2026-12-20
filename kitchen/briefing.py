@@ -6,12 +6,21 @@
 """
 from __future__ import annotations
 
+import math
+
 from .events import read_events
 
 
 def daily_summary(log_path: str, since_ts: float | None = None) -> dict:
     """聚合一件事：今天检查了几次、几处留意、最重的是什么。"""
     events = [e for e in read_events(log_path) if isinstance(e, dict)]
+    if since_ts is not None:
+        try:
+            since_ts = float(since_ts)
+        except (TypeError, ValueError, OverflowError):
+            since_ts = None
+        if since_ts is not None and math.isnan(since_ts):
+            since_ts = None
     if since_ts is not None:
         in_win = []
         for e in events:
@@ -48,6 +57,10 @@ def daily_summary(log_path: str, since_ts: float | None = None) -> dict:
 def render_briefing(summary: dict, risk: str = "safe",
                     day_label: str = "今天") -> tuple[str, str]:
     """返回 (voice, screen)。risk ∈ safe|warn|danger（来自 state.risk_level）。"""
+    if isinstance(risk, str):
+        risk = risk.strip().lower()
+    if risk not in ("safe", "warn", "danger", "unknown"):
+        risk = "unknown"                     # 未知/脏风险值不得落入「一切正常」
     n, high = summary["total"], summary["high"]
     screen = f"简报 · {day_label}\n巡检 {n} 次\n高置信留意 {high} 次\n状态：{risk}"
     # 当前 danger 优先于「今天没记录」：新的一天日志还没落盘/刚轮转时，

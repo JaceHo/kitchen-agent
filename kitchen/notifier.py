@@ -55,19 +55,19 @@ def _receipt_ok(channel: str, receipt) -> bool:
 
 def send_wechat(channel: str | None = None, title: str = "", content: str = "") -> bool:
     """投递一条微信推送；True=通道接受，False=未配置/失败（从不抛出）。"""
-    channel = (channel or os.environ.get("WX_CHANNEL")
-               or str(settings.get("notify.channel", "") or ""))
+    channel = str(channel or os.environ.get("WX_CHANNEL")
+                  or settings.get("notify.channel", "") or "").strip().lower()
     try:
         if channel == "serverchan":
-            key = os.environ.get("WX_SENDKEY", "")
+            key = os.environ.get("WX_SENDKEY", "").strip()
             if not key:
                 return False
             receipt = _post(f"https://sctapi.ftqq.com/{key}.send",
                             {"title": title, "desp": content})
             return _receipt_ok(channel, receipt)
         if channel == "wxpusher":
-            token = os.environ.get("WXPUSHER_APP_TOKEN", "")
-            uid = os.environ.get("WXPUSHER_UID", "")
+            token = os.environ.get("WXPUSHER_APP_TOKEN", "").strip()
+            uid = os.environ.get("WXPUSHER_UID", "").strip()
             if not token or not uid:
                 return False
             receipt = _post("https://wxpusher.zjiecode.com/api/send/message",

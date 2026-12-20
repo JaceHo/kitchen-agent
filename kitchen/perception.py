@@ -58,11 +58,26 @@ _AUDIO_HINT = {
 }
 
 
+def _event_list(raw) -> list:
+    """把适配层的单路输入归一成事件列表。
+
+    兼容单条 dict（简单适配器常把一路结论直接传进来）并拒绝脏容器；
+    旧实现直接 `for ev in raw` 会把单 dict 拆成键名、把 int 迭代崩掉。
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        return [raw]
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    return []
+
+
 def fuse(vision_events: list[dict] | None = None,
          audio_events: list[dict] | None = None) -> dict:
     """融合一帧视觉与一段音频，产出灶台级证据。"""
     states: dict[str, dict] = {}
-    for ev in vision_events or []:
+    for ev in _event_list(vision_events):
         if not isinstance(ev, dict):            # 脏条目（探针 O1）：跳过不崩
             continue
         # 真实视觉链路（vision.parse_verdict）器具键是 name；合成/旧事件用
@@ -91,7 +106,7 @@ def fuse(vision_events: list[dict] | None = None,
 
     # 音频只作旁证：标注「听到」，不单独把任何器具判 running
     heard = []
-    for a in audio_events or []:
+    for a in _event_list(audio_events):
         if not isinstance(a, dict):
             continue
         kind = a.get("kind", "")
