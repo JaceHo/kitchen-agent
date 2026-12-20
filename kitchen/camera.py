@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import tempfile
 from pathlib import Path
@@ -14,6 +15,11 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from . import settings
+
+_MIME_BY_FORMAT = {
+    "JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
+    "GIF": "image/gif", "BMP": "image/bmp", "TIFF": "image/tiff",
+}
 
 
 def prepare_frame(src: str | Path, max_side: int | None = None,
@@ -53,3 +59,21 @@ def prepare_frame(src: str | Path, max_side: int | None = None,
 def frame_max_side(src: str | Path) -> int:
     with Image.open(src) as im:
         return max(im.size)
+
+
+def image_mime(path: str | Path) -> str:
+    """按真实文件格式给 data URI 的 MIME（小 PNG 不再被谎标成 image/jpeg）。"""
+    try:
+        with Image.open(path) as im:
+            fmt = (im.format or "").upper()
+        return _MIME_BY_FORMAT.get(fmt, "image/jpeg")
+    except Exception:
+        return "image/jpeg"
+
+
+def image_data_url(path: str | Path, max_side: int | None = None,
+                   cache_dir: str | Path | None = None) -> str:
+    """统一图像入模口径：先压红线（≤800），再按真实格式拼 data URI。"""
+    out = prepare_frame(path, max_side=max_side, cache_dir=cache_dir)
+    b64 = base64.b64encode(Path(out).read_bytes()).decode()
+    return f"data:{image_mime(out)};base64,{b64}"

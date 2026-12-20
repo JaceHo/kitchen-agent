@@ -97,6 +97,18 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 # 下面写入 target_label/target_id 不能原地改写缓存（探针 L6：
                 # 旧实现让后一个目标覆盖前一个，详情/事件全标错目标）
                 v = dict(v)
+                # normal 的字符串写法（"false"/"true"）也归一：否则 "false" 是
+                # 真值 → 真实隐患被当正常静默吞掉
+                nv = v.get("normal", True)
+                if isinstance(nv, str):
+                    low = nv.strip().lower()
+                    if low in ("false", "no", "否", "没有", "不在", "无", "0"):
+                        nv = False
+                    elif low in ("true", "yes", "是", "有", "在", "1"):
+                        nv = True
+                elif isinstance(nv, (int, float)) and not isinstance(nv, bool):
+                    nv = bool(nv)
+                v["normal"] = nv
         except Exception as e:
             # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
             frame = None
@@ -118,13 +130,20 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         v["hazards"] = clean_hazards
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
-        # 两条降级路径同口径：捕获异常(_error) 与 analyze 返回未知(判定失败)
+        # 三条降级路径同口径：捕获异常(_error)、未知置信、analyze 解析失败
+        # （parse_verdict 的「解析失败/JSON 损坏」旧实现漏判成低置信正常事件）
+        summary_s = str(v.get("summary", "") or "")
         unknown = (v.get("_error")
                    or v.get("confidence") == "未知"
-                   or str(v.get("summary", "")).startswith("判定失败"))
+                   or summary_s.startswith(("判定失败", "解析失败", "JSON 损坏")))
         if unknown:
             top = {"item": f"{target['label']}判定失败转人工",
                     "confidence": "未知", "score": 0}
+        elif v.get("normal", True) is not False:
+            # 正常判定绝不触发分级动作：实测 MiniCPM-V 会吐
+            # {"normal":true,"hazards":[{"item":"无危险","score":0.9}]}
+            # 旧逻辑把「无危险」当高置信隐患 → 语音+推送误报。正常帧只记观察日志。
+            top = {"item": "", "confidence": "低", "score": 0}
         ev = Event(ts=time.time(), source="patrol", position="kitchen",
                    scene=v.get("scene", ""), hazard=top.get("item", ""),
                    confidence=top.get("confidence", "低"), score=top.get("score", 0),

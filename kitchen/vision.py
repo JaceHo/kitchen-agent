@@ -6,7 +6,6 @@ CPM Harness 摄像头工具即可复用同一提示词与解析逻辑。
 """
 from __future__ import annotations
 
-import base64
 import json
 import re
 import sys
@@ -14,7 +13,7 @@ import urllib.error
 import urllib.request
 
 from . import settings
-from .camera import prepare_frame
+from .camera import image_data_url
 from .perception import normalize_confidence
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -93,14 +92,13 @@ def analyze_image(
     """
     api = settings.chat_completions_url(api or settings.model_endpoint(DEFAULT_API))
     model = model or settings.get("model.model", DEFAULT_MODEL)
-    path = prepare_frame(path)          # 红线：送模型前压到 max_side≤800（mimic 覆盖）
-    b64 = base64.b64encode(open(path, "rb").read()).decode()
+    data_url = image_data_url(path)     # 红线：送模型前压到 max_side≤800（mimic 覆盖）
     body = {
         "model": model,
         "messages": [{
             "role": "user",
             "content": [
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "image_url", "image_url": {"url": data_url}},
                 {"type": "text", "text": prompt},
             ],
         }],
@@ -187,6 +185,17 @@ def parse_verdict(text: str) -> dict:
                 d = obj
         except json.JSONDecodeError:
             pass
+    if d is None and m:
+        # 探针 H6：弱模型常吐尾逗号（{"normal": true,}），灶台判「JSON 损坏」
+        # 把清晰结论丢掉，而 cooking.parse_json_loose 能救同款输出——复用同一
+        # 修复规则，避免两套解析器对同一模型时好时坏。
+        try:
+            from .cooking import parse_json_loose
+            fixed = parse_json_loose(m.group(0))
+            if isinstance(fixed, dict) and fixed:
+                d = fixed
+        except Exception:
+            pass
     if d is None:
         # 贪婪匹配失败（两段 JSON 夹解释文字等）：扫描所有严格 JSON 对象，
         # 取含判定字段的最后一个（答案通常在复述之后）（探针 M2）
@@ -194,9 +203,11 @@ def parse_verdict(text: str) -> dict:
         if not cands:
             if m:
                 return {"scene": "", "hazards": [], "normal": False,
-                        "summary": "JSON 损坏", "_raw": text[:200]}
+                        "summary": "JSON 损坏", "confidence": "未知",
+                        "_raw": text[:200]}
             return {"scene": "", "hazards": [], "normal": False,
-                    "summary": "解析失败", "_raw": text[:200]}
+                    "summary": "解析失败", "confidence": "未知",
+                    "_raw": text[:200]}
         verdict_keys = {"scene", "appliances", "hazards", "normal",
                         "summary", "person_present"}
         picked = [o for o in cands if verdict_keys & set(o)]

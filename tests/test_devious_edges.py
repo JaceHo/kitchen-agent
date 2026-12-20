@@ -67,10 +67,15 @@ def fake_jpg(tmp_path):
 def test_v2_undecodable_frame_counted_failed(fake_jpg, tmp_path):
     from kitchen.cooking import inventory_from_photos
     good = str(ROOT / "tests/fixtures/ingredients3.jpg")
-    inv = inventory_from_photos([fake_jpg, good],
-                                api="http://127.0.0.1:9/v1/chat/completions")
+
+    def recognize(p, **k):
+        if p == fake_jpg:
+            raise OSError("cannot identify image file")
+        return {"ingredients": ["西红柿"], "notes": ""}
+
+    inv = inventory_from_photos([fake_jpg, good], recognize=recognize)
     assert inv["sources"] == 2 and inv["failed"] == 1   # 坏帧计数，好帧照常
-    assert isinstance(inv["ingredients"], list)          # 无内容可并不伪造
+    assert inv["ingredients"] == ["西红柿"]              # 不因坏帧阻断、不伪造内容
 
 
 # ---------- V3 升级真值表 ----------

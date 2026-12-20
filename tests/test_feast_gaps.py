@@ -275,7 +275,8 @@ def test_l5_inventory_from_photos_dirty_recognizer():
         return ["西红柿"]
 
     inv4 = inventory_from_photos(["d.jpg"], recognize=rec_non_dict)
-    assert inv4["ingredients"] == [] and inv4["failed"] == 0
+    # 非 dict 是识别器形状失败（等价于解析失败），必须计入 failed 账（第七轮口径）
+    assert inv4["ingredients"] == [] and inv4["failed"] == 1
 
 
 def test_l5_inventory_questions_dirty_params():

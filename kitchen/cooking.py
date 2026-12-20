@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import base64
 import functools
 import json
 import re
@@ -21,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from . import settings
-from .camera import prepare_frame
+from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
@@ -122,12 +121,11 @@ def parse_json_loose(text: str) -> dict | None:
 
 def _ask_vision(path: str, prompt: str, api: str, model: str,
                 max_tokens: int, temperature: float, timeout: int) -> str:
-    path = prepare_frame(path)      # 红线：送模型前压到 max_side≤800（mimic 覆盖）
-    b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    data_url = image_data_url(path)  # 红线：送模型前压到 max_side≤800（mimic 覆盖）
     body = {
         "model": model,
         "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+            {"type": "image_url", "image_url": {"url": data_url}},
             {"type": "text", "text": prompt},
         ]}],
         "max_tokens": max_tokens,
@@ -442,7 +440,14 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
         except Exception:
             failed += 1
             continue
-        items = d.get("ingredients", []) if isinstance(d, dict) else []
+        if not isinstance(d, dict):
+            failed += 1
+            continue
+        # 解析失败帧也是「失败」而不是「这帧没有食材」：诚实上交 failed 账
+        if str(d.get("notes", "")).strip() == "解析失败":
+            failed += 1
+            continue
+        items = d.get("ingredients", [])
         # 备用识别器/旧适配层可能吐字符串或 None（探针 L5）：与主识别同口径清洗，
         # 不能把「西红柿」逐字拆成西/红/柿，或把 None 收成 "none" 食材
         out = merge_inventory(out, _clean_ingredients(items))
