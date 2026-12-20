@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""手机补拍上传收件箱 —— 把「拍一下盘点」从语音触发升级为设备主动请求 + 手机补位。
+"""手机补拍上传收件箱 —— 设备主动请求手机补图（厨师端空状态「手机补图」按钮）。
 
 职责边界（与 PITCH §3.1 三触点对齐，2026-12-20 落地）：
 - ① 采集补位：手机竖拍冰箱内腔 → POST 图片到收件箱 → collect() 交给
@@ -105,7 +105,7 @@ var hdr=Object.assign({'Content-Type':f.type||'application/octet-stream'},H());
 var r=await fetch('/upload?name='+encodeURIComponent(f.name||'fridge.jpg'),
 {method:'POST',headers:hdr,body:buf});
 var j=await r.json();
-if(j.ok){show(j.duplicate?'同一张已收到，回板子点「重新收图」':'上传成功，回板子点「重新收图」','ok');loadStatus();loadHistory()}
+if(j.ok){show(j.duplicate?'同一张已收到，回板子点「收补图」':'上传成功，回板子点「收补图」','ok');loadStatus();loadHistory()}
 else{show('上传失败：'+(j.message||j.reason||'未知'),'err')}
 }catch(e){show('上传出错：'+e,'err')}finally{b.disabled=false}
 }
@@ -436,18 +436,21 @@ def merge_uploads(inbox: PhotoInbox, base_ingredients: list[str], *,
     """收件箱新图 + 现有盘点结果 → 合并后的完整清单（上层直接拿去推荐）。
 
     只消费「本轮新到」的照片；失败帧按 inventory_from_photos 的 failed 账上交，
-    不伪造食材。返回 {ingredients, added, sources, failed}。
+    不伪造食材。返回 {ingredients, added, recognized, sources, failed}；
+    `recognized` 是这批补拍图认出的食材（含已存在的），供 UI 给这些条目
+    补上「手机」来源并区分「新拍到的 / 收件箱为空 / 图没看清」。
     """
     from .cooking import inventory_from_photos, merge_inventory
     paths = inbox.collect()
     if not paths:
         return {"ingredients": list(base_ingredients or []), "added": 0,
-                "sources": 0, "failed": 0}
+                "recognized": [], "sources": 0, "failed": 0}
     res = inventory_from_photos(paths, recognize=recognize, api=api, model=model)
     before = [str(x) for x in (base_ingredients or [])]
-    merged = merge_inventory(before, res.get("ingredients", []))
+    got = res.get("ingredients", [])
+    merged = merge_inventory(before, got)
     added = len([x for x in merged if x not in before])
-    return {"ingredients": merged, "added": added,
+    return {"ingredients": merged, "added": added, "recognized": list(got),
             "sources": res.get("sources", len(paths)),
             "failed": res.get("failed", 0)}
 

@@ -107,3 +107,22 @@ def image_data_url(path: str | Path, max_side: int | None = None,
     out = prepare_frame(path, max_side=max_side, cache_dir=cache_dir)
     b64 = base64.b64encode(Path(out).read_bytes()).decode()
     return f"data:{image_mime(out)};base64,{b64}"
+
+
+def frame_signature(src: str | Path, size: int = 16) -> bytes:
+    """取帧视觉签名（16×16 灰度）：用于实时台面判断「画面有没有变」。
+
+    换角度/换食材会改变签名；同一静止画面不重复送 VLM，省调用也避免每轮刷屏。
+    读图失败向上抛，由调用方决定是否降级（不阻断识别）。
+    """
+    n = max(4, int(size))
+    with Image.open(src) as im:
+        sig = im.convert("L").resize((n, n), Image.BILINEAR).tobytes()
+    return sig
+
+
+def signature_diff(a: bytes, b: bytes) -> float:
+    """两张签名的平均绝对差（0–255）；长度不一致视为最大差异。"""
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))

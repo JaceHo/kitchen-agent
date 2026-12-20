@@ -104,33 +104,48 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
 
 ### 6.2 菜谱技能入口（今晚吃什么 · 灶台私厨）
 
-触屏 UI 右上角蓝色 **「菜谱」** 按钮（巡检页/菜谱页互切）进入菜谱页：
+触屏 UI 右上角蓝色 **「菜谱」** 按钮（巡检页/菜谱页互切）进入菜谱页。当前交互是**统一食材池 +
+用户确认**闭环（2026-12-21 重构，替代旧的「拍一下盘点」全宽按钮与询问态）：
 
-- **拍一下盘点**：板载相机抓一帧 → `cooking.recognize_ingredients()`（MiniCPM-V）→
-  `cooking.recommend_or_tell(ingredients, top_k=4)` 本地 158 道检索；屏幕显示识别食材、
-  推荐菜（约 X 分钟 / 缺什么 / 备选）、无菜时给「还差什么」提示；识别失败如实显示不崩 UI。
+- **空状态两个按钮**：底部并排「手机补图」（发请求后变「收补图」，再点一次收货入池）与
+  「随口说」（板载 SenseVoice 听 4 秒，解析「还有西红柿、鸡蛋」并入池）；没有食材也不再只剩重拍。
+- **实时相机**：菜谱页后台每 `KITCHEN_LIVE_INTERVAL`（默认 2.5s）抓一帧，16×16 灰度签名对比
+  画面变化才重新调 MiniCPM-V（默认 `MAP_MODEL=MiniCPM-V-4.7-1B`），同画面不重复烧模型；
+  结果按来源 `camera` 并入食材池，空结果提示「没看到食材——换个角度或换样食材」；识别失败
+  如实提示「相机识别失败——可换角度，或用手机补图/随口说」，下帧自动重试。
+- **统一食材池确认页**：三源（相机/手机/口述）按 `cooking.merge_inventory` 别名折叠去重
+  （番茄→西红柿等），每个食材保留来源标记；右侧 chips（3 列×4 行，热区 ≥44px）点击切换
+  启用 / 已去掉；用户点掉的食材不会被后续识别重新激活；底部「确认看推荐」「手机补图」「随口说」。
+- **确认门控**：食材池非空但未确认时**不推荐**；确认后调
+  `cooking.recommend_or_tell(active_names, top_k=4)` 本地 158 道检索；确认后若再修改食材池
+  （手机补图/口述/改食材）会回到确认页重新确认。推荐页底部「开始教学」「换一道 1/N」「改食材」。
 - **开始教学 / 下一步**：`CookSession.start()/next()` 分步卡片（第 N/M 步 + 步骤文本）；
   **换一道**：在推荐列表循环切换并重置教学。
-- 真机实测（停 launcher 截图）：空判定（桌面纸巾/盒子）显示「没找到能做的菜」+ 缺料提示；
-  `西红柿+鸡蛋` 推荐 `西红柿炒鸡蛋 / 葱花摊鸡蛋 / 紫菜蛋花汤 / 韭菜炒鸡蛋`，第 1/4 步卡片正常。
+- 真机实测（停 launcher 截图）：SenseVoice 真实录音（TTS「还有西红柿和鸡蛋」）转写
+  「有西红柿和鸡蛋。」；`西红柿+鸡蛋` 推荐 `西红柿炒鸡蛋 / 葱花摊鸡蛋 / 紫菜蛋花汤 / 韭菜炒鸡蛋`。
 
 ### 6.3 CRO 重构后的触屏 UI 规范（2026-12-20）
 
 见 `docs/CRO-AUDIT-2026-12-20.md`。要点：顶栏分段 Tab「巡检 / 菜谱」+ 退出二次确认（3s 内再点）；
-所有触摸热区 ≥44px；菜谱页单一主 CTA 随状态切换（全宽「拍一下盘点」→「开始教学」→ 做菜时「下一步」）；
+所有触摸热区 ≥44px；菜谱页主 CTA 随状态切换（确认页「确认看推荐」→ 推荐页「开始教学」→
+做菜时「下一步」）；空状态/确认页的次按钮「手机补图」「随口说」保持等宽大字可点；
 做菜模式保留**右侧实时台面小窗**（边做边看锅）+ 左侧大字步骤卡 + 进度条 + 「重做 / 换一道」；
-按钮按下 80ms 高亮；交互事件写 `data/ui_events.jsonl`（`page_view/recipe_scan/recipe_start/recipe_next/...`）。
+按钮按下 80ms 高亮；交互事件写 `data/ui_events.jsonl`（`page_view/pool_confirmed/
+pool_item_toggle/recipe_start/recipe_next/upload_requested/upload_merged/voice_added/...`）。
 
-**菜谱页实时画面**（`run_ui_loop(live_interval>0)`）：录入页与做菜页都持续刷新台面画面，
+**菜谱页实时画面与识别**（`run_ui_loop(live_interval>0)`）：录入页与做菜页都持续刷新台面画面，
 不再是静态图。`live_interval` 秒抓一帧（默认 0=关闭，退化为静态帧、零改动）；
 板上推荐注入 `live_frame_fn` 做轻量抓帧、避开巡检相机占用——巡检只在巡检页跑、
-实时抓帧只在菜谱页跑，二者不并发抢相机；抓帧失败记 `ui.live_error`、保留上一帧不闪黑屏。
-不注入 `live_frame_fn` 则复用 `capture_fn` 的台面目标抓帧。
+实时抓帧只在菜谱页跑，二者不并发抢相机；抓帧失败记 `ui.live_error`、保留上一帧不闪灰屏。
+`live_interval` >0 时，未确认/未做菜/未语音期间后台线程会对「画面签名变化」的帧调
+`recognize_fn` 并入食材池（来源 camera）；用户确认/开始做菜/语音中时返回结果丢弃并记
+`camera_result_discarded`，不会在用户做菜时改推荐。
 
 ### 6.4 设备主动请求手机补拍（2026-12-20，三触点之「采集补位」）
 
-盘点偏弱（识别食材 ≤2 样或推荐菜缺料）时，**板子主动开口**：屏显「要不要补拍？」+
-微信推送请求（`notifier.py`），手机拍冰箱/橱柜内腔上传 → 收件箱合并重算。
+空状态或确认页用户点「手机补图」时：**板子主动发请求**（`request_upload_fn` 推送+
+屏幕提示「已发补图请求：手机拍冰箱/橱柜上传，好了点「收补图」」）；手机拍冰箱/橱柜内腔上传 →
+用户再点「收补图」→ 收件箱识别结果按来源 `phone` 并入统一食材池 → 回确认页。
 
 **怎么打开**（板上）：launcher 入口读环境变量 `KITCHEN_PHOTO_INBOX`（见 `board_app/main.py`）：
 ```sh
@@ -138,7 +153,8 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
 KITCHEN_PHOTO_INBOX=/maixapp/kitchen-agent/data/photo_inbox
 ```
 板端由 CPM Harness 工具把手机传来的图片写进这个目录（文件名任意，验图/去重在收件箱层）。
-launcher 重启后生效；不设该变量 = 旧流程（不主动询问），零行为改动。
+launcher 重启后生效；不设该变量时，手机补图请求/收集回调为空，点「手机补图」会诚实提示
+「手机补图未配置」，不影响随口说与实时相机。
 
 **怎么上传**（dev / 本机联调）——手机直接打开网页拍照/选图，不用命令行：
 ```sh
@@ -146,7 +162,7 @@ cd ~/code/kitchen-agent
 # --lan 手机才访问得到；--token 设口令（同网段不再任何人都能传/看）
 python3 -m kitchen.photo_inbox --root data/photo_inbox --lan --token mysecret
 # 手机浏览器打开（口令在 URL 里）：http://<跑服务那台机器的局域网IP>:8765/?token=mysecret
-# 页面里「选择文件/拍照」→「上传照片」→ 看到"上传成功"即可回板子点「重新收图」
+# 页面里「选择文件/拍照」→「上传照片」→ 看到"上传成功"即可回板子点「收补图」
 ```
 页面本身就是一个上传表单（`GET /` 返回），JS 把图片 raw POST 到 `POST /upload?name=...`，
 验图/去重/落盘逻辑与板端 CPM Harness 工具写目录完全同构。上传失败显示**中文原因**
@@ -168,8 +184,9 @@ python3 -m kitchen.photo_inbox --root data/photo_inbox --lan --token mysecret
 - 板上不跑 HTTP 服务（MaixPy 无完整栈），走 CPM Harness 工具把图片写进同一 inbox 目录；
   网页/HTTP 是 dev 联调与「只读回看」触点，不改变 §0.1「主交互必须是常驻设备」的边界。
 
-**屏幕操作**：询问态两个大按钮 —— 「重新收图」（收件箱合并 + 重算推荐）、
-「先看推荐」（跳过补拍，用台面已识别食材）。事件以 `upload_requested / upload_merged /
-upload_skipped` 写 `ui_events.jsonl`，收件箱侧写 `photo_events.jsonl`，逐条可复核。
-
-诚实边界：另外两个触点（远程确认回传、只读回看）当前**未实现**，见 `PITCH.md §3.1` 状态表。
+**屏幕操作（统一食材池）**：空状态与确认页都有「手机补图」按钮；第一次点发请求并变
+「收补图」，第二次点收件箱合并识别，按来源 `phone` 并入食材池（确认页 chips 上会标注来源），
+用户核对后点「确认看推荐」。若收件箱为空提示「还没收到新图」；全失败提示「补拍图没看清（N 张）」。
+事件以 `upload_requested / upload_waiting / upload_merged / upload_empty /
+upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧写
+`photo_events.jsonl`，逐条可复核。旧的 `upload_skipped` 询问态已删除。

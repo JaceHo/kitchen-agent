@@ -4,7 +4,7 @@
 覆盖三件事：
 1. 收件箱：验图 / 幂等去重 / 目录穿越 / 消费账；
 2. merge_uploads：补拍图并入现有盘点、失败帧不伪造；
-3. UI 主动询问态：弱盘点触发请求、跳过、重新收图合并重算（含埋点）。
+3. UI 统一食材池：空态两按钮、手机补图两段式（发请求→收补图入池）、确认门控与去重。
 """
 from __future__ import annotations
 
@@ -224,7 +224,7 @@ def test_merge_uploads_adds_ingredients_without_fabrication(tmp_path):
     assert empty["ingredients"] == ["鸡蛋"] and empty["added"] == 0
 
 
-# ---------------------------------------------------------------- UI 主动询问
+# ---------------------------------------------------------------- UI 统一食材池（手机补图）
 def _press(pt):
     return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
 
@@ -234,92 +234,103 @@ def _loop_with_upload(tmp_path, ingest_ing):
     frame = tmp_path / "cap.jpg"
     frame.write_bytes(b"j")
     box = PhotoInbox(tmp_path / "inbox")
-    box.receive(_png(), "fridge.png")  # 提前放一张补拍图
+    box.receive(_png(), "fridge.png")  # 手机已传到收件箱
 
     requests = []
+    recommended = []
 
-    def capture(target):
-        return str(frame)
-
-    def recognize(path):
-        return {"ingredients": ["鸡蛋"]}  # 弱盘点：仅 1 样
-
-    def recommend(ing):
-        dishes = [{"name": "西红柿炒鸡蛋", "mins": 10, "needs": ing,
-                   "missing": [x for x in ("西红柿",) if x not in ing],
-                   "steps": ["炒"]}] if ing else []
-        return {"dishes": dishes, "message": ""}
-
-    # 测试注入的 collect：用真实 merge_uploads；识别器对补拍图吐 ingest_ing
     def collect(current):
         return merge_uploads(box, current,
                              recognize=lambda p, **kw: {"ingredients": ingest_ing})
 
+    def recommend(ing):
+        recommended.append(list(ing))
+        dishes = [{"name": "西红柿炒鸡蛋", "mins": 10, "needs": list(ing),
+                   "missing": [x for x in ("西红柿",) if x not in ing],
+                   "steps": ["炒"]}] if ing else []
+        return {"dishes": dishes, "message": ""}
+
     ui.page = "recipe"
-    scan_rect = ui.button_rects()["recipe_scan"]
-    scan_pt = (scan_rect[0] + 2, scan_rect[1] + 2)
-    # 询问态的「重新收图」热区 = (16, y, 340, 74)，与底栏同 y；扫描后按钮切换
-    retry_pt = (16 + 2, scan_rect[1] + 2)
+    # 空状态两个按钮：先点「手机补图」发请求，按钮变「收补图」，再点一次收货并入池
+    r = ui.button_rects()
+    upload_pt = (r["recipe_upload_btn"][0] + 2, r["recipe_upload_btn"][1] + 2)
+    # 确认按钮与推荐页「开始教学」同坐标（底部最左）
+    confirm_pt = (16 + 2, r["recipe_upload_btn"][1] + 2)
     exit_pt = (ui.button_rects()["exit"][0] + 2, ui.button_rects()["exit"][1] + 2)
-    ui._touch.events = ([] + _press(scan_pt) + _press(retry_pt) + _press(exit_pt)
-                        + _press(exit_pt))
+    ui._touch.events = (_press(upload_pt) + _press(upload_pt)
+                        + _press(confirm_pt) + _press(exit_pt) + _press(exit_pt))
     board_ui.run_ui_loop(
-        ui, capture, lambda p: {"normal": True},
+        ui, lambda t: str(frame), lambda p: {"normal": True},
         targets=[{"id": "stove", "label": "灶台"}],
         log_path=str(tmp_path / "events.jsonl"),
         state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
         sinks={"log_only": lambda m: None},
-        recognize_fn=recognize, recommend_fn=recommend,
+        recommend_fn=recommend,
         request_upload_fn=lambda reason, dishes: requests.append((reason, dishes)),
         collect_upload_fn=collect,
     )
-    return ui, requests, tmp_path / "ui_events.jsonl"
+    return ui, requests, recommended, tmp_path / "ui_events.jsonl"
 
 
-def test_weak_scan_asks_then_retry_merges_and_recomputes(tmp_path):
-    ui, requests, log = _loop_with_upload(tmp_path, ingest_ing=["西红柿"])
-    assert requests and "1 样食材" in requests[0][0]
-    assert not ui.ask_upload  # 收图后退出询问态
-    assert set(ui.ingredients) == {"鸡蛋", "西红柿"}
+def test_upload_tap_request_collect_merges_into_pool_then_confirm(tmp_path):
+    ui, requests, recommended, log = _loop_with_upload(tmp_path, ingest_ing=["西红柿"])
+    assert requests and "台面暂未识别到食材" in requests[0][0]
+    assert ui.pool.sources_of("西红柿") == ["phone"]
+    assert ui.ingredients == ["西红柿"]
+    assert recommended == [["西红柿"]]  # 用户点确认后才推荐
+    assert ui.dishes and ui.dishes[0]["name"] == "西红柿炒鸡蛋"
+    assert not ui.upload_waiting
     ev = [json.loads(x)["event"] for x in log.read_text(encoding="utf-8").splitlines() if x]
-    assert "upload_requested" in ev and "upload_merged" in ev
+    assert "upload_requested" in ev and "upload_merged" in ev and "pool_confirmed" in ev
 
 
-def test_upload_skip_keeps_current_recommendation(tmp_path):
+def test_excluded_pool_item_not_sent_to_recommend(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
-    ui.set_recipe(["鸡蛋"], [{"name": "蛋汤", "steps": ["煮"]}])
-    ui.set_ask_upload("补拍更准")
-    rects = ui.button_rects()
-    assert set(rects) >= {"recipe_upload_retry", "recipe_upload_skip"}
-    assert rects["recipe_upload_retry"][3] >= 74  # 热区红线
-    assert rects["recipe_upload_skip"][3] >= 74
-    skip_pt = (rects["recipe_upload_skip"][0] + 2, rects["recipe_upload_skip"][1] + 2)
-    exit_pt = (rects["exit"][0] + 2, rects["exit"][1] + 2)
-    ui._touch.events = ([] + _press(skip_pt) + _press(exit_pt) + _press(exit_pt))
+    ui.add_ingredients(["鸡蛋", "西红柿"], "camera")
+    rects = ui.pool_chip_rects()
+    cx, cy, cw, ch = rects["西红柿"]
+    chip_pt = (cx + 4, cy + 4)
+    confirm_pt = (ui.button_rects()["recipe_confirm"][0] + 2,
+                  ui.button_rects()["recipe_confirm"][1] + 2)
+    exit_pt = (ui.button_rects()["exit"][0] + 2, ui.button_rects()["exit"][1] + 2)
+    got = []
+    ui._touch.events = (_press(chip_pt) + _press(confirm_pt)
+                        + _press(exit_pt) + _press(exit_pt))
+
+    def recommend(ing):
+        got.append(list(ing))
+        return {"dishes": [{"name": "蛋汤", "steps": ["煮"], "needs": ing}], "message": ""}
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove"}], interval=999, rounds=0,
+        sinks={"log_only": lambda m: None}, recommend_fn=recommend,
+    )
+    assert got == [["鸡蛋"]]
+    assert ui.pool.sources_of("西红柿") == ["camera"]   # 来源保留，仅用户点掉
+    assert ui.pool.is_excluded("西红柿")
+
+
+def test_upload_unconfigured_is_honest_and_voice_still_works(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    upload_pt = (ui.button_rects()["recipe_upload_btn"][0] + 2,
+                 ui.button_rects()["recipe_upload_btn"][1] + 2)
+    voice_pt = (ui.button_rects()["recipe_voice_btn"][0] + 2,
+                ui.button_rects()["recipe_voice_btn"][1] + 2)
+    exit_pt = (ui.button_rects()["exit"][0] + 2, ui.button_rects()["exit"][1] + 2)
+    ui._touch.events = (_press(upload_pt) + _press(voice_pt)
+                        + _press(exit_pt) + _press(exit_pt))
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True},
         targets=[{"id": "stove"}], interval=999, rounds=0,
         sinks={"log_only": lambda m: None},
+        log_path=str(tmp_path / "events.jsonl"),
+        listen_fn=lambda on_tick=None: "还有鸡蛋",
     )
-    assert not ui.ask_upload and ui.dishes[0]["name"] == "蛋汤"
-
-
-def test_no_request_fn_degrades_to_old_flow(tmp_path):
-    """未注入请求回调时，弱盘点不进入询问态（既有行为零改动）。"""
-    ui, _ = _make_ui(tmp_path)
-    ui.page = "recipe"
-    frame = tmp_path / "c.jpg"
-    frame.write_bytes(b"j")
-    scan_pt = (ui.button_rects()["recipe_scan"][0] + 2,
-               ui.button_rects()["recipe_scan"][1] + 2)
-    exit_pt = (ui.button_rects()["exit"][0] + 2, ui.button_rects()["exit"][1] + 2)
-    ui._touch.events = ([] + _press(scan_pt) + _press(exit_pt) + _press(exit_pt))
-    board_ui.run_ui_loop(
-        ui, lambda t: str(frame), lambda p: {"normal": True},
-        targets=[{"id": "stove"}], interval=999, rounds=0,
-        sinks={"log_only": lambda m: None},
-        recognize_fn=lambda p: {"ingredients": ["鸡蛋"]},
-        recommend_fn=lambda ing: {"dishes": [], "message": "没找到"},
-    )
-    assert not ui.ask_upload
+    assert not ui.upload_waiting
+    assert ui.pool.sources_of("鸡蛋") == ["voice"]
+    ev = [json.loads(x)["event"] for x in
+          (tmp_path / "ui_events.jsonl").read_text(encoding="utf-8").splitlines() if x]
+    assert "upload_unavailable" in ev and "voice_added" in ev

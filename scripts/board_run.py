@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import fields as dc_fields
 from pathlib import Path
@@ -122,7 +123,13 @@ def main(argv=None) -> int:
     ap.add_argument("--ui", action="store_true", help="前台触屏 UI 模式（launcher 应用入口用）")
     ap.add_argument("--snapshot", default="", help="UI 模式：渲染后把当前画布存此路径（调试）")
     ap.add_argument("--photo-inbox", default="",
-                    help="补拍收件箱目录；设置后启用「设备主动请求手机补拍」")
+                    help="补拍收件箱目录；设置后启用「手机补图」")
+    ap.add_argument("--live-interval", type=float, default=0.0,
+                    help="菜谱页实时台面抓帧/识别间隔秒（0=关闭；板端 launcher 默认 2.5）")
+    ap.add_argument("--no-voice-input", action="store_true",
+                    help="关闭板载「随口说」语音输入（SenseVoice）")
+    ap.add_argument("--voice-seconds", type=float, default=4.0,
+                    help="随口说录音时长秒（默认 4）")
     args = ap.parse_args(argv)
 
     if args.env_file:
@@ -131,7 +138,13 @@ def main(argv=None) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
     state = load_state(args.state_file or None, args.mode)
-    capture_fn = board.make_capture_fn(args.out_dir, board.BoardCamera())
+    cam_lock = threading.Lock()
+    _base_capture = board.make_capture_fn(args.out_dir, board.BoardCamera())
+
+    def capture_fn(target):
+        with cam_lock:
+            return _base_capture(target)
+
     analyze_fn = vision.analyze_image
     sinks = make_sinks(args)
 
@@ -141,7 +154,7 @@ def main(argv=None) -> int:
         _, _, _, app_mod = ui._modules()
         need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
         state = load_state(args.state_file or None, args.mode)
-        # 设备主动请求手机补拍（可选）：收件箱 + 微信推送请求 + 多帧合并重算
+        # 统一食材池注入：手机补图（收件箱）+ 随口说（板载 ASR）+ 实时台面抓帧
         upload_kwargs: dict = {}
         if args.photo_inbox:
             from kitchen import photo_inbox as pi
@@ -151,25 +164,52 @@ def main(argv=None) -> int:
             def _request(reason, dishes):
                 rec = box.request(reason, dishes=dishes)
                 if push_sink:
-                    push_sink(f"松果厨房助手：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
+                    try:
+                        push_sink(f"松果厨房助手：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
+                    except Exception as e:  # noqa: BLE001 — 推送失败不能让请求变失败
+                        print(f"[kitchen] 补图推送失败：{type(e).__name__}: {e}",
+                              file=sys.stderr)
                 return rec
 
-            upload_kwargs = {
+            upload_kwargs.update({
                 "request_upload_fn": _request,
                 "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
-            }
-        with board.busy_lock(args.lock or None):
-            board_ui.run_ui_loop(
-                ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
-                state=state, mode=args.mode, interval=args.interval,
-                rounds=args.rounds,
-                sinks=board_ui.build_sinks(ui, push=not args.no_push,
-                                           voice=not args.no_voice),
-                on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
-                need_exit=need_exit,
-                snapshot_path=args.snapshot or None,
-                **upload_kwargs,
-            )
+            })
+        if not args.no_voice_input:
+            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds, preload=True)
+            upload_kwargs["listen_fn"] = voice_input.listen
+        grabber = None
+        if args.live_interval > 0:
+            live_cam = board.BoardCamera()
+
+            def _live_capture():
+                name = f"live_{time.strftime('%Y%m%d-%H%M%S')}_{time.time_ns() % 1_000_000:06d}.jpg"
+                with cam_lock:
+                    return live_cam.capture(Path(args.out_dir) / name)
+
+            grabber = board.LiveFrameGrabber(
+                _live_capture, interval=args.live_interval,
+                should_run=lambda: ui.page == "recipe").start()
+            upload_kwargs.update({
+                "live_interval": args.live_interval,
+                "live_frame_fn": grabber.latest,
+            })
+        try:
+            with board.busy_lock(args.lock or None):
+                board_ui.run_ui_loop(
+                    ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
+                    state=state, mode=args.mode, interval=args.interval,
+                    rounds=args.rounds,
+                    sinks=board_ui.build_sinks(ui, push=not args.no_push,
+                                               voice=not args.no_voice),
+                    on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
+                    need_exit=need_exit,
+                    snapshot_path=args.snapshot or None,
+                    **upload_kwargs,
+                )
+        finally:
+            if grabber is not None:
+                grabber.stop()
         return 0
 
     with board.busy_lock(args.lock or None):

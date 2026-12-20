@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -333,3 +334,170 @@ def make_sinks(*, screen: BoardScreen | None = None,
 def warm_wake_check() -> None:
     """占位：语音唤醒走 MiniCPM-o 全双工（预装 map_omni_cam2），本层不重复实现。"""
     return None
+
+# ---------------------------------------------------------------- 随口说（板载 ASR）
+class BoardVoiceInput:
+    """松果CAM 板载「随口说」：SenseVoice 本地识别（不把语音传云端）。
+
+    实测（2026-12-21 真机）：
+    - 模型 `/root/models/sensevoice-maixcam2/model.mud`（预装），stream=False
+      首次加载约 12s、占约 50MB 可用内存；所以构造后后台预热，不阻塞 UI；
+    - 加载前需临时关 NPU AI ISP（`app.set_sys_config_kv('npu','ai_isp','0')`），
+      模型就绪后立刻恢复原值；恢复成 1 后 refer 推理仍正常（已真机验证）；
+    - 录音 16k 单声道 4 秒 → `asr.refer(audio_data=pcm)` 约 0.8–1.2s 出文本。
+    失败如实抛错，不伪造识别结果；warmup 失败后 listen 会报错让 UI 降级到手机补图。
+    """
+
+    def __init__(self, model_path: str = "/root/models/sensevoice-maixcam2/model.mud",
+                 seconds: float = 4.0, *, preload: bool = True):
+        self.model_path = str(model_path)
+        self.seconds = max(1.0, float(seconds))
+        self._asr = None
+        self._error = ""
+        self._loading = False
+        self._lock = threading.Lock()
+        if preload:
+            self.warmup_async()
+
+    def warmup_async(self) -> None:
+        with self._lock:
+            if self._asr is not None or self._loading:
+                return
+            self._loading = True
+        threading.Thread(target=self._load, name="kitchen-asr-warmup",
+                         daemon=True).start()
+
+    def _load(self) -> None:
+        maix_app = None
+        prev = None
+        changed = False
+        try:
+            from maix import app as maix_app  # type: ignore
+            try:
+                prev = maix_app.get_sys_config_kv("npu", "ai_isp")
+            except Exception:  # noqa: BLE001
+                prev = None
+            if hasattr(maix_app, "set_sys_config_kv"):
+                try:
+                    maix_app.set_sys_config_kv("npu", "ai_isp", "0")
+                    changed = True
+                except Exception:  # noqa: BLE001
+                    pass
+            import importlib
+            sv = importlib.import_module("maix.sensevoice")
+            p = Path(self.model_path)
+            if not p.exists():
+                raise FileNotFoundError(f"缺语音模型：{p}")
+            asr = sv.Sensevoice(str(p), stream=False)
+            asr.start()
+            deadline = time.time() + 35.0
+            while time.time() < deadline and not asr.is_ready(block=False):
+                time.sleep(0.2)
+            if not asr.is_ready(block=False):
+                try:
+                    asr.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise RuntimeError("语音模型加载超时")
+            self._asr = asr
+        except Exception as e:  # noqa: BLE001 — 失败如实记下，listen 时上报
+            self._error = f"{type(e).__name__}: {e}"
+        finally:
+            if changed and maix_app is not None:
+                try:
+                    maix_app.set_sys_config_kv(
+                        "npu", "ai_isp", str(prev if prev is not None else "1"))
+                except Exception:  # noqa: BLE001
+                    pass
+            with self._lock:
+                self._loading = False
+
+    def listen(self, on_tick: Callable[[str], None] | None = None) -> str:
+        """录一句「还有…」并返回文本；模型未就绪时短暂等待并回报进度。"""
+        if self._asr is None and not self._loading:
+            self.warmup_async()
+        t0 = time.time()
+        while self._asr is None:
+            if self._error:
+                raise RuntimeError(f"语音识别不可用：{self._error}")
+            if time.time() - t0 > 40.0:
+                raise RuntimeError("语音模型准备超时")
+            if on_tick:
+                on_tick("语音准备中…（首次约 10–15 秒）")
+            time.sleep(0.25)
+        from maix import audio  # type: ignore
+        rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
+        rec.volume(100)
+        pcm = b""
+        rec_t0 = time.time()
+        while time.time() - rec_t0 < self.seconds:
+            chunk = rec.record(-1)
+            if chunk:
+                pcm += chunk
+            rem = max(0, int(self.seconds - (time.time() - rec_t0) + 0.999))
+            if on_tick:
+                on_tick(f"正在听… 请说「还有…」（剩 {rem}s）")
+            time.sleep(0.02)
+        if len(pcm) < 3200:
+            return ""
+        return str(self._asr.refer(audio_data=pcm) or "").strip()
+
+
+class LiveFrameGrabber:
+    """后台实时抓帧器：抓帧/预热在独立线程，主 UI 触摸循环不被 1.8s 预热卡住。
+
+    只在 should_run() 为真时抓（如菜谱页）；抓到的帧经 latest() 非阻塞取用。
+    与巡检共享相机时由调用方加同一把锁（board_run 的 cam_lock）串行化。
+    """
+
+    def __init__(self, capture_fn: Callable[[], str], *, interval: float = 2.5,
+                 should_run: Callable[[], bool] | None = None):
+        self.capture_fn = capture_fn
+        self.interval = max(0.2, float(interval))
+        self.should_run = should_run or (lambda: True)
+        self._latest: str | None = None
+        self._ts = 0.0
+        self._error = ""
+        self._lock = threading.Lock()
+        self._stop = False
+        self._thread = threading.Thread(target=self._loop, name="kitchen-live-frame",
+                                        daemon=True)
+
+    def start(self) -> "LiveFrameGrabber":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def _loop(self) -> None:
+        while not self._stop:
+            try:
+                active = bool(self.should_run())
+            except Exception:  # noqa: BLE001
+                active = False
+            if not active:
+                time.sleep(0.2)
+                continue
+            try:
+                path = self.capture_fn()
+                with self._lock:
+                    self._latest = str(path) if path else None
+                    self._ts = time.time()
+                    self._error = ""
+            except Exception as e:  # noqa: BLE001 — 保留上一帧，记错误给上层
+                with self._lock:
+                    self._error = f"{type(e).__name__}"
+            # 分段 sleep，便于 stop 快速退出且保持间隔
+            slept = 0.0
+            while slept < self.interval and not self._stop:
+                time.sleep(0.1)
+                slept += 0.1
+
+    def latest(self) -> str | None:
+        with self._lock:
+            return self._latest
+
+    def status(self) -> dict:
+        with self._lock:
+            return {"latest": self._latest, "ts": self._ts, "error": self._error}

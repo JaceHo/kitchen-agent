@@ -272,16 +272,40 @@ def test_exit_requires_second_tap(tmp_path):
     assert '"exit_armed"' in ev and '"exit"' not in ev
 
 
-def test_recipe_page_empty_single_cta(tmp_path):
+def test_recipe_page_empty_has_upload_and_voice_ctas(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "recipe_scan"}
-    assert rects["recipe_scan"][2] == 608          # 空状态单一主 CTA 占满整行
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe",
+                          "recipe_upload_btn", "recipe_voice_btn"}
+    assert rects["recipe_upload_btn"][3] >= 74      # 空状态两个大按钮
+    assert rects["recipe_voice_btn"][3] >= 74
+    assert rects["recipe_upload_btn"][2] >= 290
     ui.render()
     texts = [t[2] for t in ui._disp.last.texts]
-    assert any("拍一下盘点" in t for t in texts)
+    assert any("还没看到食材" in t for t in texts)
+    assert any("手机补图" in t for t in texts)
+    assert any("随口说" in t for t in texts)
     assert any("把食材放到镜头下" in t for t in texts)
+
+    # 相机识别并入后进入食材池确认页：chips 可点、3 个动作按钮
+    ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+    assert ui.pool_confirm and set(ui.ingredients) == {"西红柿", "鸡蛋"}
+    rects = ui.button_rects()
+    assert {"recipe_confirm", "recipe_upload_btn", "recipe_voice_btn"} <= set(rects)
+    chips = ui.pool_chip_rects()
+    assert set(chips) == {"西红柿", "鸡蛋"}
+    assert all(w >= 44 and h >= 44 for _, _, w, h in chips.values())  # 热区 ≥44
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert any("食材池（2）" in t for t in texts)
+    assert "西红柿" in texts and "相机" in texts
+    # 点 chip 可移除，再点恢复
+    cx, cy, cw, ch = chips["西红柿"]
+    assert ui.hit((cx + 4, cy + 4)) == "pool_chip:西红柿"
+    assert ui.toggle_pool_item("西红柿") is False and ui.ingredients == ["鸡蛋"]
+    assert ui.pool.source_summary() == "相机1"
+    assert ui.toggle_pool_item("西红柿") is True and set(ui.ingredients) == {"西红柿", "鸡蛋"}
 
     ui.set_recipe(["拖鞋"], [], "家里这些暂时凑不出一道菜——没认出熟悉的食材（看到：拖鞋）。")
     ui.render()
@@ -289,7 +313,7 @@ def test_recipe_page_empty_single_cta(tmp_path):
     assert any("没找到能做的菜" in t for t in texts)
     assert "没认出熟悉的食材" in "".join(texts)
     ui.cook_next()
-    assert "拍一下盘点" in ui.recipe_status
+    assert "先确认食材" in ui.recipe_status
 
 
 def test_recipe_page_dishes_and_cooking_mode(tmp_path):
@@ -306,7 +330,7 @@ def test_recipe_page_dishes_and_cooking_mode(tmp_path):
     ui.set_recipe(["西红柿", "鸡蛋"], dishes, frame=str(frame))
     rects = ui.button_rects()
     assert set(rects) == {"exit", "tab_patrol", "tab_recipe",
-                          "recipe_step", "recipe_next_dish", "recipe_rescan"}
+                          "recipe_step", "recipe_next_dish", "recipe_edit_pool"}
     ui.render()
     c = ui._disp.last
     texts = [t[2] for t in c.texts]
@@ -314,7 +338,7 @@ def test_recipe_page_dishes_and_cooking_mode(tmp_path):
     assert any("西红柿炒鸡蛋" in t for t in texts)
     assert any("推荐 1/2" in t for t in texts)
     assert any("西红柿、鸡蛋" in t for t in texts)
-    assert "开始教学" in texts and any("换一道 1/2" in t for t in texts) and "重拍一下" in texts
+    assert "开始教学" in texts and any("换一道 1/2" in t for t in texts) and "改食材" in texts
     assert c.images, "菜谱帧应画进预览"
 
     ui.cook_next()                       # 开始教学 → 第 1 步（做菜模式）
@@ -361,71 +385,70 @@ def test_recipe_done_then_restart_works(tmp_path):
     assert ui.cook_idx == 1 and ui.cook_step == "水烧开"
 
 
-def test_run_ui_loop_recipe_entry_scan_step_exit(tmp_path):
+def test_run_ui_loop_recipe_voice_confirm_step_exit(tmp_path):
     ui, _ = _make_ui(tmp_path)
     frame = tmp_path / "cap.jpg"
     frame.write_bytes(b"j")
-    seen = {"caps": [], "rec": []}
+    seen = {"recommend": [], "ticks": []}
 
     def capture(target):
-        seen["caps"].append(target["id"])
         return str(frame)
 
-    def recognize(path):
-        seen["rec"].append(path)
-        return {"ingredients": ["西红柿", "鸡蛋"], "notes": ""}
-
     def recommend(ing):
-        seen["ingredients"] = list(ing)
+        seen["recommend"].append(list(ing))
         return {"dishes": [{"name": "西红柿炒鸡蛋", "mins": 10,
                             "needs": ["西红柿", "鸡蛋"], "missing": [],
                             "steps": ["切西红柿", "炒鸡蛋"]}],
                 "message": ""}
 
+    def listen(on_tick=None):
+        if on_tick:
+            on_tick("正在听…")
+        return {"text": "还有西红柿、鸡蛋"}
+
     ui._ensure()
-    r = ui.button_rects()
-    page_pt = (r["tab_recipe"][0] + 2, r["tab_recipe"][1] + 2)
+    page_pt = (ui.button_rects()["tab_recipe"][0] + 2,
+               ui.button_rects()["tab_recipe"][1] + 2)
     ui.page = "recipe"
     r = ui.button_rects()
-    scan_pt = (r["recipe_scan"][0] + 2, r["recipe_scan"][1] + 2)
+    voice_pt = (r["recipe_voice_btn"][0] + 2, r["recipe_voice_btn"][1] + 2)
     ui.page = "patrol"
-    r = ui.button_rects()
-    exit_pt = (r["exit"][0] + 2, r["exit"][1] + 2)
+    exit_pt = (ui.button_rects()["exit"][0] + 2, ui.button_rects()["exit"][1] + 2)
 
     def press(pt):
         return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
 
-    step_pt = None
-    # 点击菜谱 tab 后页面切到菜谱；此时扫描按钮是全宽
-    ui.page = "patrol"
-    events = [] + press(page_pt) + press(scan_pt) + press(exit_pt) + press(exit_pt)
-    # 菜谱页扫完后按钮布局变化：先算出「开始教学」坐标（推荐状态）
+    # 确认按钮与「开始教学/下一步」同一位置（底部最左），可连续点击
     ui.page = "recipe"
-    ui.set_recipe(["西红柿", "鸡蛋"], [{"name": "西红柿炒鸡蛋", "mins": 10,
-                                       "needs": ["西红柿", "鸡蛋"], "missing": [],
-                                       "steps": ["切西红柿", "炒鸡蛋"]}])
-    step_pt = (ui.button_rects()["recipe_step"][0] + 2,
-               ui.button_rects()["recipe_step"][1] + 2)
+    ui.add_ingredients(["西红柿", "鸡蛋"], "voice")
+    confirm_pt = (ui.button_rects()["recipe_confirm"][0] + 2,
+                  ui.button_rects()["recipe_confirm"][1] + 2)
     ui.page = "patrol"
-    ui.set_recipe([], [], "")
-    ui._touch.events = [] + press(page_pt) + press(scan_pt) + press(step_pt) + press(step_pt) + press(exit_pt) + press(exit_pt)
+    ui.pool.clear()
+    ui.ingredients = []
+    ui.pool_confirm = False
+    ui.recipe_confirmed = False
+    ui._touch.events = (press(page_pt) + press(voice_pt) + press(confirm_pt)
+                        + press(confirm_pt) + press(confirm_pt)
+                        + press(exit_pt) + press(exit_pt))
     board_ui.run_ui_loop(
         ui, capture, lambda p: {"normal": True},
         targets=[{"id": "stove", "label": "灶台"}],
         log_path=str(tmp_path / "events.jsonl"),
         state=KitchenState(mode="home"), mode="home",
         interval=999, rounds=0, sinks={"log_only": lambda m: None},
-        recognize_fn=recognize, recommend_fn=recommend,
+        recommend_fn=recommend, listen_fn=listen,
     )
     assert ui.page == "recipe"
-    assert seen["caps"] == ["stove", "stove"] and seen["rec"] == [str(frame)]
-    assert seen["ingredients"] == ["西红柿", "鸡蛋"]
+    assert seen["recommend"] == [["西红柿", "鸡蛋"]]  # 只在用户确认后调用一次
+    assert ui.pool.sources_of("西红柿") == ["voice"]
     assert ui.dishes and ui.dishes[0]["name"] == "西红柿炒鸡蛋"
     assert ui.cook is not None and ui.cook_idx == 2
     assert ui.cook_step == "炒鸡蛋"
     lines = [line for line in (tmp_path / "ui_events.jsonl").read_text(encoding="utf-8").splitlines() if line]
     events_logged = [__import__("json").loads(x)["event"] for x in lines]
-    assert "page_view" in events_logged and "recipe_scan" in events_logged
+    assert "page_view" in events_logged and "voice_added" in events_logged
+    assert "pool_confirmed" in events_logged
     assert "recipe_start" in events_logged and "recipe_next" in events_logged
     assert events_logged[-1] == "exit"
 
