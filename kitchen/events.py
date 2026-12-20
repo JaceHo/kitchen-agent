@@ -65,29 +65,30 @@ def append_event(log_path: str | Path, event: Event) -> str:
     2026-12-18 并发探针修：读「最后一条 hash」与追加是两步，两个写入者交错时会
     基于同一 prev_hash 各自成链（实测 4 线程 ×25 条 → 第 2 行起断链）。整段
     「读-算-写」置于排他文件锁内（macOS/Linux flock；单进程时序不受影响）。
+    探针 H2：断电可能截在多字节汉字中间（不是合法 UTF-8），按字节读写、
+    逐行解码，坏尾行按空链续写，绝不让编码异常拖垮后续采集。
     """
     p = Path(log_path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a+") as f:
+    with open(p, "a+b") as f:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX)
         try:
             f.seek(0)
-            text = f.read()
-            lines = [l for l in text.splitlines() if l.strip()]
+            raw = f.read()
+            lines = [l for l in raw.splitlines() if l.strip()]
             prev_hash = ""
             if lines:
                 try:
-                    last = json.loads(lines[-1])
+                    last = json.loads(lines[-1].decode("utf-8"))
                     prev_hash = last.get("hash", "") if isinstance(last, dict) else ""
-                except json.JSONDecodeError:
-                    prev_hash = ""          # 半行崩溃残留：按空链续写，复核会报断点
-            # 半行残行没有换行符结尾：先补一个换行再写（探针 N3）。否则新事件
-            # 会直接黏在残行尾部，一起变成坏行——一次断电丢掉两条事件。
-            if text and not text.endswith("\n"):
-                f.write("\n")
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    prev_hash = ""          # 半行崩溃（含截断汉字）残留：按空链续写
+            # 半行残行没有换行符结尾：先补一个换行再写（探针 N3/H2）。
+            if raw and not raw.endswith(b"\n"):
+                f.write(b"\n")
             event.prev_hash = prev_hash
             event.hash = _event_hash(prev_hash, event)
-            f.write(event.to_json() + "\n")
+            f.write((event.to_json() + "\n").encode("utf-8"))
             f.flush()
         finally:
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)
@@ -99,14 +100,15 @@ def read_events(log_path: str | Path) -> list[dict]:
     if not p.exists():
         return []
     out = []
-    for line in p.read_text().splitlines():
-        if not line.strip():
+    for bline in p.read_bytes().splitlines():
+        if not bline.strip():
             continue
-        # 半行崩溃残留跳过而不是拖垮简报（探针 Z6；链断点交给 verify_chain 报告）
+        # 半行崩溃残留（含截断在多字节 UTF-8 中间的字节，探针 H2）跳过而不是
+        # 拖垮简报；链断点交给 verify_chain 报告
         try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
-            print(f"[kitchen] 跳过坏行：{line[:80]}", file=sys.stderr)
+            out.append(json.loads(bline.decode("utf-8")))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            print(f"[kitchen] 跳过坏行：{bline[:80]!r}", file=sys.stderr)
     return out
 
 def verify_chain(log_path: str | Path) -> dict:
@@ -118,10 +120,14 @@ def verify_chain(log_path: str | Path) -> dict:
     p = Path(log_path)
     if not p.exists():
         return {"ok": True, "count": 0, "broken_at": None}
-    events, raws = [], [l for l in p.read_text().splitlines() if l.strip()]
-    for i, line in enumerate(raws, 1):
+    events, raws = [], [l for l in p.read_bytes().splitlines() if l.strip()]
+    for i, bline in enumerate(raws, 1):
         try:
+            line = bline.decode("utf-8")
             obj = json.loads(line)
+        except UnicodeDecodeError:
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_utf8"}
         except json.JSONDecodeError:
             return {"ok": False, "count": len(events), "broken_at": i,
                     "reason": "bad_json"}

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import tempfile
+import threading
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -51,9 +53,29 @@ def prepare_frame(src: str | Path, max_side: int | None = None,
     cache.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
     out = cache / f"{p.stem}_{key}_{side}.jpg"
-    if not out.exists():
-        im.save(out, quality=88)          # 不带 EXIF：像素已旋正
+    # 探针 H3：缓存文件存在 != 可用——上次进程写一半崩溃留下的 0 字节/坏图
+    # 若只判 exists 会永久毒化（模型永远收坏帧）。校验可解码，并写临时文件
+    # 后 os.replace 原子落位，避免并发读者撞上半写。
+    if not _cache_frame_ok(out):
+        tmp = out.with_name(f"{out.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            im.save(tmp, format="JPEG", quality=88)   # 不带 EXIF：像素已旋正
+            os.replace(tmp, out)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
     return str(out)
+
+
+def _cache_frame_ok(path: Path) -> bool:
+    if not path.exists():
+        return False
+    try:
+        with Image.open(path) as im:
+            im.load()
+        return True
+    except Exception:
+        return False
 
 
 def frame_max_side(src: str | Path) -> int:

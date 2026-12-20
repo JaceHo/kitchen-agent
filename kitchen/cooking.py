@@ -493,8 +493,14 @@ class CookSession:
 
     def to_dict(self) -> dict:
         """落盘/续做用快照（系统时序探针 J3）：关机重启不丢进度与份量。"""
-        return {"name": dish_name(self.dish), "idx": self.idx,
+        snap = {"name": dish_name(self.dish), "idx": self.idx,
                 "done": self.done, "servings": self.servings}
+        # 探针 H5：已响过的计时器必须随快照记住，否则断电续做后继续下一步
+        # 会重挂旧计时，同一锅汤再喊一遍「计时到了」。未响过时不加键，
+        # 保持旧快照形状兼容。
+        if self._fired:
+            snap["fired"] = sorted(self._fired)
+        return snap
 
     @classmethod
     def restore(cls, snap: dict, dishes: list[dict], sinks: dict) -> "CookSession":
@@ -521,6 +527,12 @@ class CookSession:
             raise ValueError(f"恢复快照损坏：idx={raw_idx!r}") from None
         s.idx = max(0, min(idx, len(s.steps)))
         s.done = bool(snap.get("done", False))
+        valid_ats = {int(t["at"]) for t in s.timers}
+        fired_raw = snap.get("fired", [])
+        if isinstance(fired_raw, list):
+            s._fired = {x for x in fired_raw
+                        if isinstance(x, int) and not isinstance(x, bool)
+                        and x in valid_ats}
         return s
 
     def _emit(self, voice: str, screen: str = "") -> None:
@@ -766,8 +778,24 @@ def _cn_to_int(s: str) -> int | None:
     return None
 
 
+_TAIL_FILLER = re.compile(r"(?:吧|啊|呀|呢|吗|嘛|哦|谢谢|谢了|好吗|行吗|可以吗)+$")
+_LEAD_FILLER = re.compile(r"^(?:那就|那|我们|帮我|麻烦|请你?|直接|要不|还是)")
+_NUM_PREFIX = re.compile(
+    r"^(?:换到?|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?")
+
+
 def parse_command(text: str) -> tuple[str, int | None]:
     t = re.sub(r"[\s，。！？!?]", "", str(text or ""))
+    if not t:
+        return ("empty", None)
+    # 探针 H4：ASR 口语常带礼貌/语气词（「换到第三步吧」「帮我跳到第二步好吗」
+    # 「不用了谢谢」），先剥尾垫词、再剥句首连接词，否定判断在剥后做。
+    t = _TAIL_FILLER.sub("", t)
+    while t:
+        new = _LEAD_FILLER.sub("", t)
+        if new == t:
+            break
+        t = new
     if not t:
         return ("empty", None)
     if _is_negated(t):
@@ -777,6 +805,13 @@ def parse_command(text: str) -> tuple[str, int | None]:
         n = _cn_to_int(m.group(1))
         if n is not None:
             return ("switch", n)
+    # 复合句「换到第三步再说一遍」：句首数字步数优先于句尾关键词
+    if t[0] in "换跳切":
+        mp = _NUM_PREFIX.match(t)
+        if mp:
+            n = _cn_to_int(mp.group(1))
+            if n is not None:
+                return ("switch", n)
     if t in _CMD_WORDS:
         return (_CMD_WORDS[t], None)
     for k in sorted(_CMD_WORDS, key=len, reverse=True):   # 长词优先，歧义可预期

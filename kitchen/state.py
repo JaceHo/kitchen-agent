@@ -64,8 +64,11 @@ def update_state(
     ts = ts if ts is not None else time.time()
     st = state.evolved(ts)
     if mode is not None and mode != st.mode:
+        # 探针 H1：「我在这里」的确认窗只对「人在家」有效——说「我出门了」
+        # 后确认窗立即作废，否则人已离家、灶还热，却靠旧确认继续报 safe 到 90s。
         st = replace(st, mode=mode,
-                     away_since=ts if mode == "away" else None)
+                     away_since=ts if mode == "away" else None,
+                     acked_until=0.0 if mode == "away" else st.acked_until)
     # away 宽限必须从「最近一次开始无人」起算（2026-12-18 时序探针 J2）：
     # 出门→折返拿东西（人在画面 2 分钟）→又出门，若沿用最初出门时刻，
     # 刚走 10s 就 danger。人回画面则旧 away_since 作废；再次无人重新计时。
