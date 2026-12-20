@@ -122,7 +122,12 @@ def parse_json_loose(text: str) -> dict | None:
 
 def _ask_vision(path: str, prompt: str, api: str, model: str,
                 max_tokens: int, temperature: float, timeout: int) -> str:
-    data_url = image_data_url(path)  # 红线：送模型前压到 max_side≤800（mimic 覆盖）
+    try:
+        data_url = image_data_url(path)  # 红线：送模型前压到 max_side≤800（mimic 覆盖）
+    except Exception as e:
+        # 补拍文件被删/坏图：图像预处理异常与网络失败同口径返回空，交上层重试/解析失败
+        print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return ""
     body = {
         "model": model,
         "messages": [{"role": "user", "content": [
@@ -525,6 +530,17 @@ def _clean_done(value) -> bool:
     return False
 
 
+def _clean_clock(now):
+    """会话时钟归一：None/bool/NaN/Inf/不可解析 -> None（调用方回落实时或不动）。"""
+    if now is None or isinstance(now, bool):
+        return None
+    try:
+        v = float(now)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def _locked(fn):
     """CookSession 公开入口串行化：ASR 线程与 tick 线程同会话不竞态（U1）。
     与 RLock 配合，handle 内部再调 next/status 不会自锁。"""
@@ -574,7 +590,7 @@ class CookSession:
 
         self.timers = [t for t in raw_timers if _valid_timer(t)]
         self.servings = _clean_servings(servings)   # 脏份量按默认 2 人份，不崩（I4）
-        self.sinks = sinks
+        self.sinks = sinks if isinstance(sinks, dict) else {}
         self.idx = 0
         self.done = False
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
@@ -649,8 +665,9 @@ class CookSession:
         self._fired.clear()
         self._armed_at.clear()
         self._last_cmd = None
-        self._t0 = _t.time() if now is None else float(now)   # 可注入时钟：dev 演练/探针
-        self._t0_synthetic = now is not None
+        parsed_now = _clean_clock(now)
+        self._t0 = parsed_now if parsed_now is not None else _t.time()   # 可注入时钟：dev 演练/探针
+        self._t0_synthetic = parsed_now is not None
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
         return {"voice": voice, "screen": f"{dish_name(self.dish)} · 准备开始",
                 "done": False, "step": None}
@@ -677,15 +694,16 @@ class CookSession:
             # 挂锚偏移硬写成 0 → 计时的起点变成开火时刻，用户在 2 分钟后才
             # 喊「下一步」，秒表却已经走了 2 分钟（甚至到点立刻响）。
             # 注入时钟的演练/测试在 next() 省略 now 时沿用同一注入时钟，保持兼容。
-            if now is not None:
-                _now = float(now)
+            parsed_now = _clean_clock(now)
+            if parsed_now is not None:
+                _now = parsed_now
             elif self._t0 is not None and self._t0_synthetic:
                 _now = self._t0
             else:
                 _now = _t.time()
             if self._t0 is None:
                 self._t0 = _now
-                self._t0_synthetic = now is not None
+                self._t0_synthetic = parsed_now is not None
             off = max(0.0, _now - self._t0)
             self._armed_at.setdefault(self.idx + 1, off)
         voice = f"第{self.idx + 1}步，{step}"
@@ -712,20 +730,30 @@ class CookSession:
 
     @_locked
     def switch(self, i: int, now: float | None = None) -> dict:
-        if not 1 <= i <= len(self.steps):
-            msg = f"没有第{i}步，一共{len(self.steps)}步。"
+        raw_i = i
+        if isinstance(i, bool):
+            step_i = None
+        else:
+            try:
+                step_i = int(i)
+            except (TypeError, ValueError, OverflowError):
+                step_i = None
+        if step_i is None or not 1 <= step_i <= len(self.steps):
+            msg = f"没有第{raw_i}步，一共{len(self.steps)}步。"
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        i = step_i
         self.idx = i - 1
         # 回头重做带计时的步（探针 L4）：旧实现已响集合不让它再响、口播却说
         # 「计时 N，到点我叫你」——承诺落空。重挂锚点从此刻重新计满时长。
         if any(t.get("at") == i for t in self.timers) and (
                 i in self._fired or i in self._armed_at):
             import time as _t
-            tnow = float(now) if now is not None else _t.time()
+            parsed_now = _clean_clock(now)
+            tnow = parsed_now if parsed_now is not None else _t.time()
             if self._t0 is None:
                 self._t0 = tnow
-                self._t0_synthetic = now is not None
+                self._t0_synthetic = parsed_now is not None
             self._armed_at[i] = max(0.0, tnow - self._t0)
             self._fired.discard(i)
         return self.next(now=now)
@@ -734,7 +762,8 @@ class CookSession:
     def status(self, now: float | None = None) -> dict:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
-        now = _t.time() if now is None else float(now)
+        parsed_now = _clean_clock(now)
+        now = parsed_now if parsed_now is not None else _t.time()
         due = []
         for t in self.timers:
             at = int(t.get("at", 0))
@@ -757,7 +786,13 @@ class CookSession:
         dev mimic 用短计时 + 手工 tick 验证。
         """
         import time as _t
-        now = now if now is not None else _t.time()
+        if now is not None:
+            parsed_now = _clean_clock(now)
+            if parsed_now is None:
+                return []             # 时钟脏值不猜、不误触发计时
+            now = parsed_now
+        else:
+            now = _t.time()
         if self._t0 is None:
             return []
         out = []
@@ -791,8 +826,9 @@ class CookSession:
         （ASR 重复识别是真实故障模式：连喊两次「下一步」不该跳两步）。
         """
         import time as _t
-        injected = now is not None
-        now = now if now is not None else _t.time()
+        parsed_now = _clean_clock(now)
+        injected = parsed_now is not None
+        now = parsed_now if parsed_now is not None else _t.time()
         act, arg = parse_command(text)
         # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
         if act in ("next", "switch") and self._t0 is None:

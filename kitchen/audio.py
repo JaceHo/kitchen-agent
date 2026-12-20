@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import math
+
 # 音频事件类型（与 perception._AUDIO_HINT 对应）
 KINDS = ("sizzle", "flame", "hum", "beep", "whistle", "speech")
 
@@ -26,11 +28,23 @@ def classify_audio(_clip: bytes) -> list[dict]:
 
 def detect_from_spectrum(samples: list[float], sample_rate: int = 16000) -> list[dict]:
     """确定性兜底：无分类器时用能量+过零率粗分。仅用于本地联调/演练。"""
-    if not samples:
+    if not isinstance(samples, (list, tuple)):
         return []
-    n = len(samples)
-    energy = sum(x * x for x in samples) / n
-    zc = sum(1 for i in range(1, n) if (samples[i - 1] < 0) != (samples[i] < 0))
+    vals = []
+    for x in samples:
+        if isinstance(x, bool):
+            continue
+        try:
+            v = float(x)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(v):
+            vals.append(v)
+    if not vals:
+        return []
+    n = len(vals)
+    energy = sum(x * x for x in vals) / n
+    zc = sum(1 for i in range(1, n) if (vals[i - 1] < 0) != (vals[i] < 0))
     zcr = zc / n
     if energy < 1e-4:
         return []                                   # 静音

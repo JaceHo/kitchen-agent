@@ -61,7 +61,28 @@ def render_briefing(summary: dict, risk: str = "safe",
         risk = risk.strip().lower()
     if risk not in ("safe", "warn", "danger", "unknown"):
         risk = "unknown"                     # 未知/脏风险值不得落入「一切正常」
-    n, high = summary["total"], summary["high"]
+    if not isinstance(summary, dict):
+        summary = {}
+
+    def _count(v) -> int:
+        if isinstance(v, bool):
+            return 0
+        try:
+            n = int(v)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        return max(0, n)
+
+    n = _count(summary.get("total", 0))
+    high = _count(summary.get("high", 0))
+    raw_haz = summary.get("top_hazards", [])
+    if isinstance(raw_haz, str):
+        hazards = [raw_haz.strip()] if raw_haz.strip() else []
+    elif isinstance(raw_haz, (list, tuple)):
+        hazards = [str(x).strip() for x in raw_haz
+                   if x is not None and str(x).strip()]
+    else:
+        hazards = []
     screen = f"简报 · {day_label}\n巡检 {n} 次\n高置信留意 {high} 次\n状态：{risk}"
     # 当前 danger 优先于「今天没记录」：新的一天日志还没落盘/刚轮转时，
     # 灶台正在危险中不能让晨报说「一切正常/要不要巡逻」（探针 N4）
@@ -76,7 +97,7 @@ def render_briefing(summary: dict, risk: str = "safe",
     if n == 0:
         voice = f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
         return voice, "今日无记录"
-    items = "、".join(summary["top_hazards"]) or "有小状况"
+    items = "、".join(hazards[:3]) or "有小状况"
     # 当前 warn/unknown 不能说成「一切正常」（探针 L2）：屏幕写着状态：warn，
     # 语音却报平安，等于把预警吞掉。分别如实说明当前态。
     if risk == "warn":

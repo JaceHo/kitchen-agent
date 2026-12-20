@@ -75,6 +75,8 @@ def ask(prompt: str, max_tokens: int, temperature: float) -> str:
 
 def salvage(text: str) -> dict | None:
     """从可能被 token 截断的输出里切出完整 JSON 对象。"""
+    if not isinstance(text, str):
+        return None
     s = text.strip()
     for fence in ("```json", "```"):
         if s.startswith(fence):
@@ -100,7 +102,11 @@ def pick_texts(rows: list[list[str]]) -> dict[str, str]:
     """同一菜名的多条 UGC 文本里确定性选一条：信号分（数字+量词命中）高、长度居中。"""
     by_name: dict[str, list[str]] = {}
     for r in rows:
-        if len(r) < 2 or not r[0].strip() or not r[1].strip():
+        if not isinstance(r, (list, tuple)) or len(r) < 2:
+            continue
+        if not isinstance(r[0], str) or not isinstance(r[1], str):
+            continue
+        if not r[0].strip() or not r[1].strip():
             continue
         name = r[0].strip()
         if name.lower().startswith("column"):
@@ -128,6 +134,8 @@ def _dice(a: str, b: str) -> float:
 
 
 def structure(name: str, text: str) -> dict | None:
+    if not isinstance(name, str) or not isinstance(text, str):
+        return None
     # ① needs：本地关键词命中，绝不让模型经手（防虚构食材）
     blob = name + text
     needs, seen = [], set()
@@ -153,29 +161,46 @@ def structure(name: str, text: str) -> dict | None:
     prompt = PROMPT.format(name=name, text=text)
     for temp, mt in ((0.1, 900), (0.0, 1400), (0.3, 1800)):
         d = salvage(ask(prompt, max_tokens=mt, temperature=temp))
-        if isinstance(d, dict) and d.get("name") and d.get("steps"):
-            steps = [str(s).strip() for s in d["steps"]
-                     if str(s).strip()][:8]
-            if not (3 <= len(steps) <= 8):
-                continue
-            # 步骤漂移防线：拆步是改写、不是创作；与原文大字节重合度过低 = 串行，拒收
-            if _dice("".join(steps), text) < 0.20:
-                continue
+        if not isinstance(d, dict):
+            continue
+        raw_name = d.get("name")
+        raw_steps = d.get("steps")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            continue
+        if not isinstance(raw_steps, (list, tuple)):
+            continue                     # 模型把 steps 写成整段字符串/数字：拒收重试，不逐字拆
+        if not all(isinstance(s, str) for s in raw_steps):
+            continue                     # 混入 null/数字/对象：不能变成 "None" 步骤
+        steps = [s.strip() for s in raw_steps if s.strip()][:8]
+        if not (3 <= len(steps) <= 8):
+            continue
+        # 步骤漂移防线：拆步是改写、不是创作；与原文大字节重合度过低 = 串行，拒收
+        if _dice("".join(steps), text) < 0.20:
+            continue
+        raw_mins = d.get("mins", 15)
+        if isinstance(raw_mins, bool):
+            mins = 15
+        else:
             try:
-                mins = int(d.get("mins", 15))
-            except (TypeError, ValueError):
-                mins = 15
-            tags = [t for t in (d.get("tags") or ["家常"])
-                    if t in TAGS_OK][:2] or ["家常"]
-            timers = []
-            for i, s in enumerate(steps, 1):
-                m = re.search(r"(\d+)\s*分钟", s)
-                if m:
-                    timers.append({"at": i, "sec": int(m.group(1)) * 60})
-            return {"name": str(d["name"]).strip(), "needs": needs,
-                    "steps": steps, "mins": min(max(mins, 3), 180),
-                    "tags": tags, "timers": timers,
-                    "_src": "cookery1.csv"}
+                mins = int(raw_mins)
+            except (TypeError, ValueError, OverflowError):
+                mins = 15                # inf/NaN 等模型脏值回落默认，不崩抓取循环
+        raw_tags = d.get("tags")
+        if isinstance(raw_tags, str):
+            raw_tags = [raw_tags]
+        elif not isinstance(raw_tags, (list, tuple)):
+            raw_tags = []
+        tags = [t.strip() for t in raw_tags
+                if isinstance(t, str) and t.strip() in TAGS_OK][:2] or ["家常"]
+        timers = []
+        for i, s in enumerate(steps, 1):
+            m = re.search(r"(\d+)\s*分钟", s)
+            if m:
+                timers.append({"at": i, "sec": int(m.group(1)) * 60})
+        return {"name": raw_name.strip(), "needs": needs,
+                "steps": steps, "mins": min(max(mins, 3), 180),
+                "tags": tags, "timers": timers,
+                "_src": "cookery1.csv"}
     return None
 
 

@@ -15,7 +15,7 @@ import ipaddress
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import yaml
 
@@ -34,7 +34,9 @@ def profile() -> str:
 
 
 def load(profile_name: str | None = None) -> dict:
-    name = profile_name or profile()
+    name = (str(profile_name).strip().lower() or profile()
+            if profile_name is not None and profile_name != ""
+            else profile())
     if name not in _cache:
         path = ENV_DIR / f"{name}.yaml"
         if not path.exists():
@@ -55,19 +57,41 @@ def get(key: str, default=None, profile_name: str | None = None):
 
 
 def _expand(value):
-    """展开 ${VAR} / ${VAR:-default}；非字符串原样返回。"""
+    """展开 ${VAR} / ${VAR:-default}（支持嵌套默认值）；非字符串原样返回。"""
     if not isinstance(value, str):
         return value
-
-    def sub(m: re.Match) -> str:
-        # bash 语义：`:-` = 未设或空都回落默认；`${VAR}` = 未设为空串（探针 F2 修）
-        name, sep, dflt = m.group(1).partition(":-")
-        v = os.environ.get(name)
-        if sep and not v:
-            return dflt
-        return v or ""
-
-    return re.sub(r"\$\{([^}]+)\}", sub, value)
+    out: list[str] = []
+    i, n = 0, len(value)
+    while i < n:
+        if value.startswith("${", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if value.startswith("${", j):
+                    depth += 1
+                    j += 2
+                elif value[j] == "}":
+                    depth -= 1
+                    j += 1
+                else:
+                    j += 1
+            if depth:                     # 未闭合：原样保留
+                out.append(value[i])
+                i += 1
+                continue
+            inner = value[i + 2:j - 1]
+            # bash 语义：`:-` = 未设或空都回落默认；`${VAR}` = 未设为空串
+            name, sep, dflt = inner.partition(":-")
+            v = os.environ.get(name)
+            if sep and not v:
+                out.append(_expand(dflt))
+            else:
+                out.append(v or "")
+            i = j
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
 
 
 def require(key: str, profile_name: str | None = None) -> str:
@@ -141,28 +165,39 @@ def api_headers(api: str | None = None) -> dict:
     return headers
 
 
+def _api_url(api: str, path_fn) -> str:
+    """只改 URL 的 path，保留查询串/片段（如网关 ?api-version=… 不能拼坏）。"""
+    parts = urlsplit(str(api or "").strip())
+    path = path_fn(parts.path.rstrip("/"))
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
 def chat_completions_url(api: str) -> str:
     """把用户填的 base 归一成 chat/completions 完整端点。
 
     官方给的是 base（.../v1），本地历史配置是完整端点（.../v1/chat/completions）；
     两种口径都认，避免 qa 直接 POST 到 /v1 吃 404（也不 /v1/v1 双拼）。
+    带 query/fragment 的网关 URL 保留查询串，路径只补在 path 上。
     """
-    s = str(api or "").strip().rstrip("/")
-    if s.endswith("/chat/completions"):
-        return s
-    if s.endswith("/v1"):
-        return s + "/chat/completions"
-    # 裸域名或自定义前缀：按 OpenAI 兼容最小猜测补 /v1（官方 base 明确是 /v1）
-    return s + "/v1/chat/completions"
+    def _path(path: str) -> str:
+        if path.endswith("/chat/completions"):
+            return path
+        if path.endswith("/v1"):
+            return path + "/chat/completions"
+        return path + "/v1/chat/completions"
+
+    return _api_url(api, _path)
 
 
 def models_url(api: str) -> str:
-    """同一口径推出 /v1/models 验权地址。"""
-    s = str(api or "").strip().rstrip("/")
-    if s.endswith("/models"):
-        return s
-    if s.endswith("/chat/completions"):
-        return s[:-len("/chat/completions")] + "/models"
-    if s.endswith("/v1"):
-        return s + "/models"
-    return s + "/v1/models"
+    """同一口径推出 /v1/models 验权地址（同样保留 query/fragment）。"""
+    def _path(path: str) -> str:
+        if path.endswith("/models"):
+            return path
+        if path.endswith("/chat/completions"):
+            return path[:-len("/chat/completions")] + "/models"
+        if path.endswith("/v1"):
+            return path + "/models"
+        return path + "/v1/models"
+
+    return _api_url(api, _path)

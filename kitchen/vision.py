@@ -92,7 +92,14 @@ def analyze_image(
     """
     api = settings.chat_completions_url(api or settings.model_endpoint(DEFAULT_API))
     model = model or settings.get("model.model", DEFAULT_MODEL)
-    data_url = image_data_url(path)     # 红线：送模型前压到 max_side≤800（mimic 覆盖）
+    try:
+        data_url = image_data_url(path)     # 红线：送模型前压到 max_side≤800（mimic 覆盖）
+    except Exception as e:
+        # 手机补拍文件被删/坏图：图像预处理异常也按「判定失败」返回结构化结果，
+        # 不把 FileNotFoundError/UnidentifiedImageError 穿透给直接调用方。
+        print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return {"scene": "", "hazards": [], "normal": False,
+                "summary": f"判定失败（{type(e).__name__}）", "confidence": "未知"}
     body = {
         "model": model,
         "messages": [{
