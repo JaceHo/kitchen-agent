@@ -5,8 +5,9 @@
 - 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
 - 菜谱页（今晚吃什么 · 灶台私厨）：单一主 CTA 随状态切换 ——
   空状态只有一个绿色「拍一下盘点」；推荐后主按钮「开始教学」；
-  做菜模式隐藏预览、放大步骤字（远距可扫读）+ 进度条，主按钮「下一步」，
-  辅以「重做」「换一道」；所有底部热区高度 ≥74px（≥44px 规范）。
+  做菜模式放大步骤字（远距可扫读）+ 进度条，右侧保留「实时台面」小窗边做边看锅，
+  主按钮「下一步」，辅以「重做」「换一道」；所有底部热区高度 ≥74px（≥44px 规范）。
+  菜谱页实时画面由 run_ui_loop(live_interval>0) 持续抓帧刷新，不注入则退化为静态帧。
 - 按钮按下即时高亮；UI 交互写 data/ui_events.jsonl 供 CRO 漏斗复算。
 """
 from __future__ import annotations
@@ -71,6 +72,10 @@ class KitchenUI:
         self.last_ts = 0.0
         # 菜谱页状态
         self.recipe_frame: str | None = None
+        # 实时台面画面（菜谱/做菜模式持续抓帧刷新）；None 则退回静态 recipe_frame
+        self.live_frame: str | None = None
+        self.live_frame_ts: float = 0.0
+        self.live_error: str = ""
         self.ingredients: list[str] = []
         self.dishes: list[dict] = []
         self.dish_idx = 0
@@ -167,6 +172,17 @@ class KitchenUI:
             self.recipe_status = "没找到能做的菜"
         else:
             self.recipe_status = "没识别到食材，换个角度再拍"
+
+    def set_live_frame(self, path: str | None, *, now: float | None = None,
+                       error: str = "") -> None:
+        """刷新实时台面画面。抓帧失败时记 error、保留上一帧，不闪黑屏。"""
+        import time as _t
+        self.live_frame_ts = _t.time() if now is None else float(now)
+        if path:
+            self.live_frame = str(path)
+            self.live_error = ""
+        else:
+            self.live_error = str(error or "画面暂不可用")
 
     def set_ask_upload(self, prompt: str = "") -> None:
         """盘点偏弱（食材少/可能有缺）时，设备主动请求手机补拍。"""
@@ -471,10 +487,14 @@ class KitchenUI:
                         MUTED, scale=0.6, max_chars=28, max_lines=2, line_h=26)
 
     def _render_cooking(self, c, image, w, h, top, content_bottom):
-        """做菜模式：隐藏预览，整屏只留「菜名 + 步骤大字 + 进度」——湿手远距可读。"""
+        """做菜模式：菜名 + 步骤大字 + 进度 + 右侧实时台面窗——湿手远距可读，边做边看锅。"""
         dish = self.dishes[self.dish_idx] if self.dishes else {}
         name = str(dish.get("name", ""))
-        c.draw_rect(16, top, w - 32, 70, self._color(image, CARD), thickness=-1)
+        # 有实时画面才分栏；没有则整屏大字（保留旧行为，远距优先）
+        live_on = bool(self.live_frame and Path(self.live_frame).exists())
+        live_w = 196 if live_on else 0
+        card_w = w - 32 - (live_w + 12 if live_on else 0)
+        c.draw_rect(16, top, card_w, 70, self._color(image, CARD), thickness=-1)
         self._draw_text(c, image, 28, top + 6, name, ACCENT,
                         scale=1.0, max_chars=24, max_lines=1)
         mins = dish.get("mins", "")
@@ -485,11 +505,11 @@ class KitchenUI:
 
         st_y = top + 78
         st_h = max(100, content_bottom - st_y)
-        c.draw_rect(16, st_y, w - 32, st_h, self._color(image, CARD), thickness=-1)
+        c.draw_rect(16, st_y, card_w, st_h, self._color(image, CARD), thickness=-1)
         # 进度条
         total = max(1, int(self.cook_total or 1))
         done_n = max(0, min(int(self.cook_idx or 0), total))
-        bar_x, bar_y, bar_w = 28, st_y + 12, w - 56
+        bar_x, bar_y, bar_w = 28, st_y + 12, card_w - 24
         c.draw_rect(bar_x, bar_y, bar_w, 8, self._color(image, CARD_LIGHT), thickness=-1)
         if done_n:
             c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
@@ -498,7 +518,20 @@ class KitchenUI:
         head = "完成" if done else f"第 {self.cook_idx} / {self.cook_total} 步"
         c.draw_string(28, st_y + 28, head, self._color(image, WARN), scale=0.8)
         self._draw_text(c, image, 28, st_y + 68, self.cook_step, FG,
-                        scale=1.0, max_chars=24, max_lines=3, line_h=40)
+                        scale=1.0, max_chars=18 if live_on else 24,
+                        max_lines=3, line_h=40)
+
+        # 右侧实时台面窗：边跟步骤边看锅，不打断语音对话
+        if live_on:
+            lx = 16 + card_w + 12
+            lh = min(150, st_h)
+            self._draw_preview(c, image, lx, top, live_w, lh,
+                               self.live_frame, "实时台面…")
+            c.draw_string(lx + 4, top + lh + 4, "实时台面",
+                          self._color(image, MUTED), scale=0.6)
+        elif self.live_error:
+            c.draw_string(28, content_bottom - 16, f"台面画面：{self.live_error}",
+                          self._color(image, MUTED), scale=0.58)
 
     def _render_recipe_home(self, c, image, w, h, top, content_bottom):
         left_x = 16
@@ -507,9 +540,12 @@ class KitchenUI:
         right_x = left_x + left_w + 16
         right_w = w - 16 - right_x
 
+        preview = self.live_frame or self.recipe_frame or self.frame_path
         self._draw_preview(c, image, left_x, top, left_w, left_h,
-                           self.recipe_frame or self.frame_path,
-                           "点「拍一下盘点」拍台面")
+                           preview, "点「拍一下盘点」拍台面")
+        if self.live_frame:
+            c.draw_string(left_x + 4, top + left_h - 18, "实时台面",
+                          self._color(image, ACCENT), scale=0.58)
         ing_txt = "食材：" + ("、".join(self.ingredients) if self.ingredients else "（未识别）")
         self._draw_text(c, image, left_x, top + left_h + 8, ing_txt, FG,
                         scale=0.66, max_chars=15, max_lines=2, line_h=25)
@@ -638,13 +674,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 recognize_fn: Callable[[str], dict] | None = None,
                 recommend_fn: Callable[[list], dict] | None = None,
                 request_upload_fn: Callable[[str, list], object] | None = None,
-                collect_upload_fn: Callable[[list], dict] | None = None) -> dict:
+                collect_upload_fn: Callable[[list], dict] | None = None,
+                live_interval: float = 0.0,
+                live_frame_fn: Callable[[], str] | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；按钮按压反馈 + 退出二次确认）。
 
     request_upload_fn / collect_upload_fn 为「设备主动请求补拍」的可选注入点：
     - 盘点偏弱时调 request_upload_fn(reason, dish_names) 发请求（写事件/推送）；
     - 用户点「重新收图」时调 collect_upload_fn(当前食材) → {ingredients,...} 合并重算。
     不注入则退化为旧流程（不主动询问），既有行为零改动。
+
+    live_interval > 0 时在菜谱页按该间隔抓帧刷新「实时台面」画面（录入/做菜都显示）：
+    - live_frame_fn 注入则用它抓帧（推荐：板上独立轻量抓帧，避开巡检相机占用）；
+      未注入则复用 capture_fn 的台面目标抓帧。抓帧失败记 ui.live_error、保留上一帧。
+    - 巡检只在 patrol 页跑、实时抓帧只在 recipe 页跑，二者不会并发抢相机。
+    - live_interval=0（默认）完全关闭实时抓帧，退化为静态帧，既有行为零改动。
     """
     targets = list(targets or KITCHEN_TARGETS)
     state = state or KitchenState(mode=mode)
@@ -656,8 +700,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     last_report: dict = {}
     done = 0
     next_due = 0.0
+    next_live = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
     exit_armed_until = 0.0
+
+    def _live_grab() -> str:
+        """实时抓一帧：优先用注入的轻量抓帧器，否则复用台面目标抓帧。"""
+        if live_frame_fn is not None:
+            return live_frame_fn()
+        return capture_fn(targets[0] if targets else {"id": "counter"})
 
     def _recognize(frame: str) -> dict:
         if recognize_fn is not None:
@@ -702,6 +753,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.snapshot(snapshot_path)
             done += 1
             next_due = time.time() + max(0.0, interval)
+        # 菜谱页实时台面：按 live_interval 抓帧刷新，不与巡检并发（page 互斥）
+        if live_interval > 0 and ui.page == "recipe" and time.time() >= next_live:
+            try:
+                frame = _live_grab()
+                ui.set_live_frame(frame, now=time.time())
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+            except Exception as e:  # noqa: BLE001 — 抓帧失败保留上一帧、不崩循环
+                ui.set_live_frame(None, now=time.time(),
+                                  error=f"抓帧失败：{type(e).__name__}")
+            ui.render()
+            next_live = time.time() + max(0.05, live_interval)
         pt = ui.consume_touch()
         if pt:
             act = ui.hit(pt)

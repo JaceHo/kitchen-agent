@@ -118,8 +118,14 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
 
 见 `docs/CRO-AUDIT-2026-12-20.md`。要点：顶栏分段 Tab「巡检 / 菜谱」+ 退出二次确认（3s 内再点）；
 所有触摸热区 ≥44px；菜谱页单一主 CTA 随状态切换（全宽「拍一下盘点」→「开始教学」→ 做菜时「下一步」）；
-做菜模式隐藏预览，整宽大字步骤卡 + 进度条 + 「重做 / 换一道」；按钮按下 80ms 高亮；
-交互事件写 `data/ui_events.jsonl`（`page_view/recipe_scan/recipe_start/recipe_next/...`）。
+做菜模式保留**右侧实时台面小窗**（边做边看锅）+ 左侧大字步骤卡 + 进度条 + 「重做 / 换一道」；
+按钮按下 80ms 高亮；交互事件写 `data/ui_events.jsonl`（`page_view/recipe_scan/recipe_start/recipe_next/...`）。
+
+**菜谱页实时画面**（`run_ui_loop(live_interval>0)`）：录入页与做菜页都持续刷新台面画面，
+不再是静态图。`live_interval` 秒抓一帧（默认 0=关闭，退化为静态帧、零改动）；
+板上推荐注入 `live_frame_fn` 做轻量抓帧、避开巡检相机占用——巡检只在巡检页跑、
+实时抓帧只在菜谱页跑，二者不并发抢相机；抓帧失败记 `ui.live_error`、保留上一帧不闪黑屏。
+不注入 `live_frame_fn` 则复用 `capture_fn` 的台面目标抓帧。
 
 ### 6.4 设备主动请求手机补拍（2026-12-20，三触点之「采集补位」）
 

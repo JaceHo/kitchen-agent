@@ -428,3 +428,72 @@ def test_run_ui_loop_recipe_entry_scan_step_exit(tmp_path):
     assert "page_view" in events_logged and "recipe_scan" in events_logged
     assert "recipe_start" in events_logged and "recipe_next" in events_logged
     assert events_logged[-1] == "exit"
+
+
+def test_live_frame_set_and_failure_keeps_previous(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    a.write_bytes(b"a"); b.write_bytes(b"b")
+    ui.set_live_frame(str(a), now=1.0)
+    assert ui.live_frame == str(a) and ui.live_error == ""
+    ui.set_live_frame(None, now=1.1, error="抓帧失败：CameraBusy")
+    assert ui.live_frame == str(a), "失败保留上一帧，不闪黑屏"
+    assert "CameraBusy" in ui.live_error
+
+
+def test_cooking_mode_draws_live_preview_when_frame_set(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    frame = tmp_path / "live.jpg"
+    frame.write_bytes(b"x")
+    dishes = [{"name": "酸辣土豆丝", "mins": 10, "needs": ["土豆"],
+               "steps": ["土豆切丝泡水", "下锅翻炒"], "missing": []}]
+    ui.set_recipe(["土豆"], dishes, frame=str(frame))
+    ui.cook_next()
+    # 无实时帧：做菜模式整屏大字（旧行为）
+    ui._canvas.images.clear()
+    ui.render()
+    assert ui._canvas.images == [], "无实时帧时做菜模式不画预览"
+    # 设实时帧：右侧画实时台面窗，步骤大字仍在
+    ui.set_live_frame(str(frame), now=1.0)
+    ui.render()
+    assert len(ui._canvas.images) == 1, ui._canvas.images
+    texts = [t[2] for t in ui._canvas.texts]
+    assert "实时台面" in texts and any("土豆切丝" in t for t in texts), texts
+
+
+def test_run_ui_loop_recipe_live_capture(tmp_path):
+    ui, fake = _make_ui(tmp_path)
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    grabs = []
+
+    def capture(target):
+        raise AssertionError("recipe 实时抓帧应走 live_frame_fn，不碰巡检 capture")
+
+    def live_frame_fn():
+        grabs.append(1)
+        return str(live)
+
+    def analyze(path):
+        return {"scene": "台面", "normal": True, "hazards": [], "summary": "ok",
+                "confidence": "高", "person_present": True}
+
+    # 进 recipe 页：注入一次 tab 点击，随后 need_exit 立刻停，控制只跑几轮
+    tab_pt = (ui.button_rects()["tab_recipe"][0] + 2,
+              ui.button_rects()["tab_recipe"][1] + 2)
+    fake.touch.events = [(tab_pt[0], tab_pt[1], True)]
+    stops = [False, False, False, True]  # 几轮后退出，给实时抓帧机会
+
+    def need_exit():
+        return stops.pop(0) if stops else True
+
+    board_ui.run_ui_loop(
+        ui, capture, analyze, targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "e.jsonl"), state=KitchenState(mode="home"),
+        mode="home", interval=100, rounds=0, live_interval=0.01,
+        live_frame_fn=live_frame_fn, need_exit=need_exit,
+        sinks={"screen_alert": ui.alert_sink, "log_only": lambda m: None},
+    )
+    assert ui.page == "recipe", ui.page
+    assert grabs and ui.live_frame == str(live), (grabs, ui.live_frame)
