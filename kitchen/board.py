@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""松果CAM 板端适配层（qa profile）：相机、屏幕、语音、推送。
+
+实测口径（2026-12-20，M5stack 松果CAM / MaixCAM2，Ubuntu 22.04 aarch64）：
+- 相机：maix.camera.Camera(640,480,FMT_RGB888)；**刚开相机前几帧严重过曝**
+  （灰度均值 234，约 2s 后才回落到 130 左右）→ capture 先预热 warmup_frames 帧；
+  JPEG 必须在 `close()` 之后才交给模型（AX_POOL 约束，见 env/qa.yaml）。
+- 语音：MAP `/v1/audio/speech`（VoxCPM2）返回 SSE `speech.audio.delta`，
+  base64 音频拼成 WAV；播放必须指定 ALSA 设备 `plughw:0,1`（`aplay` 默认设备
+  在板上会报 audio open error）。
+- 屏幕：maix.display.Display() + image.Image.draw_string，字体用板载
+  SourceHanSansCN-Regular.otf（同官方 MiniCPM-V 应用）。
+- 独占：全程写 `/maixapp/modelbest/run/busy`（进程号），退出仅删自己的。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable
+
+from . import settings
+
+DEFAULT_BUSY_LOCK = "/maixapp/modelbest/run/busy"
+BOARD_FONT = "/maixapp/share/font/SourceHanSansCN-Regular.otf"
+DEFAULT_WAKE_WORDS = ("我出门了", "我回来了", "我在这里")
+
+
+# ---------------------------------------------------------------- busy 独占锁
+@contextmanager
+def busy_lock(path: str | Path | None = DEFAULT_BUSY_LOCK):
+    """占用期间写进程号；退出时仅当文件仍属于本进程才删除。
+
+    板端路径不可写/不存在时退化为 no-op（dev/测试宿主不因此崩），但会打 stderr。
+    """
+    p = Path(path) if path else None
+    held = False
+    if p is not None:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(os.getpid()), encoding="utf-8")
+            held = True
+        except OSError as e:
+            print(f"[kitchen] busy 锁写入失败：{type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        yield
+    finally:
+        if held:
+            try:
+                if p.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    p.unlink()
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------- 相机采集
+class BoardCamera:
+    """松果CAM 取帧：预热防过曝 → 抓一帧 JPEG → 立刻 close()。"""
+
+    def __init__(self, width: int = 640, height: int = 480,
+                 jpeg_quality: int = 80, warmup_frames: int = 5,
+                 warmup_interval: float = 0.35, _maix=None):
+        self.width = width
+        self.height = height
+        self.jpeg_quality = jpeg_quality
+        self.warmup_frames = max(0, int(warmup_frames))
+        self.warmup_interval = float(warmup_interval)
+        self._maix = _maix
+
+    def _modules(self):
+        if self._maix is not None:
+            return self._maix
+        from maix import camera, image  # 延迟导入：dev 宿主无 maix 包
+        return camera, image
+
+    def capture(self, out_path: str | Path) -> str:
+        camera, image = self._modules()
+        cam = camera.Camera(self.width, self.height, image.Format.FMT_RGB888)
+        try:
+            for _ in range(self.warmup_frames):
+                if self.warmup_interval:
+                    time.sleep(self.warmup_interval)
+                cam.read(True)
+            img = cam.read(True)
+            jpg = img.to_jpeg(self.jpeg_quality)
+            data = bytes(jpg.to_bytes()) if hasattr(jpg, "to_bytes") else bytes(jpg)
+        finally:
+            cam.close()
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return str(p)
+
+
+def make_capture_fn(out_dir: str | Path,
+                    camera: BoardCamera | None = None) -> Callable[[dict], str]:
+    """生成 patrol(capture_fn=...) 用的取帧函数：每目标一张带时间戳的 JPEG。"""
+    cam = camera or BoardCamera()
+    out = Path(out_dir)
+
+    def capture(target) -> str:
+        tid = (target or {}).get("id", "frame") if isinstance(target, dict) else "frame"
+        tid = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(tid)) or "frame"
+        name = f"{tid}_{time.strftime('%Y%m%d-%H%M%S')}_{time.time_ns() % 1_000_000:06d}.jpg"
+        return cam.capture(out / name)
+
+    return capture
+
+
+# ---------------------------------------------------------------- 屏幕
+def _wrap_text(text: str, width: int) -> list[str]:
+    """按显示宽度折行（CJK 字符按 1 计，简单贪心；不截断单词也行——中文场景）。"""
+    width = max(4, int(width))
+    lines: list[str] = []
+    for raw in str(text or "").splitlines() or [""]:
+        while len(raw) > width:
+            lines.append(raw[:width])
+            raw = raw[width:]
+        lines.append(raw)
+    return lines
+
+
+class BoardScreen:
+    """2.4" 触摸屏告警卡（离线可用；maix 不可用时退化为 console）。"""
+
+    def __init__(self, font: str = BOARD_FONT, _maix=None, _fallback: bool = True):
+        self.font = font
+        self._maix = _maix
+        self._fallback = _fallback
+        self._disp = None
+        self._canvas = None
+        self._w = 0
+        self._h = 0
+
+    def _modules(self):
+        if self._maix is not None:
+            return self._maix
+        from maix import display, image
+        return display, image
+
+    def _init(self):
+        if self._disp is not None:
+            return
+        display, image = self._modules()
+        try:
+            if self.font and Path(self.font).exists() and hasattr(image, "load_font"):
+                image.load_font("zh", self.font, size=22)
+                image.set_default_font("zh")
+        except Exception as e:  # noqa: BLE001 — 字体加载失败仍可画英文
+            print(f"[kitchen] 字体加载失败：{type(e).__name__}: {e}", file=sys.stderr)
+        self._disp = display.Display()
+        self._w = int(self._disp.width())
+        self._h = int(self._disp.height())
+        self._canvas = image.Image(self._w, self._h, bg=image.Color.from_rgb(13, 18, 29))
+
+    def show(self, text: str) -> bool:
+        try:
+            self._init()
+            _, image = self._modules()
+            c = self._canvas
+            c.draw_rect(0, 0, self._w, self._h, image.Color.from_rgb(13, 18, 29), thickness=-1)
+            c.draw_string(16, 12, "KitchenAgent", image.Color.from_rgb(244, 249, 255),
+                          scale=0.8)
+            lines = _wrap_text(text, max(8, (self._w - 32) // 22))
+            y = 68
+            for line in lines[:8]:
+                c.draw_string(16, y, line, image.Color.from_rgb(255, 196, 102), scale=0.78)
+                y += 34
+            self._disp.show(c)
+            return True
+        except Exception as e:  # noqa: BLE001
+            # 屏被 launcher 占用时 VO init failed（launcher 运行中从 SSH 跑会这样）：
+            # 不能算已执行——返回 False，让 actions 不把它记进 actions。
+            print(f"[kitchen] 屏幕显示失败：{type(e).__name__}: {e}", file=sys.stderr)
+            if self._fallback:
+                print(f"<screen_alert> {text}", file=sys.stderr)
+            return False
+
+
+# ---------------------------------------------------------------- 语音
+def _parse_sse_audio(raw: bytes) -> bytes:
+    """解析 MAP /v1/audio/speech 的 SSE：拼接 speech.audio.delta 的 base64 音频。"""
+    chunks: list[bytes] = []
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            ev = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        audio = ev.get("audio") if isinstance(ev, dict) else None
+        if isinstance(audio, str) and audio:
+            try:
+                chunks.append(base64.b64decode(audio))
+            except Exception:  # noqa: BLE001 — 坏块跳过，其他块仍可用
+                continue
+    return b"".join(chunks)
+
+
+def synthesize_speech(text: str, out_wav: str | Path, *, opener=None,
+                      api_base: str | None = None, api_key: str | None = None,
+                      model: str | None = None, timeout: float = 30) -> str:
+    """MAP VoxCPM2 合成语音写入 out_wav；返回 WAV 路径。失败抛异常。"""
+    base = (api_base or os.environ.get("MAP_API_BASE") or "").strip().rstrip("/")
+    key = (api_key or settings.model_api_key() or "").strip()
+    mdl = model or os.environ.get("VOXCPM_MODEL") or "VoxCPM2"
+    if not base or not key or not str(text or "").strip():
+        raise RuntimeError("TTS 配置不全（MAP_API_BASE / MAP_API_KEY / text）")
+    req = urllib.request.Request(
+        base + "/audio/speech",
+        data=json.dumps({"model": mdl, "input": str(text),
+                         "response_format": "wav"}).encode(),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}"},
+    )
+    op = opener or urllib.request.urlopen
+    with op(req, timeout=timeout) as resp:
+        raw = resp.read()
+    wav = _parse_sse_audio(raw)
+    if len(wav) < 44:
+        raise RuntimeError("TTS 未返回有效音频")
+    p = Path(out_wav)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(wav)
+    return str(p)
+
+
+def play_wav(path: str | Path, *, device: str | None = None,
+             timeout: float = 30) -> bool:
+    """用 aplay 播 WAV；显式指定 `plughw:0,1`（板载默认设备会 open error）。"""
+    dev = device or os.environ.get("KITCHEN_AUDIO_DEV") or "plughw:0,1"
+    try:
+        proc = subprocess.run(["aplay", "-q", "-D", dev, str(path)],
+                              timeout=timeout, capture_output=True)
+        if proc.returncode != 0:
+            print(f"[kitchen] aplay 失败 rc={proc.returncode}："
+                  f"{proc.stderr.decode('utf-8', 'ignore')[:160]}", file=sys.stderr)
+        return proc.returncode == 0
+    except Exception as e:  # noqa: BLE001
+        print(f"[kitchen] 播放失败：{type(e).__name__}: {e}", file=sys.stderr)
+        return False
+
+
+class VoiceSink:
+    """voice_callout sink：VoxCPM2 合成 → aplay 播放；失败返回 False（动作不记已执行）。"""
+
+    def __init__(self, *, synth=synthesize_speech, player=play_wav,
+                 tmp_dir: str | None = None):
+        self._synth = synth
+        self._player = player
+        self._tmp_dir = tmp_dir
+        self._seq = 0
+
+    def __call__(self, msg: str) -> bool:
+        self._seq += 1
+        d = Path(self._tmp_dir) if self._tmp_dir else Path(tempfile.gettempdir())
+        out = d / f"kitchen_tts_{os.getpid()}_{self._seq}.wav"
+        try:
+            wav = self._synth(msg, out)
+        except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链
+            print(f"[kitchen] TTS 失败：{type(e).__name__}: {e}", file=sys.stderr)
+            return False
+        try:
+            return bool(self._player(wav))
+        finally:
+            try:
+                Path(wav).unlink()
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------- 推送 / sinks
+def make_push_sink():
+    """Server酱推送 sink；未配 WX_SENDKEY 返回 False（不伪装成已执行）。"""
+    from . import notifier
+
+    def push(msg: str) -> bool:
+        if not os.environ.get("WX_SENDKEY", "").strip():
+            print("[kitchen] 推送未配置（WX_SENDKEY 缺失），跳过", file=sys.stderr)
+            return False
+        try:
+            return bool(notifier.send_wechat(msg))
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 推送失败：{type(e).__name__}: {e}", file=sys.stderr)
+            return False
+
+    return push
+
+
+def make_sinks(*, screen: BoardScreen | None = None,
+               voice: VoiceSink | None = None,
+               push: bool = True) -> dict[str, Callable[[str], object]]:
+    """返回 actions.run 需要的 sink 表（缺硬件时保留 console 语义）。"""
+    scr = screen if screen is not None else BoardScreen()
+    voc = voice if voice is not None else VoiceSink()
+
+    def screen_sink(msg: str) -> bool:
+        print(f"<screen_alert> {msg}")
+        return scr.show(msg)
+
+    def voice_sink(msg: str) -> bool:
+        print(f"<voice_callout> {msg}")
+        return bool(voc(msg))
+
+    def manual_sink(msg: str) -> bool:
+        print(f"<manual_confirm> {msg}")
+        return scr.show(f"请确认：{msg}")
+
+    def log_sink(msg: str) -> None:
+        print(f"<log_only> {msg}")
+
+    sinks: dict[str, Callable[[str], object]] = {
+        "screen_alert": screen_sink,
+        "voice_callout": voice_sink,
+        "manual_confirm": manual_sink,
+        "log_only": log_sink,
+    }
+    if push:
+        sinks["push"] = make_push_sink()
+    return sinks
+
+
+def warm_wake_check() -> None:
+    """占位：语音唤醒走 MiniCPM-o 全双工（预装 map_omni_cam2），本层不重复实现。"""
+    return None

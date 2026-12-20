@@ -42,3 +42,47 @@
 
 - Harness 不可用（无 o5 权限等）→ 板上跑 PicoClaw（Sipeed Go 智能体，文本向，MCP/定时任务）；
 - 视觉判定始终走 API（MAP），断网时只保留本地状态机与屏幕告警，判定降级为 unknown 转人工。
+
+## 6. 板端适配层与 qa 部署（2026-12-20 松果CAM 实测）
+
+设备连接：USB 口在主机侧枚举为虚拟网卡 `maixcam2`（macOS `en8`，板端 `usb1` = `10.8.161.1`），
+不是串口；默认口令 `root` / `sipeed~`，已配公钥免密。
+
+一键部署（默认 `PINECAM_SSH=root@10.8.161.1`，可覆盖）：
+
+```bash
+./scripts/deploy_qa.sh            # dry-run
+./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/kitchen-agent；board_app → /maixapp/apps/kitchen-agent 并注册 app.info
+```
+
+板端个人 Key（600，不入库）：
+
+```bash
+/root/.config/kitchen-agent/map.env   # MAP_API_BASE / MAP_MODEL / MAP_API_KEY
+```
+
+板端适配层（`kitchen/board.py`）实测口径：
+
+- **相机**：`maix.camera.Camera(640,480,FMT_RGB888)`，刚开相机前 5 帧严重过曝（灰度均值 234）→
+  预热 5 帧约 1.8s 后恢复正常（均值 135）；`capture()` 内部先 `cam.close()` 再写盘返回，
+  避免 AX_POOL；全程写 `/maixapp/modelbest/run/busy`（只删自己的 pid）。
+- **语音**：MAP `/v1/audio/speech`（`VoxCPM2`）SSE `speech.audio.delta` base64 拼 WAV；
+  播放必须 `aplay -q -D plughw:0,1`（默认设备在板上报 `audio open error`）。
+- **屏幕**：`maix.display.Display()` + `image.Image.draw_string`，字体
+  `/maixapp/share/font/SourceHanSansCN-Regular.otf`（同官方 MiniCPM-V 应用）。
+  **launcher 运行中从 SSH 直跑会 `VO init failed`**（屏被 launcher 占）：经 launcher 启动
+  `kitchen-agent` 应用时正常；SSH 冒烟可加 `--no-screen`，或短暂 `systemctl stop launcher`
+  验证后 `systemctl start launcher`（实测停/起正常，`SHOW: True`）。屏幕失败返回 `False`，
+  不把 `screen_alert` 记为已执行。
+- **推送**：`WX_SENDKEY` 缺失时 push sink 返回 `False`（不记为已执行）。
+
+板上冒烟（一轮单目标）：
+
+```bash
+KITCHEN_ENV=qa python3 scripts/board_run.py \
+  --env-file /root/.config/kitchen-agent/map.env \
+  --rounds 1 --targets stove --no-push
+```
+
+App 入口：`/maixapp/apps/kitchen-agent/main.py` 由 launcher 启动后常驻巡检（默认 20s/轮，
+状态存 `data/board_state.json`，报告写 `data/board_last_report.json`）。

@@ -4,3 +4,8 @@ data/events.jsonl
 config.yaml
 .venv/
 data/journey.dev.jsonl
+
+.DS_Store
+data/board_state.json
+data/board_last_report.json
+data/board_frames/

@@ -4,8 +4,10 @@ description: >
   真实设备：CPM Harness 摄像头/麦克风/扬声器/触摸屏；判定走官方 MAP API；
   推送上线。板到后按 docs/DEPLOY.md 过 preflight 再切本 profile。
 device:
-  ssh: ${PINECAM_SSH:-root@pinecam.local}   # 占位，板到后填实测地址（DEPLOY.md §3）
-  app_dir: /maixapp/kitchen-agent            # 复制成新应用，不动预装（DEPLOY.md §2）
+  ssh: ${PINECAM_SSH:-root@10.8.161.1}       # 松果CAM USB 网卡 usb1（2026-12-20 实测）
+  app_dir: /maixapp/kitchen-agent            # 仓库部署目录（不动预装应用）
+  app_registry: /maixapp/apps/kitchen-agent  # launcher 应用入口（app.yaml + main.py）
+  map_env: /root/.config/kitchen-agent/map.env  # 个人 MAP Key（600，不入库）
   busy_lock: /maixapp/modelbest/run/busy     # 使用相机/麦克风/模型期间写进程号，结束删除
   ntp_required: true                         # 首个事件前必须时钟同步（证据链时间戳依赖）
 model:
@@ -13,10 +15,16 @@ model:
   model: ${MAP_MODEL}                        # 平台侧模型名
   max_image_side: 800
 camera:
-  kind: cpm_harness
+  kind: maix                                 # maix.camera.Camera（board.py，实测）
+  width: 640
+  height: 480
+  jpeg_quality: 80
+  warmup_frames: 5                           # 刚开相机前几帧严重过曝，预热 5 帧（~1.8s）
+  warmup_interval: 0.35
   close_before_call: true                    # 拍完先 close() 再请求模型，否则 AX_POOL（DEPLOY.md §2）
 sinks:
-  voice: voxcpm2                             # VoxCPM2 合成 + 扬声器
+  voice: voxcpm2                             # MAP /v1/audio/speech SSE → aplay
+  audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
   push: wxpusher
 notify:

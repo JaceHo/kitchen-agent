@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""KitchenAgent 松果CAM 应用入口（/maixapp/apps/kitchen-agent/main.py）。
+
+由系统 launcher 启动：切到已部署仓库 /maixapp/kitchen-agent，
+加载 /root/.config/kitchen-agent/map.env（个人 MAP Key，600 权限），
+以 qa profile 常驻巡检（默认每 20s 一轮）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(os.environ.get("KITCHEN_REPO", "/maixapp/kitchen-agent"))
+ENV_FILE = Path(os.environ.get("KITCHEN_MAP_ENV", "/root/.config/kitchen-agent/map.env"))
+
+
+def _load_env(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k:
+            os.environ.setdefault(k, v)
+
+
+def main() -> int:
+    _load_env(ENV_FILE)
+    os.environ["KITCHEN_ENV"] = "qa"
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    os.chdir(REPO)
+    scripts = str(REPO / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import board_run  # noqa: E402
+    return board_run.main([
+        "--rounds", "0",
+        "--interval", os.environ.get("KITCHEN_INTERVAL", "20"),
+        "--state-file", str(REPO / "data" / "board_state.json"),
+        "--json-out", str(REPO / "data" / "board_last_report.json"),
+    ])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

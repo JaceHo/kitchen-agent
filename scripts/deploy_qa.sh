@@ -2,48 +2,61 @@
 # 部署 kitchen-agent 到松果CAM（qa profile）。默认 dry-run；--apply 才真的传。
 #
 # 用法：
-#   PINECAM_SSH=root@192.168.31.x ./scripts/deploy_qa.sh            # dry-run
-#   PINECAM_SSH=root@192.168.31.x ./scripts/deploy_qa.sh --apply    # 真部署
+#   ./scripts/deploy_qa.sh                 # dry-run（默认 HOST=root@10.8.161.1，可 PINECAM_SSH 覆盖）
+#   ./scripts/deploy_qa.sh --apply         # 传仓库 + 安装 launcher 应用 + 注册 app.info
 #
-# 前置（docs/DEPLOY.md）：凭证绑定、NTP 同步、退出占用摄像头的应用。
+# 前置（docs/DEPLOY.md）：凭证绑定、NTP 同步、退出占用摄像头的应用；
+# 板端个人 Key 放 /root/.config/kitchen-agent/map.env（600，不入库）。
 set -euo pipefail
 
-HOST="${PINECAM_SSH:-root@pinecam.local}"
+HOST="${PINECAM_SSH:-root@10.8.161.1}"
 APP_DIR="/maixapp/kitchen-agent"
+APPS_DIR="/maixapp/apps"
+APP_ID="kitchen-agent"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPLY=0
-[ "${1:-}" = "--apply" ] && APPLY=1
+for arg in "$@"; do [ "$arg" = "--apply" ] && APPLY=1; done
+SSH_OPTS=(-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
 
 echo "== kitchen-agent → ${HOST}:${APP_DIR} $([ $APPLY = 1 ] && echo '(APPLY)' || echo '(dry-run)')"
 
-RSYNC=(rsync -az --delete
-  --exclude .git --exclude __pycache__ --exclude '*.pyc'
-  --exclude data --exclude '.venv' --exclude env/local.yaml
+RSYNC_BASE=(rsync -az --delete)
+RSYNC_BASE+=(-e "ssh ${SSH_OPTS[*]}")
+RSYNC_BASE+=(--exclude .git --exclude __pycache__ --exclude '*.pyc'
+  --exclude data --exclude '.venv' --exclude env/local.yaml --exclude '.DS_Store'
   "$ROOT/" "${HOST}:${APP_DIR}/")
+RSYNC_APP=(rsync -az -e "ssh ${SSH_OPTS[*]}" "$ROOT/board_app/" "${HOST}:${APPS_DIR}/${APP_ID}/")
 
 if [ $APPLY = 1 ]; then
-  "${RSYNC[@]}"
+  "${RSYNC_BASE[@]}"
+  ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p '${APPS_DIR}/${APP_ID}'"
+  "${RSYNC_APP[@]}"
 else
-  printf '  [dry-run] %s\n' "${RSYNC[*]}"
+  printf '  [dry-run] %s\n' "${RSYNC_BASE[*]}"
+  printf '  [dry-run] %s\n' "${RSYNC_APP[*]}"
   echo "  （加 --apply 执行）"
 fi
 
 REMOTE_CHECKS=(
   "python3 -m compileall -q kitchen scripts"
-  "test -f env/qa.yaml && test -f kitchen/settings.py"
+  "test -f env/qa.yaml && test -f kitchen/settings.py && test -f kitchen/board.py && test -f scripts/board_run.py"
   "python3 -c \"import yaml\" || echo WARN: 设备缺 pyyaml，设置走环境变量回落"
+  "test -f /root/.config/kitchen-agent/map.env || echo WARN: 缺 /root/.config/kitchen-agent/map.env（MAP_API_BASE/MAP_MODEL/MAP_API_KEY）"
 )
 
 for cmd in "${REMOTE_CHECKS[@]}"; do
   if [ $APPLY = 1 ]; then
-    ssh "$HOST" "cd ${APP_DIR} && $cmd"
+    ssh "${SSH_OPTS[@]}" "$HOST" "cd ${APP_DIR} && $cmd"
   else
     printf '  [dry-run ssh] %s\n' "$cmd"
   fi
 done
 
 if [ $APPLY = 1 ]; then
-  echo "== 完成。接下来人工过 docs/DEPLOY.md §1-3，再跑第一条判定。"
+  # 注册 launcher 应用（官方 gen_app_info.py；先备份 app.info，不动预装应用目录）
+  ssh "${SSH_OPTS[@]}" "$HOST" "set -e; cd ${APPS_DIR}; cp -f app.info app.info.bak.\$(date +%Y%m%d-%H%M%S); python3 gen_app_info.py ${APPS_DIR}; grep -q '^\[kitchen_agent\]' app.info && echo APP_REGISTERED=kitchen_agent"
+  echo "== 完成。板上冒烟："
+  echo "   ssh ${HOST} 'cd ${APP_DIR} && KITCHEN_ENV=qa python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env --rounds 1 --targets stove --no-push'"
 else
   echo "== dry-run 结束；无变更。"
 fi

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""松果CAM 板端巡检入口（qa profile）。
+
+用法（板上）：
+  set -a; . /root/.config/kitchen-agent/map.env; set +a
+  cd /maixapp/kitchen-agent
+  KITCHEN_ENV=qa python3 scripts/board_run.py --rounds 1 --mode home --targets stove,sink,person
+
+真实现场（全量三目标）：默认 KITCHEN_TARGETS（灶台 / 水槽 / 人在场）。
+每次巡检：占 busy 锁 → 每目标取帧（相机预热+抓图+close）→ MAP 判定 →
+分级动作（屏幕告警 / VoxCPM2 语音 / Server酱推送）→ 事件哈希链落盘。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from dataclasses import fields as dc_fields
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from kitchen import board, settings, vision  # noqa: E402
+from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
+from kitchen.state import KitchenState  # noqa: E402
+
+
+def load_env_file(path: str | Path) -> dict[str, str]:
+    """读取 KEY=VALUE 形式的 env 文件（忽略注释/空行）；不打印值。"""
+    loaded: dict[str, str] = {}
+    p = Path(path).expanduser()
+    if not p.exists():
+        raise SystemExit(f"env 文件不存在：{p}")
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k:
+            os.environ.setdefault(k, v)
+            loaded[k] = v
+    return loaded
+
+
+def resolve_log() -> str:
+    raw = str(settings.get("log", "") or "").strip()
+    if not raw:
+        return str(ROOT / "data" / "events.jsonl")
+    p = Path(raw)
+    return str(p if p.is_absolute() else (ROOT / p).resolve())
+
+
+def parse_targets(spec: str) -> list[dict]:
+    if not spec.strip():
+        return list(KITCHEN_TARGETS)
+    want = [x.strip() for x in spec.split(",") if x.strip()]
+    by_id = {t["id"]: t for t in KITCHEN_TARGETS}
+    missing = [x for x in want if x not in by_id]
+    if missing:
+        raise SystemExit(f"未知目标：{missing}（可选：{sorted(by_id)}）")
+    return [by_id[x] for x in want]
+
+
+def load_state(path: str | None, default_mode: str) -> KitchenState:
+    if not path or not Path(path).exists():
+        return KitchenState(mode=default_mode)
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        valid = {f.name for f in dc_fields(KitchenState)}
+        st = KitchenState(**{k: v for k, v in d.items() if k in valid})
+        st.mode = default_mode
+        return st
+    except Exception as e:  # noqa: BLE001 — 坏状态文件不能拦路
+        print(f"[kitchen] 状态文件损坏，重新开始：{type(e).__name__}: {e}", file=sys.stderr)
+        return KitchenState(mode=default_mode)
+
+
+def save_state(path: str, st: KitchenState) -> None:
+    data = {f.name: getattr(st, f.name) for f in dc_fields(KitchenState)}
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def make_sinks(args) -> dict:
+    sinks = board.make_sinks(push=not args.no_push)
+    if args.no_screen:
+        def screen_only(msg: str) -> bool:
+            print(f"<screen_alert> {msg}")
+            return True
+        sinks["screen_alert"] = screen_only
+        sinks["manual_confirm"] = lambda msg: (print(f"<manual_confirm> {msg}"), True)[1]
+    if args.no_voice:
+        def voice_only(msg: str) -> bool:
+            print(f"<voice_callout> {msg}")
+            return True
+        sinks["voice_callout"] = voice_only
+    return sinks
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="松果CAM 板端 KitchenAgent 巡检入口")
+    ap.add_argument("--env-file", default="", help="KEY=VALUE env 文件（如 /root/.config/kitchen-agent/map.env）")
+    ap.add_argument("--mode", choices=["home", "away"], default="home")
+    ap.add_argument("--rounds", type=int, default=1, help="0 = 无限循环（板上常驻）")
+    ap.add_argument("--interval", type=float, default=20.0, help="轮次间隔秒")
+    ap.add_argument("--targets", default="", help="逗号分隔目标 id；默认 KITCHEN_TARGETS")
+    ap.add_argument("--out-dir", default=str(Path(tempfile.gettempdir()) / "kitchen_board_frames"))
+    ap.add_argument("--log", default="", help="事件链路径；默认 settings.log")
+    ap.add_argument("--json-out", default="", help="把最近一轮报告写到此 JSON")
+    ap.add_argument("--state-file", default="", help="跨轮状态持久化 JSON")
+    ap.add_argument("--no-screen", action="store_true")
+    ap.add_argument("--no-voice", action="store_true")
+    ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--lock", default=board.DEFAULT_BUSY_LOCK, help="busy 锁路径（空串关闭）")
+    args = ap.parse_args(argv)
+
+    if args.env_file:
+        load_env_file(args.env_file)
+    os.environ.setdefault("KITCHEN_ENV", "qa")
+    targets = parse_targets(args.targets)
+    log_path = args.log or resolve_log()
+    state = load_state(args.state_file or None, args.mode)
+    capture_fn = board.make_capture_fn(args.out_dir, board.BoardCamera())
+    analyze_fn = vision.analyze_image
+    sinks = make_sinks(args)
+
+    with board.busy_lock(args.lock or None):
+        done = 0
+        while args.rounds == 0 or done < args.rounds:
+            done += 1
+            report = patrol(capture_fn, analyze_fn, sinks, log_path=log_path,
+                            targets=targets, state=state, mode=args.mode)
+            nxt = report.pop("next_state", None)
+            if nxt is not None:
+                state = nxt
+                if args.state_file:
+                    save_state(args.state_file, state)
+            out = json.dumps(report, ensure_ascii=False)
+            print(out, flush=True)
+            if args.json_out:
+                Path(args.json_out).write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            if args.rounds == 0 or done < args.rounds:
+                time.sleep(max(0.0, args.interval))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
