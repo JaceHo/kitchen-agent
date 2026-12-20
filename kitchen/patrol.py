@@ -10,12 +10,25 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 
 from .actions import run
 from .events import Event
 from .perception import fuse, to_state_inputs
 from .state import KitchenState, RISK_TO_TIER, risk_level, update_state
+
+
+def _append_quiet(log_path: str | None, ev: Event) -> None:
+    """证据链落盘（探针 M5）：日志写失败不能打崩整轮巡检——否则已算出的
+    风险等级、已触发的告警动作全丢；写失败如实打 stderr，不静默。"""
+    if not log_path:
+        return
+    try:
+        from .events import append_event
+        append_event(log_path, ev)
+    except Exception as e:      # noqa: BLE001 — 磁盘满/只读/权限，任何写盘故障都隔离
+        print(f"[kitchen] 事件落盘失败：{type(e).__name__}: {e}", file=sys.stderr)
 
 # 主作品：一块板、一个厨房机位、三个同视场目标
 # 注意语义（v3.1）：person 只回答「人在不在画框」，不回答「人是否离家」；
@@ -74,6 +87,16 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         try:
             frame = capture_fn(target)
             v = analyze_fn(frame)
+            if not isinstance(v, dict):
+                # 适配层返回 None/列表等非 dict（探针 L6）：按判定失败转人工，不崩整轮
+                v = {"scene": "", "hazards": [], "normal": False,
+                     "summary": f"判定失败（返回{type(v).__name__}），转人工确认",
+                     "confidence": "未知"}
+            else:
+                # 浅拷贝：分析层若缓存/复用 verdict 对象（同帧不重复推理），
+                # 下面写入 target_label/target_id 不能原地改写缓存（探针 L6：
+                # 旧实现让后一个目标覆盖前一个，详情/事件全标错目标）
+                v = dict(v)
         except Exception as e:
             # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
             frame = None
@@ -107,9 +130,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                    confidence=top.get("confidence", "低"), score=top.get("score", 0),
                    verdict=v, evidence=str(frame))
         ev.actions = run(ev, sinks)
-        if log_path:
-            from .events import append_event
-            append_event(log_path, ev)
+        _append_quiet(log_path, ev)
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts,
@@ -165,9 +186,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        verdict={"risk": report["risk"]},
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
-            if log_path:
-                from .events import append_event
-                append_event(log_path, ev)
+            _append_quiet(log_path, ev)
         # 闭环对称性（探针 J5）：只升不降的告警链没有交代——回落 safe 也要上链，
         # 否则用户永远不知道「那件事处理完了没」。
         elif report["risk"] == "safe" and prev_risk != "safe":
@@ -178,9 +197,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        verdict={"from": prev_risk, "to": "safe"},
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
-            if log_path:
-                from .events import append_event
-                append_event(log_path, ev)
+            _append_quiet(log_path, ev)
     return report
 
 

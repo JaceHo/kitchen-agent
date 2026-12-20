@@ -4,12 +4,14 @@
   下班回家 → 拍台面盘点 → 推荐 → 开始做菜 → 口语推进+计时到点播报
   → 中途离家（danger 上链）→ 折返（safe + 恢复事件）→ 每日简报
 
-证据链落 data/events.dev.jsonl（dev 隔离），末尾打印链复核结果。
+证据链落 data/journey.dev.jsonl（dev 隔离；每次运行重置，故事自洽不被上次
+运行残留污染；KITCHEN_JOURNEY_LOG 可覆盖路径），末尾打印链复核结果。
 用法：python3 scripts/journey_demo.py [--real]   # --real 用本地真模型跑巡检帧
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -25,7 +27,8 @@ from kitchen.events import append_event, verify_chain          # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol             # noqa: E402
 from kitchen.state import KitchenState                         # noqa: E402
 
-LOG = ROOT / "data/journey.dev.jsonl"   # 旅程专用日志，故事自洽不被历史污染
+LOG = Path(os.environ.get("KITCHEN_JOURNEY_LOG")
+           or (ROOT / "data/journey.dev.jsonl"))   # 旅程专用日志（可 env 覆盖）
 
 
 def scripted_analyze(fixture_verdicts):
@@ -36,6 +39,10 @@ def scripted_analyze(fixture_verdicts):
 
 
 def main():
+    # 探针 M6：旧实现只 append 不重置，重跑一次事件翻倍、日报数字失真；
+    # 每次运行从空链开始，单次运行的 8 条事件即完整故事。
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    LOG.write_text("", encoding="utf-8")
     use_real = "--real" in sys.argv
     sinks = console_sinks()
 

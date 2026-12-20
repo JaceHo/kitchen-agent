@@ -23,6 +23,21 @@ from __future__ import annotations
 _STATE_SCORE = {"running": 0.95, "warm": 0.70, "off": 0.0}
 _STATE_RANK = {"off": 0, "unknown": 1, "warm": 2, "running": 3}
 _CONF = {"高": 1.0, "中": 0.6, "低": 0.3}
+# 弱模型语言漂移（探针 M1）：置信度写成英文 high/medium/low（或大写）时，
+# 旧实现查表落空得 0 分 → 明火 running×0 = 0.0 → 假 safe。统一归一到中文档位。
+_CONF_ALIASES = {
+    "high": "高", "h": "高", "very high": "高",
+    "medium": "中", "mid": "中", "med": "中", "normal": "中",
+    "low": "低", "l": "低",
+}
+
+
+def normalize_confidence(conf):
+    """英文/混合大小写置信度 → 高/中/低；不认识的原样返回（保守 0 分）。"""
+    if not isinstance(conf, str):
+        return conf
+    c = conf.strip()
+    return _CONF_ALIASES.get(c.lower(), c)
 
 # 音频 -> 推断（只在无人视觉确认时作为旁证；单独音频不足以定高危）
 _AUDIO_HINT = {
@@ -47,8 +62,9 @@ def fuse(vision_events: list[dict] | None = None,
         name = ev.get("appliance") or ev.get("name") or "未知"
         if name == "none":
             continue                      # 提示词约定：拿不准填 none，不是器具
-        st = ev.get("state", "unknown")
-        conf = ev.get("confidence", "低")
+        st_raw = ev.get("state", "unknown")
+        st = str(st_raw).strip().lower() if isinstance(st_raw, str) else "unknown"
+        conf = normalize_confidence(ev.get("confidence", "低"))
         prev = states.get(name)
         new_c = _CONF.get(conf, 0)
         prev_c = _CONF.get(prev["confidence"], 0) if prev else -1
@@ -68,7 +84,7 @@ def fuse(vision_events: list[dict] | None = None,
         kind = a.get("kind", "")
         if kind in _AUDIO_HINT:
             heard.append({"kind": kind, "hint": _AUDIO_HINT[kind][0],
-                          "confidence": a.get("confidence", "低")})
+                          "confidence": normalize_confidence(a.get("confidence", "低"))})
 
     hot = max((_STATE_SCORE.get(s["state"], 0.0) * _CONF.get(s["confidence"], 0.0)
                for s in states.values()), default=0.0)
@@ -91,8 +107,11 @@ def to_state_inputs(fused: dict, person_present: bool) -> tuple[float, bool]:
     """把融合结果映射到 state.py 的 (stove_hot, person_present) 输入。
 
     注意：unknown 不进状态机——保持上一轮状态，由上层记 unknown 事件。
+    音频只是旁证（探针 L1）：有声音没画面时既不宣告热、也不宣告冷——
+    旧实现 confidence 为「低」会让 hot=0 把上一轮已确认的灶热清零（假 safe）。
+    只有视觉 states 真有器具判定时才返回数值热度；否则一律 -1 沿用旧值。
     """
-    if fused.get("confidence") == "unknown":
+    if fused.get("confidence") == "unknown" or not fused.get("states"):
         return -1.0, person_present        # -1 = 无有效证据（调用方保持旧值）
     return float(fused.get("hot", 0.0)), person_present
 

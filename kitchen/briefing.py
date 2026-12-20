@@ -60,10 +60,24 @@ def render_briefing(summary: dict, risk: str = "safe",
     if n == 0:
         voice = f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
         return voice, "今日无记录"
+    items = "、".join(summary["top_hazards"]) or "有小状况"
+    # 当前 warn/unknown 不能说成「一切正常」（探针 L2）：屏幕写着状态：warn，
+    # 语音却报平安，等于把预警吞掉。分别如实说明当前态。
+    if risk == "warn":
+        tail = (f"今天共巡检{n}次，有{high}次需要留意：{items}。" if high
+                else f"今天共巡检{n}次。")
+        voice = (f"注意，{day_label}厨房当前有预警：灶台还热且暂时无人看管。"
+                 f"{tail}请留意。")
+        return voice, screen
+    if risk == "unknown":
+        tail = (f"有{high}次需要留意：{items}。" if high
+                else "没有高置信异常记录。")
+        voice = (f"{day_label}巡检{n}次，但当前状态未知（没有有效证据）。"
+                 f"{tail}请确认灶台。")
+        return voice, screen
     if high == 0:
         voice = f"{day_label}厨房一切正常，共巡检{n}次，没有需要处理的事。"
     else:
-        items = "、".join(summary["top_hazards"]) or "有小状况"
         voice = f"{day_label}厨房巡检{n}次，有{high}次需要留意：{items}。详情已发到手机。"
     return voice, screen
 

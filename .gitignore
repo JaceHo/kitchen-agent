@@ -3,3 +3,4 @@ __pycache__/
 data/events.jsonl
 config.yaml
 .venv/
+data/journey.dev.jsonl

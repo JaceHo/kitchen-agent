@@ -15,9 +15,53 @@ import urllib.request
 
 from . import settings
 from .camera import prepare_frame
+from .perception import normalize_confidence
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+
+_CONF_MAP = {"高": 0.9, "中": 0.6, "低": 0.3}
+_BOOL_TRUE = {"true", "yes", "是", "有", "在", "1"}
+_BOOL_FALSE = {"false", "no", "否", "没有", "不在", "无", "0"}
+
+
+def _norm_bool(value):
+    """模型把布尔写成字符串/数字（探针 M2）：'false'/0 → False，'true'/1 → True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _BOOL_TRUE:
+            return True
+        if low in _BOOL_FALSE:
+            return False
+    return value
+
+
+def _json_objects(text: str) -> list[dict]:
+    """扫描文本里所有可严格解码的 JSON 对象（探针 M2：模型先复述 schema 再给答案）。
+
+    旧实现用贪婪正则 `\\{.*\\}`：两段 JSON 之间夹解释文字时整段不是合法 JSON，
+    直接判「解析失败/JSON 损坏」。按 `{` 起点逐个 raw_decode，取最后一个答案对象。
+    """
+    dec = json.JSONDecoder()
+    out: list[dict] = []
+    i = 0
+    while True:
+        j = text.find("{", i)
+        if j < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, j)
+        except json.JSONDecodeError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+        i = max(end, j + 1)
+    return out
 
 PROMPT = (
     "你是「灶台哨兵」的感知模块。审视这帧画面，只输出 JSON："
@@ -35,9 +79,6 @@ PROMPT = (
     "③ 器具名只是辅助提示，拿不准 name 就填 none，不要为填名而编造；"
     "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空。"
 )
-
-_CONF_MAP = {"高": 0.9, "中": 0.6, "低": 0.3}
-
 
 def analyze_image(
     path: str,
@@ -71,11 +112,18 @@ def analyze_image(
         headers={"Content-Type": "application/json"},
     )
     # 网络层异常按「判定失败」处理（与 cooking._ask_vision 同口径；探针 D3）：
-    # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方
+    # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方。
+    # 探针 M3：网关 HTTP 200 但 body 是错误对象/空 choices/message:null，
+    # 旧实现 KeyError/IndexError/TypeError/AttributeError 直接穿透；一律按判定失败。
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             out = json.load(resp)
-        text = out["choices"][0]["message"]["content"]
+        try:
+            text = out["choices"][0]["message"]["content"]
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("响应 content 为空")
+        except (KeyError, IndexError, TypeError) as e:
+            raise ValueError(f"响应结构异常（{type(e).__name__}）") from e
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
         return {"scene": "", "hazards": [], "normal": False,
@@ -83,17 +131,20 @@ def analyze_image(
     return parse_verdict(text)
 
 
-def parse_verdict(text: str) -> dict:
-    """容错解析模型输出为结构化事件。"""
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        return {"scene": "", "hazards": [], "normal": False,
-                "summary": "解析失败", "_raw": text[:200]}
-    try:
-        d = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return {"scene": "", "hazards": [], "normal": False,
-                "summary": "JSON 损坏", "_raw": text[:200]}
+def _normalize_verdict(d: dict) -> dict:
+    """规整模型判定：类型漂移（O1）+ 语言漂移（M1）+ 字符串布尔（M2）。"""
+    # 结构兜底：模型合法 JSON 但漏字段（如只回 hazards）时，调用方按约定
+    # 始终拿到 scene/hazards/normal 三键，冒烟与巡检不因少键判「结构不完整」
+    d["scene"] = "" if d.get("scene") is None else str(d.get("scene"))
+    d.setdefault("normal", False)
+    if not isinstance(d.get("summary"), str):
+        d["summary"] = "" if d.get("summary") is None else str(d.get("summary"))
+    # 布尔字段的字符串/数字写法：person_present:"false" 旧实现被 patrol 的
+    # isinstance(bool) 挡回 normal，最终按「有人在」判 safe（探针 M2）
+    if "person_present" in d:
+        d["person_present"] = _norm_bool(d["person_present"])
+    if "normal" in d:
+        d["normal"] = _norm_bool(d["normal"])
     # 模型偶发把 hazards/appliances 写成字符串/数字（探针 Z3）：非列表当空，不崩
     d["hazards"] = d.get("hazards") if isinstance(d.get("hazards"), list) else []
     d["appliances"] = (d.get("appliances")
@@ -113,11 +164,44 @@ def parse_verdict(text: str) -> dict:
                        if isinstance(a, dict) and a.get("name")]
     for h in d["hazards"]:
         h.setdefault("item", "")
+        h["confidence"] = normalize_confidence(h.get("confidence", ""))
         h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
     for a in d["appliances"]:
+        a["confidence"] = normalize_confidence(a.get("confidence", ""))
+        if isinstance(a.get("state"), str):
+            a["state"] = a["state"].strip().lower()
         if a["name"] != "none":
             a["score"] = _CONF_MAP.get(a.get("confidence", ""), 0.0)
     return d
+
+
+def parse_verdict(text: str) -> dict:
+    """容错解析模型输出为结构化事件。"""
+    text = "" if text is None else str(text)
+    m = re.search(r"\{.*\}", text, re.S)
+    d = None
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                d = obj
+        except json.JSONDecodeError:
+            pass
+    if d is None:
+        # 贪婪匹配失败（两段 JSON 夹解释文字等）：扫描所有严格 JSON 对象，
+        # 取含判定字段的最后一个（答案通常在复述之后）（探针 M2）
+        cands = _json_objects(text)
+        if not cands:
+            if m:
+                return {"scene": "", "hazards": [], "normal": False,
+                        "summary": "JSON 损坏", "_raw": text[:200]}
+            return {"scene": "", "hazards": [], "normal": False,
+                    "summary": "解析失败", "_raw": text[:200]}
+        verdict_keys = {"scene", "appliances", "hazards", "normal",
+                        "summary", "person_present"}
+        picked = [o for o in cands if verdict_keys & set(o)]
+        d = picked[-1] if picked else cands[-1]
+    return _normalize_verdict(d)
 
 
 if __name__ == "__main__":

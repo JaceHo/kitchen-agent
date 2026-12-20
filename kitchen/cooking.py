@@ -68,24 +68,56 @@ def coverage_stats(recipes: list[dict] | None = None) -> dict:
     }
 
 
+def _json_dict_candidates(text: str) -> list[dict]:
+    """扫描文本里所有可严格解码的 JSON 对象（探针 M2）。"""
+    dec = json.JSONDecoder()
+    out: list[dict] = []
+    i = 0
+    while True:
+        j = text.find("{", i)
+        if j < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, j)
+        except json.JSONDecodeError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+        i = max(end, j + 1)
+    return out
+
+
 def parse_json_loose(text: str) -> dict | None:
     """容错解析模型输出（实测小模型会漏右引号/尾逗号/多解释）。"""
+    text = "" if text is None else str(text)
     m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    raw = m.group(0) if m else ""
+    if raw:
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        # 修复①：键缺右引号  "dishes:[  ->  "dishes":[
+        fixed = re.sub(r'"(\w+)\s*:\s*(?!")', r'"\1":', raw)
+        # 修复②：尾逗号
+        fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+        try:
+            obj = json.loads(fixed)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    # 探针 M2：模型先复述 schema 再给答案（两段 JSON 夹说明文字），贪婪匹配
+    # 整段非法。扫描所有严格 JSON 对象，优先最后一个含期望键的（答案在后）。
+    cands = _json_dict_candidates(text)
+    if not cands:
         return None
-    raw = m.group(0)
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-    # 修复①：键缺右引号  "dishes:[  ->  "dishes":[
-    fixed = re.sub(r'"(\w+)\s*:\s*(?!")', r'"\1":', raw)
-    # 修复②：尾逗号
-    fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
-    try:
-        return json.loads(fixed)
-    except json.JSONDecodeError:
-        return None
+    wanted = ("ingredients", "dishes")
+    picked = [o for o in cands if any(k in o for k in wanted)]
+    return picked[-1] if picked else cands[-1]
 
 
 def _ask_vision(path: str, prompt: str, api: str, model: str,
@@ -109,10 +141,18 @@ def _ask_vision(path: str, prompt: str, api: str, model: str,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             out = json.load(resp)
+        # 探针 M3：网关 HTTP 200 错体（error 对象/空 choices/message:null）
+        # → 按「无结果」返回 ""，触发 recognize 的严格重试/解析失败兜底
+        try:
+            content = out["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as e:
+            raise ValueError(f"响应结构异常（{type(e).__name__}）") from e
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
         return ""
-    return out["choices"][0]["message"].get("content") or ""
+    if not isinstance(content, str) or not content.strip():
+        return ""
+    return content
 
 
 def recognize_ingredients(
@@ -165,10 +205,19 @@ def recommend(
     needs 的 Jaccard 相似度 > max_sim 视为撞车（如「西红柿炒鸡蛋」vs
     「番茄炒蛋」），跳过后者换下一候选，保证 top2 不是同一盘菜的两个名字。
     """
+    try:
+        top_k = int(top_k)
+    except (TypeError, ValueError):
+        top_k = 2
+    if top_k <= 0:                      # 探针 L5：top_k=0 旧实现仍吐第一道
+        return []
+    # 忌口标签先按单一真源的别名归一（探针 L5：「别做家常菜」= 家常）
+    avoid = {TAG_ALIASES.get(str(t).strip(), str(t).strip())
+             for t in (avoid_tags or ())}
     have = {_norm(x) for x in available}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
-        if any(t in r.get("tags", []) for t in avoid_tags):
+        if any(t in r.get("tags", []) for t in avoid):
             continue
         needs = [_norm(x) for x in r["needs"]]
         hit = [x for x in needs if x in have]
@@ -318,8 +367,21 @@ def inventory_questions(seen: list[str] | None = None, max_q: int = 2,
 
     实测约束：轮次越多越烦，2 问 × 3 样是家庭场景的容忍上限；
     故盘点目标定为「命中一道菜所需的最小充分集」，而非库存普查。
+    脏配置守卫（探针 L5）：per_q=0 曾让 range(step=0) 直接 ValueError。
     """
-    seen = [str(x) for x in (seen or []) if str(x).strip()]
+    try:
+        max_q = int(max_q)
+    except (TypeError, ValueError):
+        max_q = 2
+    if max_q < 0:
+        max_q = 2
+    try:
+        per_q = int(per_q)
+    except (TypeError, ValueError):
+        per_q = 3
+    if per_q < 1:
+        per_q = 3
+    seen = [str(x) for x in (seen or []) if x is not None and str(x).strip()]
     pool = _priority_pool(seen)
     qs = []
     for i in range(0, min(len(pool), max_q * per_q), per_q):
@@ -348,6 +410,17 @@ def merge_inventory(*lists: list[str]) -> list[str]:
     return out
 
 
+def _clean_ingredients(items) -> list[str]:
+    """食材列表清洗（探针 O1/L5）：字符串按单条、非列表按空，去掉 null/容器/布尔。"""
+    if isinstance(items, str):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    return [str(x).strip() for x in items
+            if isinstance(x, (str, int, float))
+            and not isinstance(x, bool) and str(x).strip()]
+
+
 def inventory_from_photos(paths: list[str], recognize=None, api: str | None = None,
                           model: str | None = None,
                           prompt: str = PROMPT_RECOGNIZE) -> dict:
@@ -370,7 +443,9 @@ def inventory_from_photos(paths: list[str], recognize=None, api: str | None = No
             failed += 1
             continue
         items = d.get("ingredients", []) if isinstance(d, dict) else []
-        out = merge_inventory(out, [str(x) for x in items])
+        # 备用识别器/旧适配层可能吐字符串或 None（探针 L5）：与主识别同口径清洗，
+        # 不能把「西红柿」逐字拆成西/红/柿，或把 None 收成 "none" 食材
+        out = merge_inventory(out, _clean_ingredients(items))
     return {"ingredients": out, "sources": len(paths), "failed": failed}
 
 
@@ -408,6 +483,7 @@ class CookSession:
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
         self._last_cmd: tuple[str, int | None, float] | None = None
         self._t0: float | None = None         # 会话起点：timer 到点由此起算
+        self._armed_at: dict[int, float] = {}  # timer at → 相对 _t0 的挂锚偏移（探针 L4）
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
@@ -463,6 +539,7 @@ class CookSession:
         # 重做/重开是一顿新饭：已响计时与防抖缓存必须清零（探针 N1：
         # 旧实现让第二遍的计时器永远沉默、首条指令被上一遍的防抖吞掉）
         self._fired.clear()
+        self._armed_at.clear()
         self._last_cmd = None
         self._t0 = _t.time() if now is None else float(now)   # 可注入时钟：dev 演练/探针
         self._emit(voice, f"{dish_name(self.dish)} · 准备开始")
@@ -470,7 +547,7 @@ class CookSession:
                 "done": False, "step": None}
 
     @_locked
-    def next(self) -> dict:
+    def next(self, now: float | None = None) -> dict:
         if self.done:
             # 探针 T6：完成后又 next/switch 进来 = 用户回头重做某步，会话应复活；
             # 旧实现 done 永锁死、status 出现「做到第1步 + done」的自相矛盾读数。
@@ -483,10 +560,14 @@ class CookSession:
         step = self.steps[self.idx]
         timer = next((t for t in self.timers if t.get("at") == self.idx + 1), None)
         # 没走 start() 直接从「下一步/开始」开火也是真实用法：首次报步时补锚点，
-        # 否则口播承诺「计时 N 秒，到点我叫你」却永远不响（探针 K5）
-        if timer and self._t0 is None:
-            import time as _t
-            self._t0 = _t.time()
+        # 否则口播承诺「计时 N 秒，到点我叫你」却永远不响（探针 K5）。
+        # 锚点按步记 offset（探针 L4）：重做某步重挂计时从当前时刻重新计满。
+        if timer:
+            if self._t0 is None:
+                import time as _t
+                self._t0 = float(now) if now is not None else _t.time()
+            off = max(0.0, float(now) - self._t0) if now is not None else 0.0
+            self._armed_at.setdefault(self.idx + 1, off)
         voice = f"第{self.idx + 1}步，{step}"
         screen = f"{self.idx + 1}/{len(self.steps)} {step}"
         if timer:
@@ -510,23 +591,38 @@ class CookSession:
         return {"voice": voice, "screen": step, "done": False, "step": step}
 
     @_locked
-    def switch(self, i: int) -> dict:
+    def switch(self, i: int, now: float | None = None) -> dict:
         if not 1 <= i <= len(self.steps):
             msg = f"没有第{i}步，一共{len(self.steps)}步。"
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
         self.idx = i - 1
-        return self.next()
+        # 回头重做带计时的步（探针 L4）：旧实现已响集合不让它再响、口播却说
+        # 「计时 N，到点我叫你」——承诺落空。重挂锚点从此刻重新计满时长。
+        if any(t.get("at") == i for t in self.timers) and (
+                i in self._fired or i in self._armed_at):
+            import time as _t
+            tnow = float(now) if now is not None else _t.time()
+            if self._t0 is None:
+                self._t0 = tnow
+            self._armed_at[i] = max(0.0, tnow - self._t0)
+            self._fired.discard(i)
+        return self.next(now=now)
 
     @_locked
     def status(self, now: float | None = None) -> dict:
         msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
         now = _t.time() if now is None else float(now)
-        due = [t for t in self.timers
-               if int(t.get("at", 0)) <= self.idx
-               and int(t.get("at", 0)) not in self._fired
-               and self._t0 is not None and now >= self._t0 + float(t.get("sec", 0))]
+        due = []
+        for t in self.timers:
+            at = int(t.get("at", 0))
+            anchor = (self._t0 + self._armed_at.get(at, 0.0)
+                      if self._t0 is not None else None)
+            if (at <= self.idx and at not in self._fired
+                    and anchor is not None
+                    and now >= anchor + float(t.get("sec", 0))):
+                due.append(t)
         if due:
             msg += "有计时已过点还没播报——我马上看。"
         self._emit(msg)
@@ -548,9 +644,20 @@ class CookSession:
             at = int(t["at"])
             if at in self._fired or at > self.idx:
                 continue
-            if now >= self._t0 + float(t.get("sec", 0)):
+            anchor = self._t0 + self._armed_at.get(at, 0.0)
+            if now >= anchor + float(t.get("sec", 0)):
                 self._fired.add(at)
-                msg = f"第{at}步的计时到了（{fmt_duration(t['sec'])}）——该进行下一步了。"
+                # 探针 L3：一桌多菜时自动播报必须带菜名（两锅同时响分不清谁是谁）；
+                # 探针 L4 配套：锚点按步取 _armed_at（重做该步从重做时刻重新计满）。
+                say = str(t.get("say") or "").strip()
+                if say:
+                    tail = say
+                elif self.done or at >= len(self.steps):
+                    tail = "检查火候，准备出锅"
+                else:
+                    tail = "该进行下一步了"
+                msg = (f"「{dish_name(self.dish)}」第{at}步的计时到了"
+                       f"（{fmt_duration(t['sec'])}）——{tail}。")
                 self._emit(msg)
                 out.append({"at": at, "sec": t["sec"], "voice": msg})
         return out
@@ -582,13 +689,13 @@ class CookSession:
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
         if act == "next":
-            return self.next()
+            return self.next(now=now)
         if act == "repeat":
             return self.repeat()
         if act == "status":
-            return self.status()
+            return self.status(now=now)
         if act == "switch" and arg is not None:
-            return self.switch(arg)
+            return self.switch(arg, now=now)
         msg = "没听懂，叫「下一步 / 重复 / 换第几步」试试。"
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
