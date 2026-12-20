@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""KitchenAgent 松果CAM 触屏 UI（480×640，2.4" 屏）。
+"""KitchenAgent 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）。
 
-为什么需要：launcher 打开的 App 不能只吐 console——要有可读状态卡、实拍画面、
-最新判定与**触摸按钮**（立即巡检 / 切换在家-离家 / 我在这里 / 退出）。
-所有绘制都用离屏 canvas（image.Image）渲染后 `disp.show(canvas)`，与官方
-MiniCPM-V 应用同一套 maix API；`_maix` 可注入 fake 以便 dev 单测。
+两个页面：
+- 巡检页（默认）：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
+- 菜谱页（顶部「菜谱」按钮进入）：今晚吃什么 · 灶台私厨 —— 拍一下盘点台面食材
+  （MiniCPM-V → ingredients）→ 本地 158 道菜谱检索 top 菜 → 分步教学
+  （CookSession.start/next）；按钮：拍一下盘点 / 开始·下一步 / 换一道。
+所有绘制用离屏 canvas（image.Image）后 `disp.show(canvas)`；`_maix` 可注入 fake。
 """
 from __future__ import annotations
 
@@ -13,10 +15,11 @@ from pathlib import Path
 from typing import Callable
 
 from . import board
+from .cooking import CookSession
 from .patrol import KITCHEN_TARGETS, patrol
 from .state import KitchenState, acknowledge
 
-# 配色（与 DP.DEPLOY 里说明的深色卡片一致）
+# 配色
 BG = (13, 18, 29)
 CARD = (24, 32, 46)
 FG = (244, 249, 255)
@@ -36,7 +39,7 @@ MODE_TEXT = {"home": "在家", "away": "离家"}
 
 
 class KitchenUI:
-    """设备触屏界面（状态卡 + 实拍预览 + 触摸按钮）。"""
+    """设备触屏界面（巡检页 + 菜谱页）。"""
 
     def __init__(self, _maix=None, font: str = board.BOARD_FONT, *,
                  app_need_exit: Callable[[], bool] | None = None):
@@ -48,6 +51,8 @@ class KitchenUI:
         self._canvas = None
         self.w = 0
         self.h = 0
+        # 巡检页状态
+        self.page = "patrol"            # patrol | recipe
         self.mode = "home"
         self.risk = "unknown"
         self.summary = "等待第一次巡检…"
@@ -56,6 +61,17 @@ class KitchenUI:
         self.alert: str | None = None
         self.frame_path: str | None = None
         self.last_ts = 0.0
+        # 菜谱页状态
+        self.recipe_frame: str | None = None
+        self.ingredients: list[str] = []
+        self.dishes: list[dict] = []
+        self.dish_idx = 0
+        self.recipe_message = ""
+        self.recipe_status = "点「拍一下盘点」识别台面食材"
+        self.cook: CookSession | None = None
+        self.cook_step = ""
+        self.cook_idx = 0
+        self.cook_total = 0
         self.was_pressed = False
         self._fonts_ready = False
         self._colors: dict[tuple[int, int, int], object] = {}
@@ -115,18 +131,80 @@ class KitchenUI:
         self.render()
         return True
 
+    # ------------------------------------------------------------ 菜谱页动作
+    def set_recipe(self, ingredients: list, dishes: list, message: str = "",
+                   frame: str | None = None) -> None:
+        self.ingredients = [str(x) for x in (ingredients or [])]
+        self.dishes = list(dishes or [])
+        self.dish_idx = 0
+        self.cook = None
+        self.cook_step = ""
+        self.cook_idx = 0
+        self.cook_total = 0
+        self.recipe_message = str(message or "")
+        if frame:
+            self.recipe_frame = frame
+        if self.dishes:
+            self.recipe_status = f"识别到 {len(self.ingredients)} 样食材，推荐 {len(self.dishes)} 道菜"
+        elif self.ingredients:
+            self.recipe_status = "没找到能做的菜"
+        else:
+            self.recipe_status = "没识别到食材，换个角度再拍"
+
+    def next_dish(self) -> None:
+        if not self.dishes:
+            self.recipe_status = "还没有推荐——先「拍一下盘点」"
+            return
+        self.dish_idx = (self.dish_idx + 1) % len(self.dishes)
+        self.cook = None
+        self.cook_step = ""
+        self.cook_idx = 0
+        self.cook_total = 0
+        self.recipe_status = (f"换到：{self.dishes[self.dish_idx].get('name', '')}"
+                              f"（{self.dish_idx + 1}/{len(self.dishes)}）")
+
+    def cook_next(self) -> None:
+        if not self.dishes:
+            self.recipe_status = "还没有推荐——先「拍一下盘点」"
+            return
+        dish = self.dishes[self.dish_idx]
+        if self.cook is None:
+            self.cook = CookSession(dish, {})
+            self.cook.start()
+        res = self.cook.next()
+        if res.get("done"):
+            self.cook_step = f"{dish.get('name', '')} 做好了，趁热吃。"
+            self.cook_idx = self.cook_total = len(self.cook.steps)
+            self.recipe_status = "完成"
+        else:
+            self.cook_total = len(self.cook.steps)
+            self.cook_idx = self.cook.idx
+            self.cook_step = self.cook.steps[self.cook.idx - 1] if self.cook.idx >= 1 else ""
+            self.recipe_status = f"{dish.get('name', '')} · 第{self.cook_idx}/{self.cook_total}步"
+
     # ------------------------------------------------------------ 布局与点击
     def button_rects(self) -> dict[str, tuple[int, int, int, int]]:
-        """按钮热区（640×480 横屏实测；按屏幕宽动态算）。"""
+        """按钮热区（640×480 横屏实测；按当前页面给不同底部按钮）。"""
         w, h = (self.w or 640), (self.h or 480)
         bw = (w - 32 - 24) // 3
         y = h - 98
-        return {
+        rects = {
             "exit": (w - 86, 8, 72, 36),
-            "patrol": (16, y, bw, 74),
-            "toggle_mode": (16 + bw + 12, y, bw, 74),
-            "ack": (16 + 2 * (bw + 12), y, bw, 74),
+            "page": (w - 176, 8, 86, 36),       # 巡检 <-> 菜谱
         }
+        if self.page == "recipe":
+            rects.update({
+                "recipe_scan": (16, y, bw, 74),
+                "recipe_step": (16 + bw + 12, y, bw, 74),
+                "recipe_next_dish": (16 + 2 * (bw + 12), y, bw, 74),
+            })
+        else:
+            rects.update({
+                "patrol": (16, y, bw, 74),
+                "toggle_mode": (16 + bw + 12, y, bw, 74),
+                "ack": (16 + 2 * (bw + 12), y, bw, 74),
+            })
+        return rects
 
     def hit(self, point: tuple[int, int]) -> str | None:
         x, y = point
@@ -149,7 +227,7 @@ class KitchenUI:
             self.was_pressed = False
         return None
 
-    # ------------------------------------------------------------ 渲染
+    # ------------------------------------------------------------ 渲染工具
     def _draw_text(self, c, image, x, y, text, rgb, *, scale=0.75,
                    max_chars=22, max_lines=3, line_h=None):
         color = self._color(image, rgb)
@@ -160,6 +238,36 @@ class KitchenUI:
             y += lh
         return y
 
+    def _draw_button(self, c, image, rect, label, bg_rgb, fg_rgb):
+        bx, by, bw, bh = rect
+        c.draw_rect(bx, by, bw, bh, self._color(image, bg_rgb), thickness=-1)
+        c.draw_string(bx + 22, by + 22, label, self._color(image, fg_rgb), scale=0.85)
+
+    def _draw_preview(self, c, image, x, y, w, h, frame: str | None, placeholder: str):
+        c.draw_rect(x, y, w, h, self._color(image, CARD), thickness=-1)
+        if frame and Path(frame).exists() and hasattr(image, "load"):
+            try:
+                img = image.load(str(frame))
+                if img is not None:
+                    c.draw_image(x, y, img.resize(w, h))
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        c.draw_string(x + 30, y + h // 2 - 10, placeholder,
+                      self._color(image, MUTED), scale=0.62)
+
+    def _draw_topbar(self, c, image, title: str):
+        w = self.w
+        c.draw_string(16, 10, title, self._color(image, FG), scale=0.86)
+        px, py, pw, ph = self.button_rects()["page"]
+        label = "菜谱" if self.page == "patrol" else "巡检"
+        c.draw_rect(px, py, pw, ph, self._color(image, BLUE), thickness=-1)
+        c.draw_string(px + 20, py + 6, label, self._color(image, BG), scale=0.65)
+        ex, ey, ew, eh = self.button_rects()["exit"]
+        c.draw_rect(ex, ey, ew, eh, self._color(image, DANGER), thickness=-1)
+        c.draw_string(ex + 14, ey + 6, "退出", self._color(image, FG), scale=0.65)
+
+    # ------------------------------------------------------------ 渲染
     def render(self):
         if self._disp is None:
             self._ensure()
@@ -167,14 +275,14 @@ class KitchenUI:
         c = self._canvas
         w, h = self.w, self.h
         c.draw_rect(0, 0, w, h, self._color(image, BG), thickness=-1)
+        if self.page == "recipe":
+            self._render_recipe(c, image, w, h)
+        else:
+            self._render_patrol(c, image, w, h)
+        self._disp.show(c)
 
-        # 顶栏：标题 + 退出
-        c.draw_string(16, 10, "KitchenAgent", self._color(image, FG), scale=0.9)
-        ex, ey, ew, eh = self.button_rects()["exit"]
-        c.draw_rect(ex, ey, ew, eh, self._color(image, DANGER), thickness=-1)
-        c.draw_string(ex + 14, ey + 6, "退出", self._color(image, FG), scale=0.65)
-
-        # 布局：左实拍预览 + 右状态/详情，底部告警条与 3 个触摸按钮（640×480 横屏）
+    def _render_patrol(self, c, image, w, h):
+        self._draw_topbar(c, image, "KitchenAgent")
         top = 52
         btn_y = h - 98
         band_y = btn_y - 44
@@ -189,7 +297,6 @@ class KitchenUI:
         right_x = left_x + left_w + 16
         right_w = w - 16 - right_x
 
-        # 右：状态卡（风险 + 模式 + 摘要）
         risk_h = 112
         c.draw_rect(right_x, top, right_w, risk_h, self._color(image, CARD), thickness=-1)
         risk_label, risk_rgb = RISK_TEXT.get(self.risk, RISK_TEXT["unknown"])
@@ -200,7 +307,6 @@ class KitchenUI:
         self._draw_text(c, image, right_x + 14, top + 58, self.summary, FG,
                         scale=0.64, max_chars=chars, max_lines=2, line_h=25)
 
-        # 右：最新判定卡
         det_y = top + risk_h + 8
         det_h = max(70, content_bottom - det_y)
         c.draw_rect(right_x, det_y, right_w, det_h, self._color(image, CARD), thickness=-1)
@@ -218,22 +324,9 @@ class KitchenUI:
                             max_chars=max(12, int(right_w / 13)), max_lines=1)
             y += 30
 
-        # 左下：实拍预览（4:3）
-        c.draw_rect(left_x, top, left_w, left_h, self._color(image, CARD), thickness=-1)
-        shown = False
-        if self.frame_path and Path(self.frame_path).exists() and hasattr(image, "load"):
-            try:
-                img = image.load(str(self.frame_path))
-                if img is not None:
-                    c.draw_image(left_x, top, img.resize(left_w, left_h))
-                    shown = True
-            except Exception:  # noqa: BLE001 — 预览失败不拦巡检
-                shown = False
-        if not shown:
-            c.draw_string(left_x + 42, top + left_h // 2 - 10,
-                          "等待第一张实拍画面…", self._color(image, MUTED), scale=0.66)
+        self._draw_preview(c, image, left_x, top, left_w, left_h, self.frame_path,
+                           "等待第一张实拍画面…")
 
-        # 告警条 / 状态行
         if self.alert:
             c.draw_rect(16, band_y, w - 32, 40, self._color(image, DANGER), thickness=-1)
             c.draw_string(24, band_y + 6, str(self.alert)[:38], self._color(image, FG), scale=0.66)
@@ -242,20 +335,95 @@ class KitchenUI:
             c.draw_string(16, band_y + 8, f"{self.status} · 上次巡检 {ts}",
                           self._color(image, MUTED), scale=0.64)
 
-        # 底部 3 个触摸按钮
         rects = self.button_rects()
-        bx, by, bw, bh = rects["patrol"]
-        c.draw_rect(bx, by, bw, bh, self._color(image, ACCENT), thickness=-1)
-        c.draw_string(bx + 22, by + 22, "立即巡检", self._color(image, BG), scale=0.85)
-        bx, by, bw, bh = rects["toggle_mode"]
-        c.draw_rect(bx, by, bw, bh, self._color(image, BLUE), thickness=-1)
         toggle_txt = "切到离家" if self.mode != "away" else "切到在家"
-        c.draw_string(bx + 22, by + 22, toggle_txt, self._color(image, BG), scale=0.85)
-        bx, by, bw, bh = rects["ack"]
-        c.draw_rect(bx, by, bw, bh, self._color(image, (55, 66, 78)), thickness=-1)
-        c.draw_string(bx + 22, by + 22, "我在这里", self._color(image, FG), scale=0.85)
+        self._draw_button(c, image, rects["patrol"], "立即巡检", ACCENT, BG)
+        self._draw_button(c, image, rects["toggle_mode"], toggle_txt, BLUE, BG)
+        self._draw_button(c, image, rects["ack"], "我在这里", (55, 66, 78), FG)
 
-        self._disp.show(c)
+    def _render_recipe(self, c, image, w, h):
+        self._draw_topbar(c, image, "今晚吃什么 · 灶台私厨")
+        top = 52
+        btn_y = h - 98
+        band_y = btn_y - 44
+        content_bottom = band_y - 8
+        left_x = 16
+        left_w = int((w - 48) * 0.52)
+        left_h = int(left_w * 3 / 4)
+        max_h = max(100, content_bottom - top - 56)
+        if left_h > max_h:
+            left_h = max_h
+            left_w = int(left_h * 4 / 3)
+        right_x = left_x + left_w + 16
+        right_w = w - 16 - right_x
+
+        # 左：菜谱帧 + 识别到的食材
+        self._draw_preview(c, image, left_x, top, left_w, left_h,
+                           self.recipe_frame or self.frame_path,
+                           "点「拍一下盘点」拍台面")
+        ing_txt = "食材：" + ("、".join(self.ingredients) if self.ingredients else "（未识别）")
+        self._draw_text(c, image, left_x, top + left_h + 8, ing_txt, FG,
+                        scale=0.64, max_chars=max(12, int(left_w / 15)), max_lines=2, line_h=24)
+
+        # 右上：推荐菜（top4，显示前 2 + 当前选中）
+        rec_h = 128
+        c.draw_rect(right_x, top, right_w, rec_h, self._color(image, CARD), thickness=-1)
+        if self.dishes:
+            cur = self.dishes[self.dish_idx]
+            name = str(cur.get("name", ""))
+            mins = cur.get("mins", "")
+            missing = cur.get("missing") or []
+            c.draw_string(right_x + 12, top + 8,
+                          f"推荐 {self.dish_idx + 1}/{len(self.dishes)}：{name}",
+                          self._color(image, ACCENT), scale=0.82)
+            meta = f"约{mins}分钟" + (f" · 缺：{'、'.join(map(str, missing))}" if missing else " · 食材齐")
+            self._draw_text(c, image, right_x + 12, top + 42, meta, MUTED,
+                            scale=0.6, max_chars=max(12, int(right_w / 13)), max_lines=1)
+            others = [d.get("name", "") for i, d in enumerate(self.dishes[:3])
+                      if i != self.dish_idx]
+            if others:
+                self._draw_text(c, image, right_x + 12, top + 74,
+                                "备选：" + " / ".join(map(str, others)), MUTED,
+                                scale=0.58, max_chars=max(12, int(right_w / 12)), max_lines=2,
+                                line_h=22)
+            needs = cur.get("needs") or cur.get("needs_raw") or []
+            if needs:
+                c.draw_string(right_x + 12, top + 104,
+                              "需要：" + "、".join(map(str, needs))[:24],
+                              self._color(image, MUTED), scale=0.55)
+        else:
+            c.draw_string(right_x + 12, top + 10, "今晚吃什么？", self._color(image, ACCENT), scale=0.85)
+            self._draw_text(c, image, right_x + 12, top + 46,
+                            self.recipe_message or "点左下「拍一下盘点」，看台面现有食材能做什么。",
+                            MUTED, scale=0.6, max_chars=max(12, int(right_w / 13)), max_lines=3,
+                            line_h=24)
+
+        # 右下：分步教学卡
+        st_y = top + rec_h + 8
+        st_h = max(70, content_bottom - st_y)
+        c.draw_rect(right_x, st_y, right_w, st_h, self._color(image, CARD), thickness=-1)
+        if self.cook is not None and self.cook_step:
+            c.draw_string(right_x + 12, st_y + 8,
+                          f"第 {self.cook_idx}/{self.cook_total} 步",
+                          self._color(image, WARN), scale=0.66)
+            self._draw_text(c, image, right_x + 12, st_y + 36, self.cook_step, FG,
+                            scale=0.62, max_chars=max(12, int(right_w / 13)), max_lines=3,
+                            line_h=24)
+        else:
+            self._draw_text(c, image, right_x + 12, st_y + 12,
+                            "选好菜后点「开始教学」，再点「下一步」逐步跟做。",
+                            MUTED, scale=0.58, max_chars=max(12, int(right_w / 13)),
+                            max_lines=3, line_h=23)
+
+        # 状态条
+        c.draw_string(16, band_y + 8, self.recipe_status[:40],
+                      self._color(image, MUTED), scale=0.64)
+
+        rects = self.button_rects()
+        step_label = "开始教学" if self.cook is None else ("再来一次" if self.cook.done else "下一步")
+        self._draw_button(c, image, rects["recipe_scan"], "拍一下盘点", ACCENT, BG)
+        self._draw_button(c, image, rects["recipe_step"], step_label, BLUE, BG)
+        self._draw_button(c, image, rects["recipe_next_dish"], "换一道", (55, 66, 78), FG)
 
     def snapshot(self, path: str | Path) -> bool:
         """把当前离屏 canvas 存成图片（验证/调试用）。"""
@@ -312,12 +480,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 sinks: dict | None = None,
                 on_state: Callable[[KitchenState], None] | None = None,
                 need_exit: Callable[[], bool] | None = None,
-                snapshot_path: str | None = None) -> dict:
-    """前台交互主循环。
-
-    rounds=0 表示常驻；每轮巡检前先把状态卡画成「巡检中…」，巡检完成后立即重绘；
-    轮询触摸：立即巡检 / 切到在家-离家 / 我在这里（ack 开确认窗）/ 退出。
-    """
+                snapshot_path: str | None = None,
+                recognize_fn: Callable[[str], dict] | None = None,
+                recommend_fn: Callable[[list], dict] | None = None) -> dict:
+    """前台交互主循环（巡检页 + 菜谱页）。"""
     targets = list(targets or KITCHEN_TARGETS)
     state = state or KitchenState(mode=mode)
     state.mode = mode
@@ -328,38 +494,53 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     last_report: dict = {}
     done = 0
     next_due = 0.0
+
+    def _recognize(frame: str) -> dict:
+        if recognize_fn is not None:
+            return recognize_fn(frame)
+        from kitchen import cooking
+        return cooking.recognize_ingredients(frame)
+
+    def _recommend(ing: list) -> dict:
+        if recommend_fn is not None:
+            return recommend_fn(ing)
+        from kitchen import cooking
+        return cooking.recommend_or_tell(ing, top_k=4)
+
     ui.set_status("待机")
     ui.render()
     if snapshot_path:
         ui.snapshot(snapshot_path)
 
     while not need_exit() and (rounds == 0 or done < rounds):
-        if True:
-            if time.time() >= next_due:
-                ui.set_status("巡检中…")
-                ui.render()
-                cap.next_round()
-                report = patrol(cap, analyze_fn, sinks, log_path=log_path,
-                                targets=targets, state=state, mode=mode)
-                nxt = report.pop("next_state", None)
-                if nxt is not None:
-                    state = nxt
-                    if on_state is not None:
-                        on_state(state)
-                last_report = report
-                ui.set_report(report, frame=cap.frame, state=state)
-                ui.set_status("待机")
-                ui.render()
-                if snapshot_path:
-                    ui.snapshot(snapshot_path)
-                done += 1
-                next_due = time.time() + max(0.0, interval)
+        if time.time() >= next_due and ui.page == "patrol":
+            ui.set_status("巡检中…")
+            ui.render()
+            cap.next_round()
+            report = patrol(cap, analyze_fn, sinks, log_path=log_path,
+                            targets=targets, state=state, mode=mode)
+            nxt = report.pop("next_state", None)
+            if nxt is not None:
+                state = nxt
+                if on_state is not None:
+                    on_state(state)
+            last_report = report
+            ui.set_report(report, frame=cap.frame, state=state)
+            ui.set_status("待机")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            done += 1
+            next_due = time.time() + max(0.0, interval)
         pt = ui.consume_touch()
         if pt:
             act = ui.hit(pt)
             if act == "exit":
                 break
-            if act == "patrol":
+            if act == "page":
+                ui.page = "recipe" if ui.page == "patrol" else "patrol"
+                ui.render()
+            elif act == "patrol":
                 next_due = 0.0
             elif act == "toggle_mode":
                 mode = "away" if mode == "home" else "home"
@@ -372,6 +553,29 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if on_state is not None:
                     on_state(state)
                 ui.set_status("已确认：我在这里（90s 内降级）")
+                ui.render()
+            elif act == "recipe_scan":
+                ui.recipe_status = "正在拍台面 + 识别食材…"
+                ui.render()
+                try:
+                    cap.next_round()
+                    frame = cap(targets[0] if targets else {"id": "counter"})
+                    res = _recognize(frame)
+                    ing = res.get("ingredients", []) if isinstance(res, dict) else []
+                    rec = _recommend(ing)
+                    dishes = rec.get("dishes", []) if isinstance(rec, dict) else []
+                    msg = rec.get("message", "") if isinstance(rec, dict) else ""
+                    ui.set_recipe(ing, dishes, msg, frame=frame)
+                except Exception as e:  # noqa: BLE001 — 识别失败如实显示，不崩 UI
+                    ui.recipe_status = f"盘点失败：{type(e).__name__}"
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+            elif act == "recipe_step":
+                ui.cook_next()
+                ui.render()
+            elif act == "recipe_next_dish":
+                ui.next_dish()
                 ui.render()
         time.sleep(0.05)
     return last_report

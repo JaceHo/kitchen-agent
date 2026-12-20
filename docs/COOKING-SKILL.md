@@ -126,3 +126,10 @@
   若评审对合规敏感，备选干净源 = `open-data-benchmarks/chinese-historical-recipes-corpus`
   （CC-BY-4.0，但内容为公有领域历史菜谱，需改写为现代家常版，成本另计）。
 - UGC 文本水平参差：结构化后仍可能有「勾芡失灵」类口语细节，靠步骤数/长度校验兜底，不承诺每道都是教科书。
+
+## 十、板端触屏入口（2026-12-20）
+
+菜谱页已接入 `kitchen/board_ui.py`：巡检页右上角 **「菜谱」** 按钮进入。按钮：
+**拍一下盘点**（`BoardCamera` 抓帧 → `recognize_ingredients` → `recommend_or_tell(top_k=4)`）、
+**开始教学/下一步**（`CookSession.start/next` 步骤卡）、**换一道**（循环切推荐）、
+**巡检**（返回巡检页）、**退出**。真机 640×480 截图验证见 `docs/DEPLOY.md` §6.2。

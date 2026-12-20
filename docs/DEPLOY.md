@@ -101,3 +101,15 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
   UI 模式下 `board_run.py --ui`，launcher 入口默认带 `--ui`，`KITCHEN_ROUNDS=1` 可冒烟一轮。
 - 真机截图验证：停 launcher → `board_run.py --ui --rounds 1 --snapshot /tmp/kitchen_ui.png`
   → 画布 640×480 完整（见提交说明）。
+
+### 6.2 菜谱技能入口（今晚吃什么 · 灶台私厨）
+
+触屏 UI 右上角蓝色 **「菜谱」** 按钮（巡检页/菜谱页互切）进入菜谱页：
+
+- **拍一下盘点**：板载相机抓一帧 → `cooking.recognize_ingredients()`（MiniCPM-V）→
+  `cooking.recommend_or_tell(ingredients, top_k=4)` 本地 158 道检索；屏幕显示识别食材、
+  推荐菜（约 X 分钟 / 缺什么 / 备选）、无菜时给「还差什么」提示；识别失败如实显示不崩 UI。
+- **开始教学 / 下一步**：`CookSession.start()/next()` 分步卡片（第 N/M 步 + 步骤文本）；
+  **换一道**：在推荐列表循环切换并重置教学。
+- 真机实测（停 launcher 截图）：空判定（桌面纸巾/盒子）显示「没找到能做的菜」+ 缺料提示；
+  `西红柿+鸡蛋` 推荐 `西红柿炒鸡蛋 / 葱花摊鸡蛋 / 紫菜蛋花汤 / 韭菜炒鸡蛋`，第 1/4 步卡片正常。

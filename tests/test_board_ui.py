@@ -136,7 +136,8 @@ def test_ui_renders_status_and_buttons(tmp_path):
     assert "立即巡检" in texts and "我在这里" in texts
     assert "切到离家" in texts and "模式：在家" in texts
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "patrol", "toggle_mode", "ack"}
+    assert set(rects) == {"exit", "page", "patrol", "toggle_mode", "ack"}
+    assert "菜谱" in texts
     assert ui.hit((rects["patrol"][0] + 5, rects["patrol"][1] + 5)) == "patrol"
     assert ui.hit((rects["exit"][0] + 5, rects["exit"][1] + 5)) == "exit"
     assert ui.hit((5, 300)) is None
@@ -243,3 +244,107 @@ def test_run_ui_loop_buttons_toggle_ack_exit(tmp_path):
     assert latest["st"].acked_until > time.time()
     assert any("我在这里" in t[2] or "已确认" in t[2] for t in ui._disp.last.texts)
     assert ui._disp.shown > 0
+
+
+def test_recipe_page_render_and_step_flow(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    rects = ui.button_rects()
+    assert set(rects) == {"exit", "page", "recipe_scan", "recipe_step", "recipe_next_dish"}
+    frame = tmp_path / "dish.jpg"
+    frame.write_bytes(b"fake")
+    dishes = [
+        {"name": "西红柿炒鸡蛋", "mins": 10, "needs": ["西红柿", "鸡蛋"],
+         "steps": ["西红柿切块", "鸡蛋打散炒熟盛出", "合炒调味出锅"], "missing": []},
+        {"name": "鸡蛋汤", "mins": 8, "needs": ["鸡蛋"],
+         "steps": ["水烧开", "淋蛋液调味"], "missing": []},
+    ]
+    ui.set_recipe(["西红柿", "鸡蛋"], dishes, frame=str(frame))
+    ui.render()
+    c = ui._disp.last
+    texts = [t[2] for t in c.texts]
+    assert any("今晚吃什么" in t for t in texts)
+    assert any("拍一下盘点" in t for t in texts)
+    assert any("开始教学" in t for t in texts)
+    assert any("推荐 1/2：西红柿炒鸡蛋" in t for t in texts)
+    assert any("西红柿、鸡蛋" in t for t in texts)
+    assert c.images, "菜谱帧应画进预览"
+
+    ui.cook_next()                       # 开始教学 → 第 1 步
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert "第 1/3 步" in texts and any("西红柿切块" in t for t in texts)
+    ui.cook_next()
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert "第 2/3 步" in texts
+    assert any("下一步" in t for t in texts)
+
+    ui.next_dish()
+    assert ui.dish_idx == 1 and ui.cook is None
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert any("推荐 2/2：鸡蛋汤" in t for t in texts)
+    assert any("开始教学" in t for t in texts)
+
+
+def test_recipe_page_empty_library_shows_message(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.set_recipe(["拖鞋"], [], "家里这些暂时凑不出一道菜，常见的还差：鸡蛋。")
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert any("没找到能做的菜" in t for t in texts)
+    assert any("还差：鸡蛋" in t for t in texts)
+    ui.cook_next()
+    assert "先「拍一下盘点」" in ui.recipe_status
+
+
+def test_run_ui_loop_recipe_entry_scan_step_exit(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    frame = tmp_path / "cap.jpg"
+    frame.write_bytes(b"j")
+    seen = {"caps": [], "rec": []}
+
+    def capture(target):
+        seen["caps"].append(target["id"])
+        return str(frame)
+
+    def recognize(path):
+        seen["rec"].append(path)
+        return {"ingredients": ["西红柿", "鸡蛋"], "notes": ""}
+
+    def recommend(ing):
+        seen["ingredients"] = list(ing)
+        return {"dishes": [{"name": "西红柿炒鸡蛋", "mins": 10,
+                            "needs": ["西红柿", "鸡蛋"], "missing": [],
+                            "steps": ["切西红柿", "炒鸡蛋"]}],
+                "message": ""}
+
+    ui._ensure()
+    r = ui.button_rects()
+    page_pt = (r["page"][0] + 2, r["page"][1] + 2)
+    ui.page = "recipe"
+    r = ui.button_rects()
+    scan_pt = (r["recipe_scan"][0] + 2, r["recipe_scan"][1] + 2)
+    step_pt = (r["recipe_step"][0] + 2, r["recipe_step"][1] + 2)
+    ui.page = "patrol"
+    exit_pt = (r["exit"][0] + 2, r["exit"][1] + 2)
+
+    def press(pt):
+        return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
+
+    ui._touch.events = [] + press(page_pt) + press(scan_pt) + press(step_pt) + press(exit_pt)
+    board_ui.run_ui_loop(
+        ui, capture, lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        state=KitchenState(mode="home"), mode="home",
+        interval=999, rounds=0, sinks={"log_only": lambda m: None},
+        recognize_fn=recognize, recommend_fn=recommend,
+    )
+    assert ui.page == "recipe"
+    assert seen["caps"] == ["stove", "stove"] and seen["rec"] == [str(frame)]
+    assert seen["ingredients"] == ["西红柿", "鸡蛋"]
+    assert ui.dishes and ui.dishes[0]["name"] == "西红柿炒鸡蛋"
+    assert ui.cook is not None and ui.cook_idx == 1
+    assert ui.cook_step == "切西红柿"
