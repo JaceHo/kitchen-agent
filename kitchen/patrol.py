@@ -90,6 +90,18 @@ def _norm_flag(value) -> bool:
     return False
 
 
+def _hazard_items(raw):
+    """把适配层 hazards 归一成条目列表：字符串是一条隐患（探针 Y6：旧实现
+    按可迭代逐字拆，「油锅干烧」变成「油」一条事件）；dict 当单条；其他空。"""
+    if isinstance(raw, str):
+        return [raw] if raw.strip() else []
+    if isinstance(raw, dict):
+        return [raw] if raw else []
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    return []
+
+
 def summarize(verdicts: list[dict]) -> str:
     """生成一句话巡检报告（板上可换 MiniCPM 文本模型做更自然的总结）。"""
     bad = [v for v in verdicts if not _norm_flag(v.get("normal", True))]
@@ -97,7 +109,7 @@ def summarize(verdicts: list[dict]) -> str:
         return "今天家里一切正常。"
     parts = []
     for v in bad:
-        for h in (v.get("hazards") or [])[:1]:
+        for h in _hazard_items(v.get("hazards"))[:1]:
             item = h.get("item", "") if isinstance(h, dict) else str(h)
             parts.append(f"{v.get('target_label', '')}{item}".strip())
     items = "、".join(parts).strip()
@@ -148,7 +160,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 脏 hazards（字符串条目、非 dict）容错（探针 O1）：不让一条畸形判定
         # 打崩整轮巡检（否则本轮报告与状态机更新全部丢失）
         clean_hazards = []
-        for h in (v.get("hazards") or []):
+        for h in _hazard_items(v.get("hazards")):
             if isinstance(h, dict):
                 hc = dict(h)                 # 复制：不原地改分析层共享缓存
                 hc["score"] = _safe_score(hc.get("score", 0))

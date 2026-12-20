@@ -54,9 +54,11 @@ def _last_hash(log_path: str | Path) -> str:
     if not lines:
         return ""
     try:
-        return json.loads(lines[-1]).get("hash", "")
-    except json.JSONDecodeError:
+        last = json.loads(lines[-1])
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return ""
+    val = last.get("hash", "") if isinstance(last, dict) else ""
+    return val if isinstance(val, str) else ""
 
 
 def append_event(log_path: str | Path, event: Event) -> str:
@@ -80,7 +82,11 @@ def append_event(log_path: str | Path, event: Event) -> str:
             if lines:
                 try:
                     last = json.loads(lines[-1].decode("utf-8"))
-                    prev_hash = last.get("hash", "") if isinstance(last, dict) else ""
+                    raw_prev = last.get("hash", "") if isinstance(last, dict) else ""
+                    # 探针 Y1：OTA/坏盘行可能把 hash 写成 null/数字/列表；旧实现
+                    # 直接拿它做 prev_hash + payload → TypeError，之后整条证据链
+                    # 永久写不进去。非字符串按空链续写，断点仍由 verify_chain 报告。
+                    prev_hash = raw_prev if isinstance(raw_prev, str) else ""
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     prev_hash = ""          # 半行崩溃（含截断汉字）残留：按空链续写
             # 半行残行没有换行符结尾：先补一个换行再写（探针 N3/H2）。

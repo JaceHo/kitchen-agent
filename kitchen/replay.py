@@ -55,7 +55,9 @@ def replay(log_path: str | Path, sinks: dict | None = None,
     """重放整条事件链，返回每条的「判定→动作」行。"""
     chain = verify_chain(log_path)
     events = read_events(log_path)
-    sinks = sinks or DEFAULT_SINKS
+    # 探针 Y2：调用方显式传空 dict 表示「本次回放不发任何动作」，旧实现
+    # `sinks or DEFAULT_SINKS` 把空 dict 当缺省 → 仍真实打印三条告警。
+    sinks = DEFAULT_SINKS if sinks is None else sinks
     rows = []
     for e in events:
         if not isinstance(e, dict):

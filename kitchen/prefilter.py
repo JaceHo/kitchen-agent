@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import math
+
 
 def frame_signature(frame) -> float:
     """帧指纹 → [0,1] 标量。真机：缩到 32x32 灰度后取均值（板上实现）。"""
@@ -18,10 +20,22 @@ def frame_signature(frame) -> float:
 
 def should_analyze(prev_sig: float | None, cur_sig: float,
                    threshold: float = 0.08) -> bool:
-    """首帧必分析；帧差超过阈值才分析（有动静 = 值得推理）。"""
+    """首帧必分析；帧差超过阈值才分析（有动静 = 值得推理）。
+
+    探针 Y3：NaN/Inf 指纹（空帧求均值除零等）或 NaN 阈值让 abs(...) > threshold
+    恒为 False → 预筛永久跳过后续帧，省成本变成漏检。未知/非有限一律分析。
+    """
     if prev_sig is None:
         return True
-    return abs(cur_sig - prev_sig) > threshold
+    try:
+        prev, cur, th = float(prev_sig), float(cur_sig), float(threshold)
+    except (TypeError, ValueError, OverflowError):
+        return True
+    if not (math.isfinite(prev) and math.isfinite(cur)):
+        return True
+    if not math.isfinite(th) or th < 0:
+        return True
+    return abs(cur - prev) > th
 
 
 def call_budget(total_frames: int, analyzed: int) -> dict:

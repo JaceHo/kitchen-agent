@@ -33,7 +33,15 @@ def prepare_frame(src: str | Path, max_side: int | None = None,
     看到的是横躺的一桌菜。
     """
     p = Path(src)
-    side = int(max_side or settings.get("model.max_image_side", 800) or 800)
+    raw_side = max_side or settings.get("model.max_image_side", 800) or 800
+    # 探针 Y5：配置误填 "0"/负数/字符串时旧实现要么 1×1 像素毁帧、要么 int()
+    # 崩溃；非法值回落安全默认 800（送模型红线），不能静默送出废帧。
+    try:
+        side = int(raw_side)
+    except (TypeError, ValueError, OverflowError):
+        side = 800
+    if side <= 0:
+        side = 800
     with Image.open(p) as im0:
         try:
             orient = im0.getexif().get(274, 1)

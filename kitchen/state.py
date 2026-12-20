@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, replace
 
@@ -54,6 +55,40 @@ class KitchenState:
         return replace(self, stove_hot=hot)
 
 
+def _clean_hot(raw):
+    """探针 Y4：灶热来自视觉/传感器适配层，None/"high"/NaN 不能崩掉整轮
+    状态机；不可解析按未知（None → 沿用旧值）；字符串数值归一；Inf 封顶。"""
+    if isinstance(raw, bool):
+        return 1.0 if raw else 0.0
+    try:
+        v = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if math.isnan(v):
+        return None
+    if v == float("inf"):
+        return 1.0
+    return v
+
+
+_PRESENT_TRUE = {"true", "yes", "是", "有", "在", "1"}
+_PRESENT_FALSE = {"false", "no", "否", "没有", "不在", "无", "0"}
+
+
+def _norm_presence(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value) and value == value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _PRESENT_TRUE:
+            return True
+        if low in _PRESENT_FALSE:
+            return False
+    return False
+
+
 def update_state(
     state: KitchenState,
     stove_hot: float,
@@ -63,6 +98,10 @@ def update_state(
 ) -> KitchenState:
     ts = ts if ts is not None else time.time()
     st = state.evolved(ts)
+    hot_in = _clean_hot(stove_hot)
+    if hot_in is None:
+        hot_in = st.stove_hot          # 未知/脏值沿用旧值（与 -1 哨兵同口径）
+    person_present = _norm_presence(person_present)
     if mode is not None and mode != st.mode:
         # 探针 H1：「我在这里」的确认窗只对「人在家」有效——说「我出门了」
         # 后确认窗立即作废，否则人已离家、灶还热，却靠旧确认继续报 safe 到 90s。
@@ -84,7 +123,7 @@ def update_state(
         absent_since = ts
     return KitchenState(
         mode=st.mode,
-        stove_hot=max(st.stove_hot, float(stove_hot)),
+        stove_hot=max(st.stove_hot, hot_in),
         person_present=person_present,
         person_absent_since=absent_since,
         away_since=st.away_since,
@@ -116,10 +155,13 @@ def risk_level(state: KitchenState, ts: float | None = None) -> str:
         return "safe"                       # 人在灶台边：实时视觉优先于模式标签
     if ts <= st.acked_until:
         return "safe"                       # 「我在这里」确认窗内：人在环路已确认
+    # 探针 Y4：时间戳 0.0 是合法锚点（epoch/注入时钟），旧实现用真值判断
+    # 把 0.0 当「未记录」→ 离家 1000 秒仍只报 warn。必须是 is not None。
     if st.mode == "away":
-        away_for = (ts - st.away_since) if st.away_since else 0.0
+        away_for = (ts - st.away_since) if st.away_since is not None else 0.0
         return "warn" if away_for <= AWAY_RETURN_GRACE_SEC else "danger"
-    absent_for = (ts - st.person_absent_since) if st.person_absent_since else 0.0
+    absent_for = ((ts - st.person_absent_since)
+                  if st.person_absent_since is not None else 0.0)
     return "danger" if absent_for > PERSON_GRACE_SEC else "warn"
 
 
