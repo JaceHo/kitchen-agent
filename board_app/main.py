@@ -39,6 +39,7 @@ def main() -> int:
         sys.path.insert(0, scripts)
     import board_run  # noqa: E402
     args = [
+        "--ui",
         "--rounds", os.environ.get("KITCHEN_ROUNDS", "0"),
         "--interval", os.environ.get("KITCHEN_INTERVAL", "20"),
         "--state-file", str(REPO / "data" / "board_state.json"),
@@ -46,8 +47,6 @@ def main() -> int:
     ]
     if os.environ.get("KITCHEN_TARGETS"):
         args += ["--targets", os.environ["KITCHEN_TARGETS"]]
-    if os.environ.get("KITCHEN_NO_SCREEN") == "1":
-        args.append("--no-screen")
     if os.environ.get("KITCHEN_NO_PUSH") == "1":
         args.append("--no-push")
     return board_run.main(args)

@@ -86,3 +86,18 @@ KITCHEN_ENV=qa python3 scripts/board_run.py \
 
 App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻巡检（默认 20s/轮，
 状态存 `data/board_state.json`，报告写 `data/board_last_report.json`）。
+
+### 6.1 触屏 UI（launcher 打开 KitchenAgent 后）
+
+- 屏幕实测 **640×480 横屏**（`display.width()/height()`），界面用离屏 `image.Image` 画布
+  渲染后 `disp.show(canvas)`：左实拍预览（4:3，最近一轮帧）、右上风险卡（风险/模式/摘要）、
+  右下最新判定（`[OK]/[!] 目标：摘要`）、底部状态行、三个触摸按钮 + 右上「退出」。
+- 触摸按钮（`touchscreen.TouchScreen().read()` 上升沿触发，防连点）：
+  - **立即巡检**：`next_due=0` 立刻跑一轮（每轮只实拍 1 张，多目标复用，预热一次）
+  - **切到离家/在家**：切换 `mode` 并更新状态机（回家/离家时序）
+  - **我在这里**：`acknowledge()` 开 90s 确认窗
+  - **退出**：退出应用返回 launcher
+- 告警 sink 直接写 UI 红色告警条（`ui.alert_sink`），语音仍走 VoxCPM2 + aplay；
+  UI 模式下 `board_run.py --ui`，launcher 入口默认带 `--ui`，`KITCHEN_ROUNDS=1` 可冒烟一轮。
+- 真机截图验证：停 launcher → `board_run.py --ui --rounds 1 --snapshot /tmp/kitchen_ui.png`
+  → 画布 640×480 完整（见提交说明）。

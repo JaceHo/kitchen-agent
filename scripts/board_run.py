@@ -119,6 +119,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-voice", action="store_true")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--lock", default=board.DEFAULT_BUSY_LOCK, help="busy 锁路径（空串关闭）")
+    ap.add_argument("--ui", action="store_true", help="前台触屏 UI 模式（launcher 应用入口用）")
+    ap.add_argument("--snapshot", default="", help="UI 模式：渲染后把当前画布存此路径（调试）")
     args = ap.parse_args(argv)
 
     if args.env_file:
@@ -130,6 +132,25 @@ def main(argv=None) -> int:
     capture_fn = board.make_capture_fn(args.out_dir, board.BoardCamera())
     analyze_fn = vision.analyze_image
     sinks = make_sinks(args)
+
+    if args.ui:
+        from kitchen import board_ui
+        ui = board_ui.KitchenUI()
+        _, _, _, app_mod = ui._modules()
+        need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
+        state = load_state(args.state_file or None, args.mode)
+        with board.busy_lock(args.lock or None):
+            board_ui.run_ui_loop(
+                ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
+                state=state, mode=args.mode, interval=args.interval,
+                rounds=args.rounds,
+                sinks=board_ui.build_sinks(ui, push=not args.no_push,
+                                           voice=not args.no_voice),
+                on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
+                need_exit=need_exit,
+                snapshot_path=args.snapshot or None,
+            )
+        return 0
 
     with board.busy_lock(args.lock or None):
         done = 0

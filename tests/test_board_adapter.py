@@ -362,3 +362,12 @@ def test_deploy_app_id_and_icon_match_launcher_contract():
     assert (app_dir / "icon.png").exists()
     sh = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
     assert 'APP_ID="kitchen_agent"' in sh       # 目录名必须等于 app id，launcher 才能找到图标/入口
+
+
+def test_board_app_main_uses_ui_mode_and_docs_cover_it():
+    main = (ROOT / "board_app" / "main.py").read_text(encoding="utf-8")
+    assert '"--ui"' in main
+    run = (ROOT / "scripts" / "board_run.py").read_text(encoding="utf-8")
+    assert "--ui" in run and "--snapshot" in run
+    dep = (ROOT / "docs" / "DEPLOY.md").read_text(encoding="utf-8")
+    assert "640×480" in dep and "立即巡检" in dep and "我在这里" in dep
