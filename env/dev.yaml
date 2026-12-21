@@ -14,9 +14,18 @@ camera:
   kind: fixture                # 夹具静态帧 = 相机替身
   frames_dir: tests/fixtures
 sinks:
-  voice: console
+  voice: console              # 高层兜底语义保留；真实 dev 本机语音由下面 voice: 指定
   screen: console
   push: none
+voice:
+  # Mac 本机语音：SenseVoice ONNX(ASR) + VoxCPM2(TTS)，模型在 ~/code/ai/
+  asr: local_sensevoice
+  tts: local_voxcpm2
+  python: ${KITCHEN_VOICE_PYTHON:-~/code/ai/voice-venv/bin/python}
+  sensevoice_dir: ${KITCHEN_SENSEVOICE_DIR:-~/code/ai/sensevoice}
+  voxcpm2_dir: ${KITCHEN_VOXCPM2_DIR:-~/code/ai/voxcpm2}
+  timesteps: 4                 # dev 速度优先；质量可调到 6–10
+  device: auto                 # Apple Silicon 优先 mps，失败可显式 cpu
 notify:
   channel: none                # dev 不推送
 log: ./data/events.dev.jsonl   # 与真机 events.jsonl 隔离，防污染证据链

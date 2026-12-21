@@ -483,6 +483,12 @@ def _tts_fallback_beep() -> bool:
 def make_voice_sink(*, tmp_dir: str | None = None, cache_dir: str | None = None,
                     fallback_beep: bool | None = None):
     """按环境选择 TTS sink：dev 本地 VoxCPM2；qa/prod 保持 MAP VoxCPM2。"""
+    if settings.profile() == "dev":
+        backend = str(os.environ.get("KITCHEN_VOICE_TTS")
+                      or settings.get("voice.tts", "") or "").strip().lower()
+        if backend in ("local", "local_voxcpm2", "voxcpm2"):
+            from . import local_voice
+            return local_voice.make_local_voice_sink(tmp_dir=tmp_dir)
     try:
         max_files = int(os.environ.get("KITCHEN_TTS_CACHE_MAX_FILES", "64") or 64)
     except (TypeError, ValueError):

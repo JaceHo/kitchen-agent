@@ -161,19 +161,35 @@ def main(argv=None) -> int:
         voice_input = None
         voice_queue: queue.Queue = queue.Queue()
         if not args.no_voice_input:
-            # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
-            # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
-            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds, preload=False)
+            # dev = Mac 本机 SenseVoice（~/code/ai/sensevoice）；qa/prod = 板载 SenseVoice。
+            local_dev = (settings.profile() == "dev"
+                         and str(settings.get("voice.asr", "") or "") == "local_sensevoice")
+            if local_dev:
+                from kitchen import local_voice
+                voice_input = local_voice.LocalVoiceInput(
+                    seconds=args.voice_seconds, preload=False)
+                tip = "语音准备中…（Mac 本地 SenseVoice）"
+            else:
+                # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
+                # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
+                voice_input = board.BoardVoiceInput(
+                    seconds=args.voice_seconds, preload=False)
+                tip = "语音准备中…（首次约 12 秒）"
             try:
-                ui.set_status("语音准备中…（首次约 12 秒）")
+                ui.set_status(tip)
                 ui.render()
             except Exception as e:  # noqa: BLE001
                 print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
                       file=sys.stderr)
             if voice_input.warmup_sync():
-                print("[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）", flush=True)
+                print("[kitchen] 常驻语音模型已就绪" if local_dev
+                      else "[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）",
+                      flush=True)
             else:
                 print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
+            if local_dev and not args.no_voice:
+                # 后台预加载 VoxCPM2（约 20s+），避免第一条告警播报卡住
+                local_voice.preload_tts_async()
         if args.live_interval > 0:
             # 主线程预开相机（与常驻 ASR 共存时先 320×240 小口再 640×480）。
             realtime_cam = board.RealtimeCamera(

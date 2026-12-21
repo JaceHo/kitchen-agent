@@ -124,6 +124,12 @@ def verify(profile: str) -> bool:
                   f"top2={[h['name'] for h in hits]}")
         except Exception as e:  # noqa: BLE001
             check("FAIL", "[dev] recommend 冒烟", repr(e))
+        # 本机语音模型（可选增强）：存在则 PASS，缺失 WARN 不拦 dev 主链路
+        from kitchen import local_voice as lv
+        for label, (ok, detail) in (
+                ("[dev] 本机 ASR SenseVoice", lv.sensevoice_status()),
+                ("[dev] 本机 TTS VoxCPM2", lv.voxcpm2_status())):
+            check("PASS" if ok else "WARN", label, detail)
 
     # ── qa：实机链路（设备在途时诚实 SKIP）─────────────
     if profile == "qa":

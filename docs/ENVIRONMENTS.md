@@ -5,7 +5,7 @@
 
 | profile | 跑在哪 | 相机 | 模型 | 推送 | 用途 |
 |---|---|---|---|---|---|
-| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 默认本地 llama.cpp `:8081`（MiniCPM-V-4.6）；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
+| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 默认本地 llama.cpp `:8081`（MiniCPM-V-4.6）；语音：本机 SenseVoice（ASR）+ VoxCPM2（TTS，`~/code/ai/`）；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
 | **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
 | **prod** | 评审现场（Mac 也可直接跑） | 同 qa | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
 
@@ -26,6 +26,16 @@ export DEV_MODEL=MiniCPM-V-4.7-1B
 KITCHEN_ENV=dev python3 scripts/verify_env.py dev
 ```
 
+- Mac 本机语音（dev）：模型在 `~/code/ai/sensevoice/`（SenseVoiceSmall ONNX）与 `~/code/ai/voxcpm2/`，独立 venv `~/code/ai/voice-venv/`；系统 Python 通过常驻 worker 子进程调用，避免重复加载 VoxCPM2。自检与用法：
+
+```bash
+python3 -m kitchen.local_voice status
+python3 -m kitchen.local_voice asr path/to/audio.wav
+python3 -m kitchen.local_voice tts "灶台有明火，请马上关火。" --out /tmp/a.wav --play
+python3 -m kitchen.local_voice selftest
+```
+
+  dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。
 - 不能替代实机验收：AX630C/NPU 性能、1GB/4GB 内存余量、MaixPy 摄像头 `close()`/AX_POOL、设备独占与 busy 锁、2.4" 触摸屏、双麦/AEC、CPM Harness/o5 全双工、Wi-Fi/OTA 物理时序。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §3。
 - prod 是冻结镜像：不注入 `MAP_API_BASE`/`MAP_MODEL` 会直接拒绝启动（不冒充 dev 本地端点）；评审前 `verify_env.py prod` 校验阈值/state/文案锁。
 
