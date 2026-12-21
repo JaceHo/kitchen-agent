@@ -23,8 +23,14 @@
 4. 协议：`session.queued/queue_done → session.init(system_prompt) → session.created`；
    输入 `input.append`：1 秒 16k mono float32 PCM + 最新一帧 JPEG（≤512KiB，`max_slice_nums=1`）；
    输出 `response.output.delta`：`listen` / 文本增量 / 24k float32 音频。
-5. 播放复用 `AudioIO`（subband AEC + `mic_duck=0.2`），按官方 100ms（4800B）分片喂
-   speaker，停止响应快；麦克风无数据/会话断开/超时都会结构化报错并清理音频。
+5. 播放复用 `AudioIO`（subband AEC + `mic_duck=0.2`），经 `PacedSpeaker` 按 100ms（4800B）
+   分片**真实时长节流**喂 speaker（首片立即播出，stop 立即丢弃未播队列），避免 MAP 音频 delta
+   突发写入 aplay 管道导致 far 参考时钟领先/声学延迟超过 `max_delay_ms` 与打断拖尾。
+   `try_load_board_audio_factory` 在导入 AudioIO 前对预装 `subband_aec` 做两处运行时最小修补
+   （不改官方磁盘文件，`KITCHEN_OMNI_AEC_FIX=0` 可关闭）：① `_env_xcorr` far 取样段回看
+   `max_delay_ms`，让 near 窗包含完整未来回声；② `resync` 只补到 far 时钟，防止 near 被
+   推成超前 far 后 `far_read` 全失败、AEC 整段直通。
+   麦克风无数据/会话断开/超时都会结构化报错并清理音频。
 6. 实时态 UI：左侧实时台面预览，右侧当前回复文本；触摸只命中「结束实时问答」，
    不会被底层食材池热区截胡。巡检、相机识别、语音队列在该模式下暂停/丢弃。
 
@@ -80,10 +86,32 @@
   `map.cam2 INFO update check skipped`，无绑定扫码相机 fd）；官方
   `map_demos.config.has_credentials()` 在未注入 key 时为 `False`、按桥接注入后为 `True`。
 
+- **真板 QA 真实外放回声闭环（2026-12-21 本轮，松果CAM，qa profile）**：
+  修复前长回答 AEC `locked=false / far_frames=0`，模型播放期间板端麦克风 RMS 达 1781–2525，
+  far/near 时钟漂移 1.3s；加入 `PacedSpeaker` + 两处 AEC 时钟修补后：
+  - 短问答（主机播报「鸡蛋要煎多久？」）：AEC `locked=true / delay=589ms / adapted=true /
+    suppress_db=8.2 / far_frames=49`；完整回答「鸡蛋倒进锅里，中小火煎。」；回答结束后
+    4s 静默仅有 `listen`，无回声自触发（stopped 正常）。
+  - 长回答（「西红柿炒鸡蛋怎么做？」）：整段 860 far_frames 持续抑制，locked 全程为 true，
+    delay 在 434–856ms 间自适应，播放期麦克风 RMS 从修复前 4000+ 降到峰值约 1.6–1.9k；
+    未见上一轮修复前那种多段自触发重复回答。
+  - 说明：MAP 实时服务偶发排队，READY 在 1.45s–15.6s 间波动（网络/服务端排队，非本地链路）。
+- **真实 Mac 声卡双工一轮（`omni_audio_worker.py`）**：UGREEN USB MIC-CM564（input idx=2）
+  + Mac mini Speakers（output idx=3），ready=1.03s；麦克风提问期 RMS 712/595/765/215，
+  静默期 1–7；最终文本「看菜谱，鸡蛋中小火煎一分钟就好啦。」；模型音频 10 chunks /
+  48000B（24k S16）；worker healthy 无 error、停止后 `_proc=None`。Mac 无硬件/系统 AEC，
+  外放会被本机麦克风拾到（RMS 171/368）属平台边界。
+- **P0 交接凭据桥接复测（2026-12-21 本轮）**：`switch_app("map_omni_cam2")` 返回 True，并
+  把 `/maixapp/apps/kitchen_agent/main.py` + `start_param="omni_handoff:map_omni_cam2"` 写入
+  launcher `/tmp/run_app.txt`；直接走桥接入口复测确认进入官方 `main.py` 前
+  `MODELBEST_API_KEY` 与 `MAP_API_KEY` 均已注入为 True。SSH 进程无 launcher 显示归属时
+  官方 App 在 `display.Display()` 处退出属预期；launcher 拉起整链路见下方既有实测。
+
 尚未在真板完成的验证（不夸大）：
 
-- 真人手指触屏（本轮用脚本注入触摸坐标，未做物理触摸/长按手感）；真实厨房环境下的
-  扬声器外放回声抑制、打断听感与多轮连续对话稳定性；
+- 真人手指触屏（本轮用脚本注入触摸坐标，未做物理触摸/长按手感）；
+- **真人插话打断**（模型外放期间叠加近场人声的打断延迟/听感）与真实厨房噪声环境下的
+  多轮连续对话稳定性（自动播报回声闭环已测，见上）；
 - 真板长时间（>30 分钟）并发巡检 / 语音 / 实时问答压测；
 - 官方应用交接后由用户手动退出返回 launcher 的完整体验（本轮仅验证启动与凭据注入）。
 

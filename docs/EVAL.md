@@ -53,7 +53,10 @@
 | 音频输出 | 24k S16 单声道，100ms/分片 | 30 片 / 144000 B ≈ **3.0s** |
 | 麦克风输入 | 1s/unit | 一轮 9 units，`mic_healthy` 无报错 |
 | UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸 + 真实屏/相机/ASR/AudioIO | 通过；返回菜谱页并显示「已结束实时问答」 |
-| 回声抑制 / 打断听感 / 真人手指触屏 | 真实厨房外放 + 真人操作 | **未测**（需真实厨房外放与真人盲测；本轮只验证链路与输出分片） |
+| 回声闭环（修复后短问答，真实外放） | 板端 AudioIO subband + mic_duck=0.2 + PacedSpeaker + AEC 时钟修补；主机播报「鸡蛋要煎多久？」 | **AEC locked=true / delay=589ms / adapted=true / suppress_db=8.2dB / far_frames=49**；回答「鸡蛋倒进锅里，中小火煎。」；结束后 4s 静默仅 listen，无自触发 |
+| 回声闭环（修复后长回答） | 主机播报「西红柿炒鸡蛋怎么做？」；连续 TTS 播放 | **locked 持续 true / far_frames=860 / delay 434–856ms**；播放期麦克风峰值 RMS 从修复前 4032–4053 降到 ~1.6–1.9k；无多段自触发 |
+| 真人插话打断 / 真实厨房噪声 | 真人操作 | **未测**（自动播报回声闭环已测；真人打断听感、真实厨房噪声仍需实测） |
+| 真人手指触屏 | 物理触摸 | **未测**（本轮为脚本注入触摸） |
 
 ## 4.1 MiniCPM-o dev 本机实测（Mac，2026-12-21，非板端）
 
@@ -68,7 +71,7 @@
 | 首段音频 | 24k S16，100ms/分片，`FileOmniAudio.play_chunks` | **20.06s**；一轮 **10 片 / 48000 B**（另一次 19 片 / 88320 B） |
 | 文本清理 | local 协议清理裸 `<think>` 标签 | 输出正常「西红柿炒鸡蛋，把鸡蛋倒锅里，中小火煎到熟透就行。」 |
 | 本地人形预筛 | dev `DevPersonProbe(auto)` OpenCV HOG，夹具帧 | **~0.56s**，`available=true person_present=false source=local_cv_mac`；mimic 模式 <1ms |
-| 真实 Mac 麦克风/扬声器双工一轮 | `omni_audio_worker.py` + `~/code/ai/voice-venv` | **未测**（本轮用确定性 WAV 回放验证 text+audio 闭环；真声卡需人工确认权限与设备） |
+| 真实 Mac 麦克风/扬声器双工一轮 | `omni_audio_worker.py` + `~/code/ai/voice-venv`；UGREEN USB MIC-CM564（input idx=2）+ Mac mini Speakers（output idx=3） | **已测**：ready=1.03s；提问期麦克风 RMS 712/595/765/215，静默期 1–7；最终文本「看菜谱，鸡蛋中小火煎一分钟就好啦。」；音频 10 片 / 48000B（24k S16）；无 error、worker healthy、停止后 `_proc=None`。Mac 无 AEC，外放被自麦拾到 RMS 171/368 属平台边界 |
 
 ## 5. 未验证清单（诚实边界）
 
@@ -79,7 +82,7 @@
 | 并行语音负载时帧率 / 最大帧间隔 | o5 通话中跑巡检 | **未测**（未做并发压测） |
 | 小时 token / 费用 | 1 小时真实使用 | **未测**（按 MAP 计费页核对后回填） |
 | 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（只有单样本 8.48s 与 1 次结构化漂移） |
-| 真人厨房外放回声/打断 | 真实厨房环境 | **未测**（需真人盲测） |
+| 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环已在真板修复并验证（AEC locked/adapted、4s 静默无自触发）；**真人插话打断听感与真实厨房噪声仍未测** |
 
 ## 6. 复现入口
 

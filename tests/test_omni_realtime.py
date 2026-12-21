@@ -816,3 +816,96 @@ def test_board_app_handoff_start_param_runs_official_main_with_modelbest_key(tmp
     assert mod.main() == 0
     assert out.read_text(encoding="utf-8") == "sk-personal|sk-personal"
     assert os.environ.get("MODELBEST_API_KEY") == "sk-personal"
+
+
+# ---------------------------------------------------------------- AEC 锁定窗 / 节流播放
+def test_aec_patch_source_transform_is_minimal_and_version_guarded():
+    from kitchen import omni_aec
+    src = "class S:\n    def _env_xcorr(self, near_end):\n" \
+          "        tip = min(self._far_n, near_end)\n        return tip\n"
+    out = omni_aec.patch_subband_source(src)
+    assert out is not None and "max(0, near_end - self._maxlag)" in out
+    assert "min(self._far_n, near_end)" not in out
+    assert omni_aec.patch_subband_source(out) == out       # 幂等
+    assert omni_aec.patch_subband_source("class Changed:\n") is None
+    resync_src = ("        n = int(gap_seconds * self.sample_rate)\n"
+                  "        if n <= 0:\n"
+                  "            return\n"
+                  "        with self._lock():\n"
+                  "            self._ring_write(self._near_ring, self._near_n,\n"
+                  "                             np.zeros(n, np.float32))\n"
+                  "            self._near_n += n\n")
+    fixed = omni_aec.patch_subband_source(src + resync_src)
+    assert "max(0, self._far_n - self._near_n)" in fixed
+
+
+def test_aec_patch_apply_is_idempotent_and_can_be_disabled(tmp_path, monkeypatch):
+    import importlib
+    from kitchen import omni_aec
+    root = tmp_path / "aecpatchtest"
+    pkg = root / "pkg_aec_fake" / "o5_vendor"
+    pkg.mkdir(parents=True)
+    (root / "pkg_aec_fake" / "__init__.py").write_text("")
+    (pkg / "__init__.py").write_text("")
+    target = pkg / "subband_aec.py"
+    target.write_text(
+        "class SubbandSuppressor:\n"
+        "    def _env_xcorr(self, near_end):\n"
+        "        tip = min(self._far_n, near_end)\n"
+        "        return tip\n")
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.setenv("KITCHEN_OMNI_AEC_FIX", "1")
+    assert omni_aec.apply_lock_window_fix(target, root) is True
+    mod = importlib.import_module("pkg_aec_fake.o5_vendor.subband_aec")
+    assert getattr(mod, "_kitchen_lock_window_fixed", False) is True
+    # 二次调用走幂等快路径
+    assert omni_aec.apply_lock_window_fix(target, root) is True
+    # 开关关闭时不打补丁
+    monkeypatch.setenv("KITCHEN_OMNI_AEC_FIX", "0")
+    assert omni_aec.aec_fix_enabled() is False
+    monkeypatch.delenv("KITCHEN_OMNI_AEC_FIX", raising=False)
+    import sys
+    for name in list(sys.modules):
+        if name.startswith("pkg_aec_fake"):
+            sys.modules.pop(name, None)
+
+
+def test_paced_speaker_first_chunk_immediate_and_later_chunks_spaced():
+    class Collect:
+        def __init__(self):
+            self.puts: list[tuple[float, bytes, int]] = []
+        def put(self, pcm, rate):
+            self.puts.append((time.monotonic(), bytes(pcm), int(rate)))
+    sp = Collect()
+    player = omni_realtime.PacedSpeaker(sp)
+    chunk = b"\x01\x00" * 2400          # 50ms @ 24k
+    t0 = time.monotonic()
+    for _ in range(1):
+        player.put(chunk, 24000)
+    assert _wait_until(lambda: len(sp.puts) >= 1, 0.3)
+    assert sp.puts[0][0] - t0 < 0.15
+    player.put(chunk, 24000)
+    player.put(chunk, 24000)
+    assert _wait_until(lambda: len(sp.puts) >= 3, 0.5)
+    gaps = [sp.puts[i + 1][0] - sp.puts[i][0] for i in range(len(sp.puts) - 1)]
+    assert gaps[0] >= 0.03 and gaps[1] >= 0.03
+    player.stop()
+    assert not player._thread.is_alive()
+
+
+def test_paced_speaker_stop_drops_queued_audio_quickly():
+    class Collect:
+        def __init__(self):
+            self.puts = 0
+        def put(self, pcm, rate):
+            self.puts += 1
+    sp = Collect()
+    player = omni_realtime.PacedSpeaker(sp)
+    long_chunk = b"\x00\x00" * 12000    # 0.5s @ 24k
+    for _ in range(6):
+        player.put(long_chunk, 24000)
+    assert _wait_until(lambda: sp.puts >= 1, 0.3)
+    t0 = time.monotonic()
+    player.stop()
+    assert time.monotonic() - t0 < 0.3
+    assert sp.puts <= 2                 # 未播分片立刻丢弃

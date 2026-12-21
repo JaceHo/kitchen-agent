@@ -21,6 +21,7 @@ import importlib.util
 import json
 import math
 import os
+import queue
 import sys
 import threading
 import time
@@ -470,6 +471,12 @@ def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[
         root = str(app_dir)
         if root not in sys.path:
             sys.path.insert(0, root)
+        try:  # 官方 subband AEC 锁定取样窗修补（运行时，不改官方文件）
+            from . import omni_aec
+            omni_aec.apply_lock_window_fix(
+                app_dir / "device" / "o5_vendor" / "subband_aec.py", app_dir)
+        except Exception:  # noqa: BLE001 — 修补失败安全回退官方实现
+            pass
         from device.o5_vendor.audio_io import AudioIO  # type: ignore
 
         def factory():
@@ -544,6 +551,58 @@ def switch_app(app_id: str) -> bool:
         return res is not False
     except Exception:  # noqa: BLE001
         return False
+
+
+class PacedSpeaker:
+    """按真实时长节流地把 PCM 分片喂给板端 Speaker。
+
+    MAP 一次音频 delta 可能有多片 100ms；原实现同步循环 `speaker.put()` 会让
+    aplay 管道瞬间积压 >1s：① 远场参考（AEC far）时间轴领先麦克风，
+    subband 延迟锁定读不到参考；② 声学回声延迟被管道缓冲推过 max_delay_ms；
+    ③ 打断/停止后旧音频还在设备缓冲里继续放。这里用独立线程按分片时长
+    节流（首片立即播出），stop() 立即丢弃未播分片。
+    """
+
+    def __init__(self, speaker, *, name: str = "kitchen-omni-play"):
+        self._speaker = speaker
+        self._q: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._thread.start()
+
+    def put(self, pcm: bytes, sample_rate: int = 24000) -> None:
+        if self._stop.is_set() or not pcm:
+            return
+        self._q.put((bytes(pcm), int(sample_rate)))
+
+    def _run(self) -> None:
+        next_at = 0.0
+        while not self._stop.is_set():
+            try:
+                item = self._q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if item is None or self._stop.is_set():
+                break
+            pcm, rate = item
+            now = time.monotonic()
+            if next_at > now and self._stop.wait(next_at - now):
+                break
+            if self._stop.is_set():
+                break
+            try:
+                self._speaker.put(pcm, rate)
+            except Exception:  # noqa: BLE001 — 播放线程异常由引擎收尾处理
+                break
+            now = time.monotonic()
+            dur = (len(pcm) / 2.0) / max(1, rate)
+            next_at = max(next_at, now) + max(dur, 0.001)
+
+    def stop(self, timeout: float = 1.0) -> None:
+        self._stop.set()
+        with suppress(Exception):
+            self._q.put_nowait(None)
+        self._thread.join(timeout)
 
 
 # ---------------------------------------------------------------- 流式引擎
@@ -702,6 +761,7 @@ class RealtimeEngine:
     async def run(self) -> None:
         audio = None
         speaker = None
+        player: PacedSpeaker | None = None
         session: RealtimeSession | None = None
         recv_task: asyncio.Task | None = None
         paused = False
@@ -736,6 +796,7 @@ class RealtimeEngine:
                                        else "板端音频通道不可用")
                 audio = self.audio_factory()
                 speaker = audio.start_speaker()
+                player = PacedSpeaker(speaker)
                 loop = asyncio.get_running_loop()
                 units: asyncio.Queue = asyncio.Queue(maxsize=8)
 
@@ -761,7 +822,7 @@ class RealtimeEngine:
                 audio.set_on_unit(_on_unit)
                 audio.start_mic()
                 self._emit("ready", {"mode": "inline"})
-                recv_task = asyncio.create_task(self._receive_loop(session, speaker))
+                recv_task = asyncio.create_task(self._receive_loop(session, player))
                 await self._send_loop(session, audio, units, recv_task)
         except asyncio.CancelledError:
             raise
@@ -777,6 +838,9 @@ class RealtimeEngine:
             if session is not None:
                 with suppress(Exception):
                     await session.close()
+            if player is not None:
+                with suppress(Exception):
+                    player.stop()
             if audio is not None:
                 with suppress(Exception):
                     audio.stop_mic()
