@@ -217,12 +217,25 @@ _CHANGE_DISH_PHRASES = (
 
 
 def is_change_dish_command(text: str) -> bool:
-    """做菜中「换一道」类口语（与「换第3步」区分：带步数的是切步，不是换菜）。"""
+    """做菜中「换一道」类口语（与「换第3步」区分：带步数的是切步，不是换菜）。
+
+    注意：「换一道/换一个/换一道菜」里的「一」会被 `parse_command` 的宽松数字
+    正则读成 `switch(1)`；换菜短语本身必须先于这个解析结果生效，否则用户做菜中
+    喊「换一道」会被当成回头重做第 1 步（真声学回环探针 C6 抓到的回归）。
+    """
     t = _normalize(text)
     if not t or not any(k in t for k in _CHANGE_DISH_PHRASES):
         return False
     act, _ = cooking.parse_command(text)
-    return act not in ("switch", "next", "repeat", "status", "negated")
+    if act in ("next", "repeat", "status", "negated"):
+        return False
+    # 去掉换菜短语后若仍剩「第N步 / N步」，才算显式切步纠错；否则就是换菜
+    residual = t
+    for k in sorted(_CHANGE_DISH_PHRASES, key=len, reverse=True):
+        residual = residual.replace(k, "")
+    if "步" in residual or re.search(r"第[0-9零一两二三四五六七八九十]+", residual):
+        return False
+    return True
 
 
 def classify_recipe_choice(text: str, names) -> tuple[str, int | None] | None:
