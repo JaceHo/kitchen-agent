@@ -4,6 +4,7 @@
 实测口径（2026-12-20，M5stack 松果CAM / MaixCAM2，Ubuntu 22.04 aarch64）：
 - 相机：maix.camera.Camera(640,480,FMT_RGB888)；**刚开相机前几帧严重过曝**
   （灰度均值 234，约 2s 后才回落到 130 左右）→ capture 先预热 warmup_frames 帧；
+  RealtimeCamera 常驻读帧只需 0.5s 过曝窗即可发布首帧（见 RealtimeCamera 注释）。
   JPEG 必须在 `close()` 之后才交给模型（AX_POOL 约束，见 env/qa.yaml）。
 - 语音：MAP `/v1/audio/speech`（VoxCPM2）返回 SSE `speech.audio.delta`，
   base64 音频拼成 WAV；播放必须指定 ALSA 设备 `plughw:0,1`（`aplay` 默认设备
@@ -954,13 +955,15 @@ class RealtimeCamera:
 
     - 后台线程持续 read()；每 save_interval 秒把最新帧原子写盘（a/b 两槽轮换，
       路径变化避免 image.load 缓存旧图）；
-    - 启动后先连续读帧 warmup_sec 秒（跳过刚开相机过曝的前几帧），再发布；
+    - 启动后连续读帧 warmup_sec 秒（跳过刚开相机过曝的前几帧），再发布；
+      2026-12-21 松果CAM 实测：open≈0.26s，连续读帧 0.1~0.2s 后过曝结束
+      （首帧 JPEG 5.7KB → 第 3~4 帧 19~26KB），默认 0.5s 足够，不再空等 1.8s；
     - capture(out_path) 把当前内存帧写到巡检/识别用的证据路径，不二次开相机；
     - pause()/resume() 供语音模型加载前让出 AX 资源（模型加载完自动恢复）。
     """
 
     def __init__(self, width: int = 640, height: int = 480,
-                 jpeg_quality: int = 80, *, warmup_sec: float = 1.8,
+                 jpeg_quality: int = 80, *, warmup_sec: float = 0.5,
                  save_interval: float = 0.33, frame_sleep: float = 0.02,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,

@@ -168,6 +168,9 @@ class KitchenUI:
         # 交互细节
         self.pressed: str | None = None
         self.exit_confirm = False
+        # 轻量交互反馈条（语音切页/模式提示）：同时给听（TTS）与看（高对比条）反馈
+        self.notice = ""
+        self.notice_until = 0.0
         self.was_pressed = False
         self._fonts_ready = False
         self._colors: dict[tuple[int, int, int], object] = {}
@@ -222,6 +225,29 @@ class KitchenUI:
 
     def set_status(self, text: str) -> None:
         self.status = str(text or "")
+
+    def set_notice(self, text: str, *, seconds: float = 4.0) -> None:
+        """短暂高亮提示（和语音播报同步，解决「只有滴一声/页面静默切换」）。"""
+        self.notice = str(text or "").strip()
+        self.notice_until = (time.time() + max(0.0, float(seconds))
+                             if self.notice else 0.0)
+
+    def _active_notice(self) -> str:
+        if self.notice and time.time() < self.notice_until:
+            return self.notice
+        if self.notice:
+            self.notice = ""
+        return ""
+
+    def _draw_notice(self, c, image, x: int, y: int, w: int, h: int = 34) -> bool:
+        txt = self._active_notice()
+        if not txt:
+            return False
+        c.draw_rect(x, y, w, h, self._color(image, ACCENT), thickness=-1)
+        max_chars = max(8, int(w / (21 * 0.66)))
+        c.draw_string(x + 8, y + 5, txt[:max_chars],
+                      self._color(image, BG), scale=0.66)
+        return True
 
     def alert_sink(self, msg: str) -> bool:
         self.alert = str(msg)
@@ -1069,7 +1095,7 @@ class KitchenUI:
         if self.alert:
             c.draw_rect(16, band_y, w - 32, 34, self._color(image, DANGER), thickness=-1)
             c.draw_string(24, band_y + 5, str(self.alert)[:36], self._color(image, FG), scale=0.66)
-        else:
+        elif not self._draw_notice(c, image, 16, band_y, w - 32):
             ts = time.strftime("%H:%M:%S", time.localtime(self.last_ts)) if self.last_ts else "--:--:--"
             c.draw_string(16, band_y + 5, f"{self.status} · 上次巡检 {ts}",
                           self._color(image, MUTED), scale=0.64)
@@ -1119,9 +1145,10 @@ class KitchenUI:
         else:
             self._render_recipe_home(c, image, w, h, top, content_bottom)
 
-        # 状态条（语音阶段显示听写倒计时/提示）
-        c.draw_string(16, band_y + 5, str(self.recipe_status)[:44],
-                      self._color(image, MUTED), scale=0.64)
+        # 状态条（语音阶段显示听写倒计时/提示；模式切换提示条优先显示）
+        if not self._draw_notice(c, image, 16, band_y, w - 32):
+            c.draw_string(16, band_y + 5, str(self.recipe_status)[:44],
+                          self._color(image, MUTED), scale=0.64)
 
         if self.voice_state:
             return
@@ -1474,7 +1501,10 @@ class _RoundCapture:
 
 
 def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
-                log_fn: Callable[[str], None] = print):
+                log_fn: Callable[[str], None] | None = None):
+    if log_fn is None:
+        # 板端 nohup/重定向到文件时也要即时看到 <voice_callout>，便于核对是否真的走 TTS
+        log_fn = lambda msg: print(msg, flush=True)  # noqa: E731
     voc = board.make_voice_sink() if voice else None
     sinks: dict[str, Callable[[str], object]] = {
         "screen_alert": ui.alert_sink,
@@ -1991,8 +2021,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if target == "patrol":
             ui.set_status(f"语音切到巡检：{text[:12]}" if changed
                           else f"已在巡检（{text[:10]}）")
-            _speak("好的，回到巡检。")
+            ui.set_notice("已回到巡检模式 · 我继续盯着灶台" if changed
+                          else "就在巡检模式 · 灶台水槽都盯着", seconds=4.0)
+            _speak("好嘞，回到巡检模式。我继续帮你看着灶台和水槽，有情况马上叫你。"
+                   if changed else "我就在巡检模式呢，灶台和水槽都盯着。")
         else:
+            ui.set_notice("已切到菜谱模式 · 放食材到镜头下，或直接说" if changed
+                          else "已在菜谱模式 · 放食材到镜头下或直接说", seconds=4.0)
             handled = False
             smart_start = (classify_intent(text) == "cook_start"
                            and any(k in str(text or "") for k in ("吃", "推荐")))
@@ -2018,10 +2053,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _confirm_and_recommend(source="voice_mode", trigger_text=text)
                     handled = True
             if not handled:
-                ui.recipe_status = (f"语音切到菜谱：{text[:12]}" if changed
-                                    else f"已在菜谱（{text[:10]}）")
-                _speak("好的，进入菜谱模式。请说还有哪些食材，或点确认看推荐。"
-                       if changed else "已经在菜谱模式，请说还有哪些食材。")
+                if changed:
+                    if any(k in str(text or "") for k in ("吃", "推荐")):
+                        msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
+                               "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
+                    else:
+                        msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"
+                               "也可以直接跟我说还有哪些食材，或者点确认看推荐。")
+                    ui.recipe_status = "已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材"
+                else:
+                    msg = "我们在菜谱模式呢。把食材放镜头下，或者直接告诉我还有啥。"
+                    ui.recipe_status = "已在菜谱模式 · 放食材到镜头下或直接说"
+                _speak(msg)
         ui.voice_state = ""
         ui.render()
         if snapshot_path:

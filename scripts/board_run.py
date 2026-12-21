@@ -174,6 +174,26 @@ def main(argv=None) -> int:
             lease.close()
 
 
+def _wait_first_preview(ui, cam, *, timeout: float = 2.5,
+                        poll: float = 0.05) -> bool:
+    """等待实时相机写出首帧并立刻挂到 UI（ASR 预热前先把画面亮出来）。"""
+    deadline = time.time() + max(0.0, float(timeout))
+    while True:
+        try:
+            frame = cam.latest() if cam is not None else None
+        except Exception:  # noqa: BLE001 — 相机线程失败时交回启动流程兜底
+            frame = None
+        if frame:
+            try:
+                ui.set_live_frame(frame, now=time.time())
+            except Exception:  # noqa: BLE001
+                return False
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(max(0.01, float(poll)))
+
+
 def _run(args) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
@@ -196,12 +216,40 @@ def _run(args) -> int:
 
     if args.ui:
         from kitchen import board_ui
+        t_ui = time.time()
         ui = board_ui.KitchenUI()
         _, _, _, app_mod = ui._modules()
         need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
         state = load_state(args.state_file or None, args.mode)
         voice_input = None
         voice_queue: queue.Queue = queue.Queue()
+        preview_ready = False
+        if args.live_interval > 0:
+            # 首帧预览前置：ASR 首次 warmup ~15s，若先等 ASR 再开相机，屏上要空 18s。
+            # 真机实测先开相机可在 ~1.3s 出图，且相机常驻线程与主线程 ASR warmup 可共存
+            # （warmup 期间持续出帧，ASR 完成后循环立即续播，无需 320×240 小口）。
+            try:
+                warm_sec = float(settings.get("camera.warmup_sec", 0.5))
+            except (TypeError, ValueError):
+                warm_sec = 0.5
+            try:
+                ui.set_status("画面准备中…")
+                ui.render()
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
+                      file=sys.stderr)
+            realtime_cam = board.RealtimeCamera(
+                out_dir=args.out_dir,
+                save_interval=max(0.05, args.live_interval),
+                warmup_sec=warm_sec,
+                preopen=True,
+                warm_small_first=False,
+            ).start()
+            base_camera = realtime_cam
+            preview_ready = _wait_first_preview(
+                ui, realtime_cam, timeout=max(2.0, warm_sec + 1.5))
+            print(f"[kitchen] 首帧预览{'已就绪' if preview_ready else '未就绪'}"
+                  f"（{int((time.time() - t_ui) * 1000)}ms）", flush=True)
         if not args.no_voice_input:
             # dev = Mac 本机 SenseVoice（~/code/ai/sensevoice）；qa/prod = 板载 SenseVoice。
             local_dev = (settings.profile() == "dev"
@@ -216,7 +264,8 @@ def _run(args) -> int:
                 # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
                 voice_input = board.BoardVoiceInput(
                     seconds=args.voice_seconds, preload=False)
-                tip = "语音准备中…（首次约 12 秒）"
+                tip = "画面已就绪 · 语音准备中…（首次约 15 秒）" if preview_ready \
+                    else "语音准备中…（首次约 15 秒）"
             try:
                 ui.set_status(tip)
                 ui.render()
@@ -232,15 +281,12 @@ def _run(args) -> int:
             if local_dev and not args.no_voice:
                 # 后台预加载 VoxCPM2（约 20s+），避免第一条告警播报卡住
                 local_voice.preload_tts_async()
-        if args.live_interval > 0:
-            # 主线程预开相机（与常驻 ASR 共存时先 320×240 小口再 640×480）。
-            realtime_cam = board.RealtimeCamera(
-                out_dir=args.out_dir,
-                save_interval=max(0.05, args.live_interval),
-                preopen=True,
-                warm_small_first=bool(voice_input is not None and voice_input.ready),
-            ).start()
-            base_camera = realtime_cam
+        elif preview_ready:
+            try:
+                ui.set_status("画面已就绪 · 语音监听已关闭")
+                ui.render()
+            except Exception:  # noqa: BLE001
+                pass
         _base_capture = board.make_capture_fn(args.out_dir, base_camera)
 
         def capture_fn(target):
@@ -342,8 +388,8 @@ def _run(args) -> int:
                     **upload_kwargs,
                 )
         finally:
-            # 先停相机（释放 VI/VO/ISP 资源），再关语音（恢复 npu/ai_isp 并停常驻线程），
-            # 与启动顺序相反，避免相机仍打开时恢复 AI ISP 导致退出卡死/资源告警。
+            # 先停相机（释放 VI/VO/ISP 资源），再关语音（恢复 npu/ai_isp 并停常驻线程）：
+            # 避免相机仍打开时恢复 AI ISP 导致退出卡死/资源告警（启动时相机先开、ASR 后加载已验证可共存）。
             if realtime_cam is not None:
                 realtime_cam.stop()
             if voice_input is not None:

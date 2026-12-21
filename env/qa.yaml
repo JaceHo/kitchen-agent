@@ -34,8 +34,9 @@ camera:
   width: 640
   height: 480
   jpeg_quality: 80
-  warmup_frames: 5                           # 刚开相机前几帧严重过曝，预热 5 帧（~1.8s）
+  warmup_frames: 5                           # BoardCamera 单次抓拍：刚开相机前几帧过曝，预热 5 帧
   warmup_interval: 0.35
+  warmup_sec: 0.5                            # RealtimeCamera 常驻预览：实测 0.5s 过曝结束即发首帧（不再空等 1.8s）
   close_before_call: true                    # 拍完先 close() 再请求模型，否则 AX_POOL（DEPLOY.md §2）
 sinks:
   voice: voxcpm2                             # MAP /v1/audio/speech SSE → aplay

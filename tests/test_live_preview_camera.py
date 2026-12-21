@@ -31,14 +31,16 @@ def test_board_run_uses_single_realtime_camera_for_live_and_capture():
     assert "LiveFrameGrabber" not in src, "不得回退到旧 capture() 抓帧器"
     assert "LivePreviewCamera" not in src, "预览不能与巡检各开一个相机"
     assert "preopen=True" in src and "warm_small_first=" in src, \
-        "与常驻 ASR 共存时相机必须在主线程预开（先小口再 640×480）"
+        "相机必须在主线程预开（热启动不并发开第二个相机）"
     assert "warmup_sync()" in src, "ASR 必须在主线程同步加载（后台线程 start 会报 signal 错）"
     assert "start_watch(" in src and "voice_queue" in src, \
         "常驻模式语音监听必须把识别文本投递给 UI 主循环"
-    assert src.index("voice_input.warmup_sync()") < src.index("board.RealtimeCamera("), \
-        "必须先加载 ASR 再预开相机"
+    assert src.index("board.RealtimeCamera(") < src.index("voice_input.warmup_sync()"), \
+        "首帧预览必须先于 ASR warmup 启动（否则屏上要空等 15s+）"
+    assert src.index("_wait_first_preview(") < src.index("voice_input.warmup_sync()"), \
+        "首帧要在 ASR warmup 之前挂到 UI 并完成一次 render"
     assert src.index("realtime_cam.stop()") < src.index("voice_input.close()"), \
-        "退出必须先停相机再关闭语音（恢复 AI ISP），与启动顺序相反"
+        "退出必须先停相机再关闭语音（恢复 AI ISP）"
     assert "board.make_capture_fn(args.out_dir, base_camera)" in src
 
 
