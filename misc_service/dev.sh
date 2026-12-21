@@ -13,6 +13,7 @@
 #   misc_service/dev.sh down [vlm voice omni all ...]           # 停止（默认 all）
 #   misc_service/dev.sh run [--keep] [services...] -- <cmd...>  # 自动拉起 → 跑命令 → 自动释放
 #   misc_service/dev.sh test [--keep] [pytest 参数...]          # run + pytest（默认拉 vlm）
+#   misc_service/dev.sh mimic {env|check|test} [...]           # dev 全 mimic：三模型 + 虚拟设备
 #   misc_service/dev.sh status-all                              # 三个服务运行态总览
 #   misc_service/dev.sh {prepare|start|stop|restart|status|env|mic|logs} ...
 #     ↑ 省略服务名时默认 voice（兼容旧 scripts/voice_dev.sh 用法）
@@ -29,6 +30,7 @@ usage() {
   misc_service/dev.sh down [vlm voice omni all ...]
   misc_service/dev.sh run [--keep] [services...] -- <command...>
   misc_service/dev.sh test [--keep] [pytest 参数...]
+  misc_service/dev.sh mimic {env|check|test} [选项]
   misc_service/dev.sh status-all
   misc_service/dev.sh list
 
@@ -36,6 +38,7 @@ usage() {
   vlm  : MiniCPM-V 4.6 本机 llama-server（:8081）
   voice: SenseVoice ASR + VoxCPM2 TTS（:8095）
   omni : MiniCPM-o 4.5 本机 llama-omni-server（:19080，smoke 验证 omni_init）
+  mimic: 全 mimic 环境：强制三模型都走本机 + 虚拟麦克风/扬声器/相机/手机 + 无云端
 EOF
 }
 
@@ -78,6 +81,11 @@ case "$1" in
   status-all)
     dev_only
     exec "$PY" -m misc_service.lifecycle status
+    ;;
+  mimic)
+    dev_only
+    shift
+    exec "$PY" -m misc_service.mimic_ctl "$@"
     ;;
   test)
     dev_only

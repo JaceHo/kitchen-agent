@@ -12,7 +12,9 @@ HTTP 仅绑定 127.0.0.1：
   POST /tts/speak                 {"text": "...", "out_wav": "/path/a.wav", "timesteps": 4}
   POST /shutdown                  优雅停止
 
-常驻进程启动后预加载两个 worker，避免每次调用重复加载 VoxCPM2（首载约 20–30s）。
+常驻进程启动后默认预加载两个 worker，避免每次调用重复加载 VoxCPM2（首载约 20–30s）。
+dev 全 mimic（KITCHEN_VOICE_TTS_PRELOAD=0）时只预加载 ASR；TTS 在首个 /tts/speak
+请求到达时按需加载，避免 24GB Mac 同时驻留 VLM/ASR/TTS/omni 被挤爆。
 生命周期由 misc_service/dev.sh voice（或兼容入口 scripts/voice_dev.sh）管理。
 """
 from __future__ import annotations
@@ -77,6 +79,7 @@ class VoiceServiceState:
             "asr": asr,
             "tts": tts,
             "config": {
+                "tts_preload": tts_preload_enabled(),
                 "python": str(self.cfg.python),
                 "sensevoice_dir": str(self.cfg.sensevoice_dir),
                 "voxcpm2_dir": str(self.cfg.voxcpm2_dir),
@@ -86,9 +89,19 @@ class VoiceServiceState:
         }
 
 
-def _preload_workers(state: VoiceServiceState) -> None:
-    """启动时预加载 ASR、TTS 两个 worker；状态写入 state 供 health 查询。"""
-    for kind in ("asr", "tts"):
+def tts_preload_enabled() -> bool:
+    """是否在服务启动时预加载 TTS（KITCHEN_VOICE_TTS_PRELOAD=0 时按需懒加载）。"""
+    raw = str(os.environ.get("KITCHEN_VOICE_TTS_PRELOAD", "1") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "lazy")
+
+
+def _preload_workers(state: VoiceServiceState, *, include_tts: bool = True) -> None:
+    """启动时预加载 worker；状态写入 state 供 health 查询。"""
+    kinds = ("asr", "tts") if include_tts else ("asr",)
+    if not include_tts:
+        state.set_worker("tts", state="lazy", ready=False, error="",
+                         detail="KITCHEN_VOICE_TTS_PRELOAD=0：首个 /tts/speak 按需加载")
+    for kind in kinds:
         state.set_worker(kind, state="loading", ready=False, error="")
         t0 = time.time()
         print(f"[voice-service] loading {kind} …", flush=True)
@@ -267,6 +280,7 @@ def serve(host: str = "127.0.0.1", port: int = 8095, *, preload: bool = True) ->
           f"timesteps={cfg.timesteps} device={cfg.device}", flush=True)
     if preload:
         threading.Thread(target=_preload_workers, args=(state,),
+                         kwargs={"include_tts": tts_preload_enabled()},
                          name="voice-preload", daemon=True).start()
 
     stopping = threading.Event()

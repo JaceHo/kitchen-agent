@@ -58,6 +58,31 @@ python3 -m pytest tests/test_hardware_dev_angles.py -q      # 真扬声器↔USB
 ```
 
   dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。
+- **dev 全 mimic（`KITCHEN_DEV_MIMIC=full`）**：把全部运行时 I/O 都切到 `~/code/ai` 本机模型替身 + 虚拟设备，任何云端出口重开都会被 audit 判 FAIL。
+
+```bash
+./misc_service/dev.sh mimic env                 # 输出全 mimic env（清掉 MAP/MODELBEST 云凭据）
+./misc_service/dev.sh mimic check               # 审计 profile/模型/虚拟设备/夹具（不启服务）
+./misc_service/dev.sh mimic check --services    # 再加三服务运行态
+./misc_service/dev.sh mimic test                # vlm→voice→omni 分阶段串行，跑完自动释放
+./scripts/dev_setup.sh --mimic                  # 同上的一键入口
+KITCHEN_TEST_LIVE_TTS=1 ./misc_service/dev.sh mimic test \
+  tests/test_dev_mimic_full.py -k voxcpm2_live  # 可选：真 VoxCPM2 合成（约 11GB/数分钟）
+```
+
+| I/O | 全 mimic 替身 | 说明 |
+|---|---|---|
+| VLM | 本机 llama-server `:8081` MiniCPM-V 4.6 | `DEV_MODEL_API=http://127.0.0.1:8081/v1`；夹具帧 `tests/fixtures/*.jpg` |
+| ASR | 本机 SenseVoice `:8095` | 离线 16k 单声道 WAV（`KITCHEN_VOICE_WAV` / `KITCHEN_OMNI_AUDIO_WAV`）代麦克风 |
+| TTS | 本机 VoxCPM2（`:8095`，默认 `cpu`） | 输出复制到 `KITCHEN_VOICE_OUTPUT_CAPTURE_DIR`（虚拟扬声器，不物理播放）；全 mimic 下 `KITCHEN_VOICE_TTS_PRELOAD=0`，voice 服务只预加载 ASR，首个 `/tts/speak` 才加载 TTS，避免 24GB 同时驻留三大模型 |
+| 相机 | 夹具帧 | `camera.kind: fixture`，`tests/fixtures/` ≥3 张 |
+| 屏幕/触控 | `dev_mimic.VirtualDisplay/VirtualTouch` | 640×480 离屏画布 + `press(rect)` 注入；不依赖 maix 硬件 |
+| 手机补图 | `dev_mimic.VirtualPhoneServer` | `127.0.0.1` 本地 HTTP 上传页 → `photo_inbox` 收件箱/去重合并 |
+| MiniCPM-o | 本机 `ws://127.0.0.1:19080/backend` | `protocol=local` + `FileOmniAudio` 虚拟音频 + 夹具帧 |
+| 推送/通知/硬件 | `push:none` / `notify:none` / `KITCHEN_TEST_HARDWARE=0` | 默认跳过物理声卡用例；不外发 |
+
+- 全 mimic 回归 `tests/test_dev_mimic_full.py`：环境契约与云出口守卫、虚拟麦克风真 SenseVoice、夹具帧本机 VLM、虚拟屏/触控/手机上传、VoxCPM2 48k 输出夹具 → 虚拟扬声器捕获、omni local 协议 + `FileOmniAudio`；真实 VoxCPM2 合成默认 skip（`KITCHEN_TEST_LIVE_TTS=1` 开启）。普通 pytest 仍默认只拉 vlm，不强制全 mimic。
+
 - 不能替代实机验收：AX630C/NPU 性能、1GB/4GB 内存余量、MaixPy 摄像头 `close()`/AX_POOL、设备独占与 busy 锁、2.4" 触摸屏、双麦/AEC、CPM Harness/o5 全双工、Wi-Fi/OTA 物理时序。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §3。
 - prod 是冻结镜像：不注入 `MAP_API_BASE`/`MAP_MODEL` 会直接拒绝启动（不冒充 dev 本地端点）；评审前 `verify_env.py prod` 校验阈值/state/文案锁。
 

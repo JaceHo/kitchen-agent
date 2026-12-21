@@ -5,6 +5,7 @@
 # 用法：
 #   ./scripts/dev_setup.sh          # 自动拉起本机服务 + verify_env.py all
 #   ./scripts/dev_setup.sh --full   # 再跑 全量 pytest + 旅程演示 + 六角度演示
+#   ./scripts/dev_setup.sh --mimic  # dev 全 mimic 回归：vlm→voice→omni 分阶段自动启停
 #
 # 服务默认 vlm + voice（MiniCPM-V :8081 + SenseVoice/VoxCPM2 :8095）；
 # 可用 KITCHEN_DEV_SETUP_SERVICES="vlm" 或 "vlm voice omni" 覆盖（omni 约 8.3G，注意内存）。
@@ -21,6 +22,12 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+# dev 全 mimic 一键回归：交给 mimic_ctl 分 vlm→voice→omni 三阶段（每阶段自带租约/释放）
+if [ "${1:-}" = "--mimic" ]; then
+  shift
+  exec "$ROOT/misc_service/dev.sh" mimic test "$@"
+fi
 
 # 外层由 misc_service/dev.sh run 持租约：自动拉起缺失服务，脚本退出（含失败）时自动 stop。
 if [ "${KITCHEN_DEV_LEASE_ACTIVE:-}" != "1" ] && [ "${KITCHEN_DEV_AUTOSTART:-1}" != "0" ]; then

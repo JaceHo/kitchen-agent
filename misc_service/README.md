@@ -17,6 +17,8 @@ dev 模式下的测试 / 本地运行会自动拉起需要的服务，结束后�
 |---|---|---|
 | `pytest tests/ ...`（直接跑） | `KITCHEN_TEST_SERVICES`，默认 `vlm`（收集前拉起，LIVE 用例可跑；结束时只停自己拉起的） | pytest 结束 / 进程退出 |
 | `./misc_service/dev.sh test [pytest 参数]` | `KITCHEN_DEV_TEST_SERVICES`，默认 `vlm` | pytest 结束 |
+| `./misc_service/dev.sh mimic test` | 分阶段串行 `vlm`→`voice`→`omni`（全 mimic env） | 每阶段 pytest 结束 |
+| `./scripts/dev_setup.sh --mimic` | 同 `mimic test` | 每阶段 pytest 结束 |
 | `./scripts/dev_setup.sh [--full]` | `KITCHEN_DEV_SETUP_SERVICES`，默认 `vlm voice` | 脚本退出（成功/失败都释放） |
 | `KITCHEN_ENV=dev python3 scripts/board_run.py ...` | 按需 `vlm` + `voice`（`--no-voice` 且非 UI 语音输入时可省 voice） | 主循环退出 / finally |
 | `kitchen.local_voice` 首次语音调用 | service 未起且模型就绪时自动拉 `voice` | 进程退出（atexit） |
@@ -29,7 +31,15 @@ dev 模式下的测试 / 本地运行会自动拉起需要的服务，结束后�
 ./misc_service/dev.sh run [--keep] [services...] -- <cmd...>  # 自动拉起 → 跑命令 → 自动释放
 ./misc_service/dev.sh test [--keep] [pytest 参数...]          # run + pytest
 ./misc_service/dev.sh status-all                              # 三个服务运行态总览
+
+# dev 全 mimic（~/code/ai 本机模型 + 虚拟麦克风/扬声器/相机/手机/omni，无云端）
+./misc_service/dev.sh mimic env [--shell|--json]              # 输出全 mimic 环境（清云凭据）
+./misc_service/dev.sh mimic check [--services] [--json]       # 审计全 mimic 契约
+./misc_service/dev.sh mimic test [pytest 参数...]             # 分 vlm→voice→omni 阶段跑并自动释放
 ```
+
+- 全 mimic 下 `KITCHEN_VOICE_TTS_PRELOAD=0`、`KITCHEN_VOXCPM_DEVICE=cpu`：voice 服务只预加载 ASR，首个 `/tts/speak` 才按需加载 VoxCPM2（避免 24GB 同机挤爆）；普通 dev 不设该变量时仍启动即预加载 ASR/TTS。
+- 真实 VoxCPM2 合成默认不在自动回归里跑；需要时 `KITCHEN_TEST_LIVE_TTS=1 ./misc_service/dev.sh mimic test tests/test_dev_mimic_full.py -k voxcpm2_live`（首载约 158s + 生成约 34s，约 11GB 内存）。
 
 - 关闭自动启停：`KITCHEN_DEV_AUTOSTART=0`（pytest 也可用 `KITCHEN_TEST_AUTOSTART=0`；voice 还可用 `KITCHEN_VOICE_AUTOSTART=0`）。
 - 保留本次自动拉起的服务：`KITCHEN_DEV_KEEP_SERVICES=1` 或 `run/test --keep`（仅排障）。

@@ -591,8 +591,19 @@ def play_wav_mac(path: str | Path, *, timeout: float = 120.0,
 
     指定设备时走 scripts/dev_audio_loop.py（sounddevice/PortAudio，支持
     "Mac mini Speakers" / USB 声卡），避免 afplay 跟随系统默认输出跑到虚拟声卡。
-    失败返回 False 不伪装已执行。
+    dev 全 mimic 时可设 `KITCHEN_VOICE_OUTPUT_CAPTURE_DIR`：不物理发声，改把
+    合成 WAV 复制到捕获目录并写 manifest（虚拟扬声器）。失败返回 False 不伪装已执行。
     """
+    cap = os.environ.get("KITCHEN_VOICE_OUTPUT_CAPTURE_DIR")
+    if cap:
+        try:
+            from . import dev_mimic
+            dev_mimic.capture_wav_for_tts(path, cap)
+            return True
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 虚拟扬声器捕获失败：{type(e).__name__}: {e}",
+                  file=sys.stderr)
+            return False
     dev = (device if device not in (None, "")
            else os.environ.get("KITCHEN_VOICE_OUTPUT_DEVICE"))
     if dev not in (None, ""):

@@ -130,6 +130,11 @@ def verify(profile: str) -> bool:
                 ("[dev] 本机 ASR SenseVoice", lv.sensevoice_status()),
                 ("[dev] 本机 TTS VoxCPM2", lv.voxcpm2_status())):
             check("PASS" if ok else "WARN", label, detail)
+        # KITCHEN_DEV_MIMIC=full：额外硬校验全部 I/O 落在本机模型与虚拟设备
+        from kitchen import dev_mimic
+        if dev_mimic.full_enabled():
+            for c in dev_mimic.audit()["checks"]:
+                check(c["status"], c["item"], c["detail"])
 
     # ── qa：实机链路（设备在途时诚实 SKIP）─────────────
     if profile == "qa":
