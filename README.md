@@ -1,8 +1,10 @@
 # KitchenAgent · 松果厨房助手（松果CAM × MiniCPM 火种计划 S2）
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
-> 状态（2026-12-18 晚）：**审核已通过，设备从深圳发出**（收货：北京昌平北七家 14-3-301）。
-> **v3.2「一个身体，多种技能」**：一块板同一套骨架，挂多个 Skill（安全哨兵 + 料理私厨）。感知为多模态融合（视觉+音频，见 `PERCEPTION.md`）；盘点改「拍一下」为主（多帧合并）。
+> 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / kitchen-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
+> 公开镜像：<https://github.com/JaceHo/kitchen-agent>（Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
+>
+> **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.6**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 
 ## 一句话
 
@@ -11,23 +13,24 @@
 
 ## 关键设计：为什么拆「离家」和「离画框」
 
-早期版本把「人不在厨房画面」直接当风险信号，这是错的——人可能只是去拿调料。对标市面产品 Stovyn（灶台安全专属硬件，$99–199）的独立场景「You left with the stove on」，本作品把语义拆开：
+早期版本把「人不在厨房画面」直接当风险信号，这是错的——人可能只是去拿调料。对标市面产品 Stovyn 的独立场景「You left with the stove on」，本作品把语义拆开：
 
 | 信号 | 来源 | 含义 |
 |---|---|---|
-| `person_present` | 摄像头画面 | 人在不在灶台边（可见性） |
+| `person_present` | 摄像头画面（+ 板端 YOLO11 Pose 旁证） | 人在不在灶台边（可见性） |
 | `mode` | 语音「我出门了」/门磁/地理围栏 | 全家在家 home / 全家离家 away |
 
-- **人在灶台边 = safe（最高优先级）**：视觉是实时信号、模式是陈旧标签（2026-12-18 刁钻探针修正：人已折返站在灶台边、没喊「我回来了」不再误报 danger）；
+- **人在灶台边 = safe（最高优先级）**：视觉是实时信号、模式是陈旧标签；
 - **away + 灶热 + 无人** = warn（留 30s 折返宽限），超窗升 danger；
 - **home + 灶热 + 无人** = warn，超 60s 未归升 danger；
-- **任何模式 + 「我在这里」** = 确认窗口内降级 safe（人在环路，对齐 Stovyn 的 "I'm here"）。
+- **任何模式 + 「我在这里」** = 确认窗口内降级 safe（人在环路，对齐 Stovyn 的 "I'm here"）；
+- **unknown 不假报 safe**：VLM 失败/解析不了 → 判「判定失败转人工」，不编造正常/危险。
 
 数据锚点：NFPA 2017–2021 年均，烹饪火灾占住宅火灾 **49%**、死亡 **18%**，其中约 **48%** 与无人看管相关。
 
-## 升级链（对齐 Stovyn）
+## 升级链
 
-判定 → 响应窗口（屏幕+「我在这里」确认）→ 本地语音喊话 → 手机推送 → （可扩展）紧急联系人。每级都需人工响应才闭环；对应 `actions.py` 的 high/mid/low 分级。
+判定 → 响应窗口（屏幕+「我在这里」语音确认）→ 本地语音喊话 → 手机推送（Server酱/WxPusher，当前单向）→（可扩展）紧急联系人/继电器。每级都需人工响应才闭环；对应 `actions.py` 的 high/mid/low 分级。
 
 ## 闭环
 
@@ -40,28 +43,42 @@
 技能二（料理）：「今晚吃什么」→ ①拍一下：固定机位台面帧 + 手机/板载补拍
   冰箱内腔（inventory_from_photos 多帧合并，≤800px）
   → ②语音兜底（罕见食材）→ 本地菜谱库检索推荐 2 道（推荐先于拿菜，非马后炮）
-  → 按推荐备菜 → 分步语音 + 屏幕步骤卡 + 计时；可打断（下一步/重复/换菜）
+  → 按推荐备菜 → 分步语音 + 屏幕步骤卡 + 计时；可打断（下一步/重复/换菜/边做边问）
 ```
+
+## 模型分工（dev / qa / prod）
+
+| 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
+|---|---|---|---|
+| 视觉 VLM | 本地 llama.cpp :8081 `MiniCPM-V-4_6-Q4_K_M` | 官方 MAP `MiniCPM-V-4.7-1B`；可显式覆写为 **LAN 本地 MiniCPM-V 4.6** | MAP API，缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动 |
+| 语音输入 | 本地 SenseVoiceSmall ONNX | 板端本地 `maix.sensevoice` | 同 qa |
+| 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 持久缓存/本地提示音兜底 | 同 qa |
+| 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 4.5 Realtime + 失败交接 `map_omni_cam2` | 同 qa |
+| 本地 CV 旁证 | 夹具/可模拟 | 板端 `yolo11s_pose.mud` 仅报人在场旁证，失败回退云 VLM | 同 qa |
+| 降本预筛 | 16×16 帧差 `PrefilterState` | 同左（静止帧跳过 VLM 调用，复用旧判定，状态机继续按时间推进） | 同 qa |
 
 ## 目录
 
 | 路径 | 作用 |
 |---|---|
-| `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON |
+| `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON（有界重试/unknown 降级） |
 | `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证 → 灶热证据（无证据报 unknown） |
-| `kitchen/audio.py` | 麦克风通道接口与频谱兜底（板端接 MiniCPM-o/轻量 VAD） |
-| `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + `inventory_questions`/`merge_inventory` 盘点 + `CookSession` 交互状态机 + `parse_command` 口语指令映射（全双工控制面）+ `console_sinks`（dev 发声口） |
-| `kitchen/recipes.json` | 本地菜谱库（158 道：真实 UGC 结构化 + 人工策展；确定性检索，不靠模型自由发挥）。来源化流程见 `scripts/fetch_recipes.py` 与 `docs/COOKING-SKILL.md` §九 |
-| `kitchen/camera.py` | 采集抽象层：任意来源帧统一压到 max_side≤800（红线，哈希缓存幂等）——mimic 夹具与板上 CPM Harness 走同一入口 |
-| `kitchen/patrol.py` | 巡检编排（两技能共用骨架）+ 状态机集成；单点采集/判定异常降级为「未知转人工」事件，不整轮崩 |
-| `kitchen/state.py` | 双模式跨帧状态机（本版核心修正） |
+| `kitchen/patrol.py` | 巡检编排 + 状态机集成 + 同帧/跨轮帧差预筛复用 + 本地 YOLO 旁证 |
+| `kitchen/prefilter.py` | 16×16 灰度帧差预筛 + 可复算 `call_budget` 成本账 |
+| `kitchen/state.py` | 双模式跨帧状态机（核心机制） |
 | `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
+| `kitchen/board_ui.py` | 松果CAM 640×480 触屏 UI（相机优先主视图 + 窄栏 + 语音/Omni/食材池） |
+| `kitchen/local_omni.py` | dev 本机 MiniCPM-o 4.5 适配（音频/帧替身/服务懒加载） |
+| `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + 盘点 + `CookSession` + 口语指令 |
+| `kitchen/recipes.json` | 本地菜谱库（158 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
+| `kitchen/camera.py` | 采集抽象层：统一压缩至 max_side≤800（红线，哈希缓存幂等） |
 | `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |
-| `docs/PITCH.md` | 申报/投稿口径文案 |
-| `docs/COOKING-SKILL.md` | 技能二设计与规格 |
-| `docs/EVAL.md` | 食材识别真机探针评测（实测数字） |
-| `docs/MOUNTING.md` | 支架与安装（STEP 孔位解析） |
-| `docs/DEMO-SCRIPT.md` | 14 天作战图 + v3 分镜 |
+| `docs/PITCH.md` | 申报/投稿口径文案（隐私精确口径以此为准） |
+| `docs/EVAL.md` | 可复算实测数字（本机/板端 MAP/本地 LAN MiniCPM/预筛/Omni）与诚实边界 |
+| `docs/LOCAL-MODEL.md` | 本地 MiniCPM 主链路与三档模型架构（LAN 本地 V/P/o） |
+| `docs/DEMO-SCRIPT.md` | 唯一 3 分钟演示脚本 + 60–90 秒周冠军脚本 + 10 分钟体验路径 |
+| `docs/JUDGE-QUICKSTART.md` | 评委一页复现/验证入口 |
+| `docs/MODEL-CONTRIBUTION.md` | 模型贡献对照表（本地 vs 云端 vs 确定性逻辑） |
 
 ## 本地快速开始
 
@@ -69,25 +86,44 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-python3 -m pytest tests/ -q                            # 全量：单测 + mimic + 交互 + 六条旅程（含真模型 e2e，需 :8081）
-python3 tests/smoke_local.py                      # 冒烟（需 :8081 本地模型）
-python3 tests/eval_ingredients.py                 # 真机识别评测 → docs/EVAL.md
-python3 -c "from kitchen.cooking import recommend; print(recommend(['西红柿','鸡蛋']))"
-python3 scripts/journey_demo.py        # 用户旅程演示（无模型依赖，证据链复核）
-python3 scripts/golden_path_demo.py   # 黄金路径 + 断网降级 + 证据链（F1/F3/F4）
-python3 scripts/claims_lint.py        # 口径守卫：隐私/效果表述 + 菜谱数字一致（F6/W5）
-python3 scripts/review_packet.py      # 评审证据包 docs/REVIEW-PACKET.md（--live 实测 MAP；--strict 终闸）
-python3 scripts/board_preflight.py   # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
+pytest tests/ -q                                      # 当前收集 1129 例（含真模型 e2e，需 :8081）
+./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
+python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
+python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md
+python3 scripts/journey_demo.py                       # 用户旅程演示（无模型依赖，证据链复核）
+python3 scripts/golden_path_demo.py                   # 黄金路径 + 断网降级 + 证据链（F1/F3/F4）
+python3 scripts/claims_lint.py                        # 口径守卫：隐私/效果表述 + 旧数字 + 规划当已实现
+python3 scripts/review_packet.py                      # 评审证据包 docs/REVIEW-PACKET.md（--live 实测 MAP；--strict 终闸）
+python3 scripts/board_preflight.py                    # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
 ```
 
-板上运行：API 指向平台模型或 CPM Harness 工具，sink 换成扬声器/屏幕/IO 调用，接口签名不变。
+板端（真机 qa）：
 
-隐私口径以 `docs/PITCH.md` §0.1 为准（判定本地闭环；推理帧经 MAP；非连续录像、只在判定时刻抓单帧）；对外表述由 `python3 scripts/claims_lint.py` 守门。
+```bash
+ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
+  python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env \
+  --rounds 1 --targets stove,sink,person --no-push'
+```
+
+局域网本地 MiniCPM-V（不依赖 MAP 云）：
+
+```bash
+# Mac 上启动本机 llama.cpp → LAN 桥
+python3 scripts/lan_local_vlm.py serve --port 18081
+# 板端指向 Mac 局域网 IP；私网地址不会携带 MAP_API_KEY
+ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
+  MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf \
+  python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
+```
+
+隐私口径以 `docs/PITCH.md` §0.1 为准（判定本地闭环；推理帧按配置走 MAP 或局域网本地 MiniCPM-V；**非连续录像、只在判定时刻抓单帧**）；对外表述由 `python3 scripts/claims_lint.py` 守门。
 
 ## 已知限制（诚实清单）
 
-- 识别样本小（3 张公开图），现场准确率待板到复测；
-- 菜谱库 158 道（持续按真实来源扩充）；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；极约束场景不出新菜；
+- 识别样本小（3 张公开图 + 真板帧），**真实厨房双灶机位准确率/unknown 率待装到厨房后复测**（当前真机帧是桌面/屏幕场景）；
+- 菜谱库 158 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
+- 手机端当前仅实现补拍/只读回看；手机远程确认（规划中，当前仅设备旁语音/触屏确认）（`PITCH.md` §3.1）；
+- 本地 MiniCPM-V 单样本延迟约 8.5s/帧，且偶发结构化漂移（已如实记录在 `EVAL.md`）；
 - 安全线只做辅助留痕，不能替代燃气报警器与法定检查。

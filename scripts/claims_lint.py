@@ -33,6 +33,9 @@ CLAIM_FILES = [
     "docs/STRATEGY-DISTRIBUTION.md",
     "docs/EVAL.md",
     "docs/DEPLOY.md",
+    "docs/LOCAL-MODEL.md",
+    "docs/JUDGE-QUICKSTART.md",
+    "docs/MODEL-CONTRIBUTION.md",
 ]
 
 # 禁词：与链路事实矛盾，或无法复算的绝对化承诺
@@ -43,6 +46,13 @@ BANNED = [
     # 仅当不是「不靠/不做 7×24 连续录像」这类否定语境时才违规
     (r"7\s*[×x]\s*24\s*连续录像", "与「非连续录像」口径矛盾（仅在判定时刻抓单帧）", True),
     (r"49/82", "旧菜谱覆盖口径已过时：用 scripts/coverage_report.py 现数，不引用历史数字"),
+    # 旧测试数/旧规划口径（2026-12-21 扩展：防止文档滞后于实数）
+    (r"\b813\b", "旧测试数 813 已过时：以 pytest --collect-only -q 实数（当前 1126）为准"),
+    (r"500\+", "旧的宽泛测试数口径已过时：写精确收集数或“全量 pytest”"),
+    (r"26\s*项单测|37\s*项", "旧测试数量口径已过时：写全量 pytest 实数"),
+    (r"待填", "禁用「待填」占位：未测项写「未测」+原因，或给出实测数字"),
+    (r"手机上点[「“]我在这里[」”]|手机一键我在这里",
+     "把规划中的手机远程确认写成已实现：当前仅设备旁语音/触屏确认，手机确认必须标规划中"),
 ]
 
 # 「菜谱规模」数字句：必须等于 kitchen/recipes.json 的真实条数（W2 可复算）
@@ -62,6 +72,9 @@ REQUIRED = {
     "docs/SUBMISSION-CHEATSHEET.md": ["非连续录像", "MAP", "结构化事件"],
     "docs/PROJECT.md": ["MAP", "结构化事件"],
     "README.md": ["PITCH.md", "隐私"],
+    "docs/LOCAL-MODEL.md": ["MiniCPM-V", "8.48s", "局域网"],
+    "docs/JUDGE-QUICKSTART.md": ["claims_lint", "LOCAL-MODEL.md"],
+    "docs/MODEL-CONTRIBUTION.md": ["本地模型", "MAP"],
 }
 
 

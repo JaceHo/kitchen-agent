@@ -1,10 +1,24 @@
-# EVAL · 食材识别探针（MiniCPM-V 本地实测）
+# EVAL · 实测数字与诚实边界（2026-12-21 更新）
+
+所有数字附带条件；未测项明确写“未测”及原因，不编造。
+
+## 1. 模型链路总览
+
+| 场景 | 模型/位置 | 实测 |
+|---|---|---|
+| dev 食材识别 | 本机 llama.cpp `MiniCPM-V-4_6-Q4_K_M.gguf` @ :8081，3 张公开图库夹具 | 覆盖 3/3（个别重试），单图 4–12s；详见 §2 |
+| qa 板上视觉判定（默认） | 松果CAM → 官方 MAP `MiniCPM-V-4.7-1B`，3 张夹具帧 ≤800px | 成功 3/3，**p50 1.29s / max 1.62s**，覆盖 0.67（英文漂移 1/3 如实记）；原始 `data/map_latency.json` |
+| qa 板上视觉判定（**LAN 本地 MiniCPM-V**） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 单帧 `vision.analyze_image` **8.48s**；`board_run` 1 轮 2 目标：person 返回结构判定 `normal=true`，stove 一次返回非完整 verdict（结构化漂移如实记录）；事件链 `ok=2`；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
+| 降本预筛 | 16×16 帧差 `PrefilterState`，阈值 6.0，interval 2s，板端静态屏幕场景 3 轮×2 目标（stove/person） | `total=6, analyzed=2, skipped=4, save_pct=66.7`；动态厨房场景**未测**（当前板在桌面/屏幕机位）；原始 `data/board_prefilter_bench.json` |
+| 断网/不可达降级 | 板端 `MAP_API_BASE=http://127.0.0.1:9/v1`，away 模式 2 目标 | 两目标 `normal=false`、`判定失败（URLError）`；`local_cv.available=true`、`person_present_source=local_yolo`；事件链 `ok=2`；原始 `data/board_offline_failure.json` |
+| qa 板端实时问答 Omni | MAP `MiniCPM-o-4.5-Realtime`，板端真实相机帧 + AudioIO | ready 1.3s（UI 同跑 1.79s）；首文本约 4.2s（含 1.5s 播报）；30 分片 ≈3.0s；UI 闭环通过；回声/打断/真人触控**未测**；详见 §4 |
+| dev 本地 Omni | 本机 `MiniCPM-o 4.5 GGUF` + `llama.cpp-omni` :19080 `/backend` WebSocket；音频 WAV 回放/虚拟设备 | 主链路已接（`OmniMode` local `/backend` + 夹具帧 + `FileOmniAudio` WAV 回放）；实测 ready 4.09s（空闲 1.47s）、首文本 16.44s（空闲 6.81s）、首音频 20.06s、10 片/48000 B；详见 §4.1；真实 Mac 声卡双工**未测** |
+
+## 2. dev 食材识别（本机 llama.cpp）
 
 - 模型：`MiniCPM-V-4_6-Q4_K_M.gguf` @ `http://127.0.0.1:8081/v1/chat/completions`
 - 样本：3 张公开图库食材图（`tests/fixtures/`），小样本，仅验证链路，不代表现场准确率
 - 首测日期：2026-12-18；复现命令：`python3 tests/eval_ingredients.py`
-
-## 结果汇总（多轮实测，波动如实记录）
 
 | 图片 | 期望主食材 | 实测识别（代表性一次） | 覆盖 | 耗时 |
 |---|---|---|---|---|
@@ -12,55 +26,65 @@
 | ingredients2.jpg（番茄炒蛋备料） | 西红柿、鸡蛋 | 西红柿、鸡蛋、大蒜、烧酒、糖 | 100% | 4–6s |
 | ingredients3.jpg（熟菜场景，压缩至 640px） | 土豆、鸡蛋 | 鸡蛋、土豆、西红柿、奶酪碎、香菜 | 100%（重试后） | 8–12s |
 
-## 过程中实测到的四个真问题（均已进入设计或限制清单）
+过程中实测到的真问题：① 分辨率红线 2160×1270 原图 >120s，压到 640px 后 4.7s → 板端 max_side≤800；② 长提示偶发空返回/长推理 → 严格短提示 temp 0 重试；③ 中文约束下偶发英文项；④ 并发压测时 llama-server 偶发挂起（环境级）。
 
-1. **分辨率红线**：2160×1270 原图本地推理 >120s 不可用；压到 640px 后 4.7s。→ 板端采集必须 ≤800px（`config.example.yaml` 已写死）。
-2. **空返回 / 长推理**：长提示 + temp 0.2 时模型偶发把 token 烧在推理区、内容区不出 JSON；一次运行中 case3 两连失败。→ `recognize_ingredients()` 内置「严格短提示 + temp 0.0」重试姿态兜底（实测重试后 case3 恢复 100% 覆盖）。
-3. **语言漂移**：中文约束下仍偶发英文项（某次输出 `shaoxing wine, sugar`）；未根除，靠严格重试压制。
-4. **并发抖动**：连续压测/客户端挂起时观察到 llama-server 空闲但请求不返回；评测脚本因此可能中途卡住。属环境级问题，已记录；板端走平台 API 后需复测。
+结论：VLM 只负责识别，菜谱走本地确定性模板检索（实测带图直接生成菜谱会出现英文菜名与步骤错误）。
 
-## 结论与已知限制
+## 3. 板端预筛/本地模型/离线证据（2026-12-21 真板）
 
-- **架构成立的证据**：眼睛（识别）可用且便宜（单次 4–12s），但**不能让 VLM 自由生成菜谱**——实测带图直接生成会出现英文菜名与步骤错误（「西红柿炒蛋」第一步写「煮熟鸡蛋」）。因此技能二定为：VLM 只识别 + 本地模板库检索 + TTS 分步。
-- 识别置信度自报 0.9–1.0 不可信，产品保留「低置信请用户确认」环节。
-- 样本全部来自公开图库，非自家厨房实拍；真实机位准确率待板到后复测（DEMO-SCRIPT D1 验收项）。
+原始文件均在 `data/`：
 
-## 未验证清单（诚实边界 · 对齐 SongBan 被批评点的反向修复，2026-12-18）
+- `board_prefilter_bench.json`：3 轮 × 2 目标、阈值 6.0、静态屏幕场景 → round1 分析 2，round2/3 全复用；
+  `total=6, analyzed=2, skipped=4, save_pct=66.7`。边界：仅静态场景；厨房动态帧跳过率未测。
+- `lan_local_vlm_board.json`：板端真帧 → LAN 本地 MiniCPM-V 4.6，单帧 8.48s；结构化漂移 1 次（stove）；
+  事件链 2 条 ok。边界：单样本，不是均值；不代表板上直接跑模型（板 447MB/avail 210MB/swap0）。
+- `board_offline_failure.json`：MAP 不可达 → 不假报 safe，`判定失败（URLError）`，local_yolo 补人在场字段，链 ok。
+- `board_p0_p1_evidence.json`：以上三项汇总与复现命令。
 
-- 识别样本全部来自公开图库，非自家厨房；真机三态样张（开火/关火/空烧，燃气+电磁）板到 D1–D2 补；
-- 语言漂移未根除（中文约束下偶发英文项），靠严格短提示重试压制；
-- 并行语音负载下的识别往返延迟、复核触发率、帧率/最大帧间隔 = 未测；
-- 每小时 token 与费用 = 未测（按 MAP 计费页核对后回填）；
-- 本表数字均为**本机 llama.cpp**（`MiniCPM-V-4_6-Q4_K_M` @ :8081），**不代表板上 MAP API 数字**，两者分列不混用。
+## 4. MiniCPM-o 板端实测（qa profile，2026-12-21）
 
-## 待真机补测表（板到 D1–D3 回填 · 测量条件必须随数字一起出现）
+条件：松果CAM `maixcam2-943c`（aarch64）；真实 `RealtimeCamera` 帧（约 42KB/帧）；板端 `AudioIO`（AEC subband、mic_duck=0.2）；
+主机 `say -v Tingting -r 125` 播报「这一步煎多久」，上下文「西红柿炒鸡蛋 · 把鸡蛋倒进锅里，中小火煎」。小样本首轮。
 
 | 指标 | 条件 | 实测 |
 |---|---|---|
-| 识别往返延迟 p50/p95 | 松果CAM 板端（aarch64，usb1 直连）→ 官方 MAP MiniCPM-V-4.7-1B，3 张夹具帧，≤800px | p50 **1.29s** / max 1.62s；成功 3/3；覆盖 0.67（英文漂移 1/3 如实记） |
-| 预过滤触发率（低动态帧跳过率） | 帧差预筛 vs 完整推理 | 待填 |
-| 并行语音时帧率 / 最大帧间隔 | o5 通话中跑巡检 | 待填 |
-| unknown 率（双灶三态 ≥3 张/态） | 自家真机位 | 待填 |
-| 小时 token / 费用 | 1 小时真实使用 | 待填 |
-
-## 板上数字采集（一条命令，2026-12-20 新增）
-
-1. 板到 D1 先跑 `python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env --output data/board_evidence.json`，产出 `hostkind=board` 的设备/资源/时钟/MAP 验权证据；
-2. 板上跑 `python3 scripts/review_packet.py --live`（对 `tests/fixtures/` 3 张夹具走官方 MAP 计时，写 `data/map_latency.json`，自动标注 `hostkind=board`），把 p50/max/覆盖抄回上表并删掉对应「待填」；
-3. dev/Mac 上 `--live` 的数字只证明真实 MAP 链路与量级（`docs/REVIEW-PACKET.md` 会标注「非板端」），**不能**填入板上表。
-
-## MiniCPM-o 实时双工板端实测（2026-12-21，qa profile）
-
-条件：松果CAM `maixcam2-943c`（aarch64，qa profile），真实 `RealtimeCamera` 帧（约 42KB/帧）、
-板端预装 `device.o5_vendor.audio_io.AudioIO`（AEC `subband`、`mic_duck=0.2`），
-主机 `say -v Tingting -r 125` 播报「这一步煎多久」，输入上下文为菜谱
-「西红柿炒鸡蛋 · 把鸡蛋倒进锅里，中小火煎」。小样本首轮验收数字，不是统计均值。
-
-| 指标 | 条件 | 实测 |
-|---|---|---|
-| 建连到 `ready` | MAP realtime `MiniCPM-o-4.5-Realtime`，板端 WiFi/USB 网络 | 首轮 **1.3s**；UI 全流程同跑时 **1.79s** |
-| 主机开始播报 → 首段文本 | 含约 1.5s 播报时长；未做声学回声/打断盲测 | 约 **4.2s**（首轮）；UI 全流程约 4s 量级 |
+| 建连到 `ready` | MAP realtime `MiniCPM-o-4.5-Realtime`，板端 WiFi/USB | 首轮 **1.3s**；UI 全流程同跑 **1.79s** |
+| 主机开始播报 → 首段文本 | 含约 1.5s 播报；未做回声/打断盲测 | 约 **4.2s** |
 | 音频输出 | 24k S16 单声道，100ms/分片 | 30 片 / 144000 B ≈ **3.0s** |
-| 麦克风输入 | 1s/unit | 一轮会话 9 units，`mic_healthy` 无报错 |
-| UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸、真实屏幕/相机/ASR/AudioIO | 通过；返回菜谱页并显示「已结束实时问答」 |
-| 回声抑制 / 打断听感 / 真人手指触屏 | 真实厨房外放 + 真人操作 | **待测**（本轮只验证链路与输出分片） |
+| 麦克风输入 | 1s/unit | 一轮 9 units，`mic_healthy` 无报错 |
+| UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸 + 真实屏/相机/ASR/AudioIO | 通过；返回菜谱页并显示「已结束实时问答」 |
+| 回声抑制 / 打断听感 / 真人手指触屏 | 真实厨房外放 + 真人操作 | **未测**（需真实厨房外放与真人盲测；本轮只验证链路与输出分片） |
+
+## 4.1 MiniCPM-o dev 本机实测（Mac，2026-12-21，非板端）
+
+条件：Mac 本机 `llama-omni-server :19080/backend` + MiniCPM-o 4.5 Q4_K_M GGUF；夹具帧 `tests/fixtures/ingredients1.jpg`；
+`FileOmniAudio` 回放 `say -v Tingting -r 170`「西红柿炒鸡蛋，鸡蛋要煎多久？」（16k 单声道 WAV）；上下文同 qa；
+服务已预热（`omni_init` 完成）。本机同时运行 VLM/voice 时数值波动较大，仅记录链路已通与量级，不代表板端性能。
+
+| 指标 | 条件 | 实测 |
+|---|---|---|
+| 建连到 `ready` | dev local `/backend`，预热后 | **4.09s**（另一次空闲时 **1.47s**） |
+| 首段文本 | 从会话开始计，受本机 GPU 并发负载影响 | **16.44s**（空闲首轮 **6.81s**） |
+| 首段音频 | 24k S16，100ms/分片，`FileOmniAudio.play_chunks` | **20.06s**；一轮 **10 片 / 48000 B**（另一次 19 片 / 88320 B） |
+| 文本清理 | local 协议清理裸 `<think>` 标签 | 输出正常「西红柿炒鸡蛋，把鸡蛋倒锅里，中小火煎到熟透就行。」 |
+| 本地人形预筛 | dev `DevPersonProbe(auto)` OpenCV HOG，夹具帧 | **~0.56s**，`available=true person_present=false source=local_cv_mac`；mimic 模式 <1ms |
+| 真实 Mac 麦克风/扬声器双工一轮 | `omni_audio_worker.py` + `~/code/ai/voice-venv` | **未测**（本轮用确定性 WAV 回放验证 text+audio 闭环；真声卡需人工确认权限与设备） |
+
+## 5. 未验证清单（诚实边界）
+
+| 指标 | 条件 | 状态 / 原因 |
+|---|---|---|
+| 真实厨房双灶三态（开火/关火/空烧）unknown 率 | 自家厨房机位、≥3 张/态 | **未测**（当前真机机位为桌面/屏幕场景，板待装入厨房后复测） |
+| 动态厨房帧预筛跳过率 | 真实灶台动态帧、帧差预筛 vs 完整推理 | **未测**（只有静态屏幕场景 66.7% 数据） |
+| 并行语音负载时帧率 / 最大帧间隔 | o5 通话中跑巡检 | **未测**（未做并发压测） |
+| 小时 token / 费用 | 1 小时真实使用 | **未测**（按 MAP 计费页核对后回填） |
+| 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（只有单样本 8.48s 与 1 次结构化漂移） |
+| 真人厨房外放回声/打断 | 真实厨房环境 | **未测**（需真人盲测） |
+
+## 6. 复现入口
+
+```bash
+python3 scripts/review_packet.py --live   # 重新测 MAP 延迟并刷新 data/map_latency.json
+python3 scripts/board_preflight.py        # 板到当天采集 hostkind=board 设备证据
+python3 scripts/claims_lint.py            # 口径守卫
+```

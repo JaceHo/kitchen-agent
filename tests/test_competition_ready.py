@@ -91,6 +91,9 @@ def _valid_claims_texts() -> dict:
                           "不靠 7×24 连续录像换安全；非连续录像。"),
         "docs/SUBMISSION-CHEATSHEET.md": "仅推理帧走 MAP；出网含结构化事件；非连续录像。",
         "docs/PROJECT.md": "判定本地闭环；推理帧经 MAP；出网只有结构化事件。",
+        "docs/LOCAL-MODEL.md": "局域网本地 MiniCPM-V 实测 8.48s。",
+        "docs/JUDGE-QUICKSTART.md": "运行 claims_lint；细节见 LOCAL-MODEL.md。",
+        "docs/MODEL-CONTRIBUTION.md": "本地模型与 MAP 分工；本地模型贡献有证据。",
     }
 
 
@@ -197,7 +200,7 @@ def test_c4_review_packet_dev_gate_and_strict(tmp_path):
     assert "板端 preflight" not in pending
     assert "板上延迟" not in pending
     assert "演示视频" in pending
-    assert "待填" in pending
+    assert "待填" not in pending      # EVAL 已把未测项改为明示原因，不再留占位
     md = out.read_text(encoding="utf-8")
     for needle in ("F1 模型判定驱动动作", "F5 必交材料清单", "W2 可复算数字",
                    "W5 隐私一处不漏", "PENDING", "复现命令"):
