@@ -533,20 +533,30 @@ class BoardVoiceInput:
                 with self._mic_lock:
                     if self._watch_stop.is_set() or self._watch_pause.is_set():
                         continue
-                    rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
-                    rec.volume(100)
-                    while (not self._watch_stop.is_set()
-                           and not self._watch_pause.is_set()):
-                        chunk = rec.record(-1)
-                        if chunk:
-                            with self._ring_lock:
-                                self._watch_ring.extend(chunk)
-                                limit = self._watch_window_bytes * 3
-                                if len(self._watch_ring) > limit:
-                                    del self._watch_ring[:len(self._watch_ring) - limit]
-                        time.sleep(0.02)
+                    rec = None
+                    try:
+                        rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
+                        rec.volume(100)
+                        while (not self._watch_stop.is_set()
+                               and not self._watch_pause.is_set()):
+                            chunk = rec.record(-1)
+                            if chunk:
+                                with self._ring_lock:
+                                    self._watch_ring.extend(chunk)
+                                    limit = self._watch_window_bytes * 3
+                                    if len(self._watch_ring) > limit:
+                                        del self._watch_ring[:len(self._watch_ring) - limit]
+                            time.sleep(0.02)
+                    finally:
+                        # 必须显式释放：局部变量 rec 仍存活时下一次 audio.Recorder()
+                        # 会报 Busy: ai has been initialized（TTS 暂停后恢复即卡死）
+                        rec = None
             except Exception as e:  # noqa: BLE001 — 单轮失败继续录
-                self._watch_error = f"{type(e).__name__}: {e}"
+                msg = f"{type(e).__name__}: {e}"
+                if msg != getattr(self, "_last_rec_err", ""):
+                    self._last_rec_err = msg
+                    print(f"[kitchen] 常驻录音失败：{msg}", file=sys.stderr, flush=True)
+                self._watch_error = msg
                 time.sleep(0.5)
 
     def _watch_loop(self, on_text: Callable[[str], None], step: float) -> None:
@@ -569,7 +579,11 @@ class BoardVoiceInput:
             try:
                 txt = self.transcribe(pcm)
             except Exception as e:  # noqa: BLE001 — 单轮失败继续听
-                self._watch_error = f"{type(e).__name__}: {e}"
+                msg = f"{type(e).__name__}: {e}"
+                if msg != getattr(self, "_last_asr_err", ""):
+                    self._last_asr_err = msg
+                    print(f"[kitchen] 常驻识别失败：{msg}", file=sys.stderr, flush=True)
+                self._watch_error = msg
                 time.sleep(0.5)
                 continue
             if txt and not self._watch_pause.is_set() and not self._watch_stop.is_set():
