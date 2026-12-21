@@ -71,6 +71,10 @@ if [ "$RC" != "0" ]; then
 fi
 
 if [ "$FULL" = "1" ]; then
+  # 一键验证不污染工作区：黄金路径/证据包/preflight 的产物写到临时目录，
+  # 避免 `dev_setup.sh --full` 把已提交的证据文件改成 dirty。
+  VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kitchen-dev-setup.XXXXXX")"
+  trap 'rm -rf "$VERIFY_DIR"' EXIT
   echo "[dev_setup] 全量 pytest"
   KITCHEN_ENV=dev "$PYTEST" tests/ -q || exit 1
   echo "[dev_setup] 用户旅程演示（dev mimic）"
@@ -78,13 +82,18 @@ if [ "$FULL" = "1" ]; then
   echo "[dev_setup] 六角度演示"
   KITCHEN_ENV=dev "$PY" scripts/demo_dev_angles.py || exit 1
   echo "[dev_setup] 黄金路径 + 断网降级 + 证据链"
-  KITCHEN_ENV=dev "$PY" scripts/golden_path_demo.py || exit 1
+  KITCHEN_ENV=dev "$PY" scripts/golden_path_demo.py \
+    --log "$VERIFY_DIR/golden_path.dev.jsonl" \
+    --json "$VERIFY_DIR/golden_path.dev.json" || exit 1
   echo "[dev_setup] 口径守卫（隐私/效果表述 + 菜谱数字一致）"
   KITCHEN_ENV=dev "$PY" scripts/claims_lint.py || exit 1
   echo "[dev_setup] 评审证据包（dev 硬闸 + PENDING 清单）"
-  KITCHEN_ENV=dev "$PY" scripts/review_packet.py || exit 1
+  KITCHEN_ENV=dev "$PY" scripts/review_packet.py \
+    --out "$VERIFY_DIR/REVIEW-PACKET.md" \
+    --log "$VERIFY_DIR/golden_path.review.jsonl" || exit 1
   echo "[dev_setup] 板端 preflight 演练（dev-host：板专属项如实 SKIP）"
-  KITCHEN_ENV=dev "$PY" scripts/board_preflight.py --output data/board_preflight.dev.json || exit 1
+  KITCHEN_ENV=dev "$PY" scripts/board_preflight.py \
+    --output "$VERIFY_DIR/board_preflight.dev.json" || exit 1
 fi
 
 echo "[dev_setup] 完成：Mac mini dev mimic 就绪（退出时自动释放本次拉起的本机服务）"

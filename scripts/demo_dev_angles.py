@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import json
-import multiprocessing as mp
+import subprocess
 import sys
 import tempfile
 import time
@@ -161,8 +161,7 @@ def angle3():
 
 
 # ── 角度4：系统时序（多进程并发落链） ────────────────────────────────
-def _writer(args):
-    path, base, wid = args
+def _writer(path: str, base: float, wid: int) -> int:
     for i in range(25):
         append_event(path, Event(ts=base + i * 0.01, source=f"proc{wid}",
                                  position="kitchen", scene=f"s{i}",
@@ -175,8 +174,29 @@ def angle4():
     with tempfile.TemporaryDirectory() as td:
         log = Path(td) / "concurrent.jsonl"
         base = time.time()
-        with mp.Pool(4) as p:
-            p.map(_writer, [(str(log), base, w) for w in range(4)])
+        # 用独立子进程而不是 multiprocessing.Pool：macOS spawn 在 dev 租约/多服务环境里
+        # 曾出现 SemLock 死锁，导致 `dev_setup.sh --full` 卡在角度4；独立进程既真实
+        # 并发写同一文件，也不依赖 spawn 的锁/文件描述符继承。
+        procs = [
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()),
+                 "--writer", str(log), repr(base), str(wid)],
+                cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                text=True)
+            for wid in range(4)
+        ]
+        errs = []
+        for proc in procs:
+            try:
+                _, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                _, err = proc.communicate()
+                errs.append("timeout")
+            if proc.returncode != 0:
+                errs.append(f"rc={proc.returncode}:{(err or '').strip()[:120]}")
+        if errs:
+            print("  [writer errors] " + " | ".join(errs))
         lines = [json.loads(x) for x in log.read_text().splitlines()]
         check("4 进程 × 25 条并发追加全入链", len(lines) == 100, f"n={len(lines)}")
         check("SHA-256 哈希链复核通过", verify_chain(str(log)).get("ok") is True)
@@ -264,4 +284,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 5 and sys.argv[1] == "--writer":
+        sys.exit(_writer(sys.argv[2], float(sys.argv[3]), int(sys.argv[4])))
     sys.exit(main())

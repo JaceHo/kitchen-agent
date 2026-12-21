@@ -86,7 +86,7 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 当前收集 1129 例（含真模型 e2e，需 :8081）
+pytest tests/ -q                                      # 当前收集 1131 例（含真模型 e2e，需 :8081）
 ./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
 python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md

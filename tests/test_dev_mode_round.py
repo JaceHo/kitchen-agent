@@ -462,3 +462,20 @@ def test_f3_dev_setup_script_is_valid_and_honest():
     assert "--full" in src and "verify_env.py all" in src
     assert "map.env" in src                       # 通过本机私密文件加载，不把 key 字面量放脚本
     assert "sk-live-" not in src                  # 绝无密钥入库
+
+def test_f3_dev_setup_full_verification_artifacts_stay_out_of_worktree():
+    """一键 --full 验证不能把已提交证据文件改成 dirty。"""
+    src = (ROOT / "scripts" / "dev_setup.sh").read_text(encoding="utf-8")
+    assert "mktemp -d" in src and "VERIFY_DIR" in src
+    assert '--out "$VERIFY_DIR/REVIEW-PACKET.md"' in src
+    assert '--log "$VERIFY_DIR/golden_path.review.jsonl"' in src
+    assert '--output "$VERIFY_DIR/board_preflight.dev.json"' in src
+    assert '--log "$VERIFY_DIR/golden_path.dev.jsonl"' in src
+    assert "--output data/board_preflight.dev.json" not in src
+
+
+def test_f3_demo_dev_angles_angle4_uses_independent_writer_processes():
+    """macOS multiprocessing.Pool 在 dev 租约内曾半开卡死；角度4 改用独立子进程。"""
+    src = (ROOT / "scripts" / "demo_dev_angles.py").read_text(encoding="utf-8")
+    assert "import multiprocessing" not in src and "mp.Pool" not in src
+    assert "subprocess.Popen" in src and '"--writer"' in src

@@ -43,7 +43,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 | 本地 MiniCPM 贡献 | `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json`、`docs/LOCAL-MODEL.md` |
 | 预筛降本 | `data/board_prefilter_bench.json`：静态 3 轮×2 目标 → 6→2 次，save 66.7% |
 | 断网失败路径 | `data/board_offline_failure.json`：URLError → 判定失败转人工 + local_yolo 补字段 + chain ok |
-| 全量测试 | `pytest tests/ -q`（当前收集 1129 例） |
+| 全量测试 | `pytest tests/ -q`（当前收集 1131 例） |
 | 口径守卫 | `scripts/claims_lint.py` + `docs/REVIEW-PACKET.md` |
 | 演示脚本 | `docs/DEMO-SCRIPT.md`（唯一 3 分钟版；手机远程确认标为规划中） |
 
