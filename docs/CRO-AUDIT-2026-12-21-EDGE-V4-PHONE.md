@@ -46,11 +46,12 @@
 
 - 新增：`tests/test_cro_v4.py` —— **5 passed**（食材池翻页/原位恢复、做菜计时、巡检确认、
   记录摘要两行、上传页契约与 CRO 钩子）。
-- 相关回归：`test_photo_inbox.py`、`test_pool_ui_flow.py`、`test_board_ui.py`、
-  `test_audit_review.py`、`test_lan_fridge_voice_angles.py`、`test_recipe_voice_casual_angles.py`
-  —— 全部通过（后者两个 ego-browser 文件联测 **12 passed**，真浏览器走完新页面两步上传）。
-- 全量：`pytest -q` → **1099 passed, 11 skipped, 4 failed**；4 个失败均为本机环境前置
-  （子进程缺 PyYAML、`/Users/mm-j/code/ai` SenseVoice 模型缺失），与提交前基线同类，无新增失败。
+- 相关回归（rebase 到 `origin/main eb7cb50` 后）：`test_photo_inbox.py`、`test_pool_ui_flow.py`、
+  `test_board_ui.py`、`test_audit_review.py`、`test_lan_fridge_voice_angles.py`、`test_cro_v4.py`
+  —— **69 passed**（含真 ego-browser 打开 LAN 上传页并走完新页面两步上传）。
+- 全量（同一 rebase 后工作树）：`pytest -q` → **1114 passed, 13 skipped, 9 failed**；9 个失败均为
+  本机环境前置（子进程缺 PyYAML、`/Users/mm-j/code/ai` SenseVoice/VoxCPM 模型缺失、
+  `verify_env dev` 缺本地栈），与改动无关，无新增 UI/上传相关失败。
 - 真实浏览器（ego-browser，390×844 mobile viewport）：
   - 首屏：三步条、拍摄卡、禁用上传按钮、友好状态「已收到 1 张，等板子收图」、历史行正常；
   - 选图：预览出现、步骤 2 高亮、`#b` 可点、提示「已选好照片，点「上传照片」」；
