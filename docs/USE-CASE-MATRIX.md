@@ -116,3 +116,30 @@ python3 -m kitchen.photo_inbox --selftest           # 收件箱自检
 
 live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patrol_and_session`，
 本地 llama.cpp :8081 不在跑时自动 SKIP。
+
+## H · UI 语音/问答/厨房六角度时序（2026-12-21，dev mode）
+
+不是再测单个模块，而是把「用户真实怎么用、功能在哪里互相打架」拆成六个角度；
+全部确定性、不连模型，fake maix 驱动真实 `KitchenUI` + `run_ui_loop`：
+
+| 角度 | 类型 | 覆盖的用户现实 | 测试文件 `tests/test_ui_voice_omni_angles.py` |
+|---|---|---|---|
+| A 厨房计时承诺 | 厨房时序 | 菜谱步骤带计时 → UI 主循环必须 tick 到点播报且只响一次；换一道菜后旧菜计时不得再响 | `test_angle_a_ui_loop_ticks_cook_timer_and_speaks_once` / `test_angle_a_switching_dish_drops_old_cook_timer` |
+| B 做菜中切页 | 用户旅程 | 做菜中语音「开始巡检」→ 巡检页看家 → 计时仍到点 → 语音「菜谱模式」回原菜，步骤不丢、可继续下一步 | `test_angle_b_voice_switch_pages_mid_cook_keeps_step_and_timer` |
+| C 问AI 全屏 | 用户×系统时序 | 做菜中点「问AI」：上下文带菜名/步骤/食材；问答期间旧语音丢弃、计时让路不顺播；退出后恢复、计时补响、本地语音继续生效 | `test_angle_c_omni_pauses_voice_timer_and_restores_cooking` |
+| D 巡检慢任务并发 | 系统时序 | 慢巡检进行中：问AI 被拦（`omni_blocked patrol_running`）；语音仍可切菜谱；后台危险判定收尾的告警/推送不丢失且不抢页面 | `test_angle_d_slow_patrol_blocks_omni_but_voice_switch_and_alert_survive` |
+| E 退出语音收尾 | 系统时序 | 退出时未开始的 TTS backlog 丢弃（`voice_out_dropped`），在播一条不阻塞退出；播报前 pause 监听、结束后 resume | `test_angle_e_exit_drops_pending_tts_backlog_without_blocking` |
+| F 口误/噪声/重复 | 用户时序 | 做菜中 ASR 噪声、否定句、状态询问、重复、连说两次「下一步」：不跳步、不误完成、只推进一次且重复被标记 deduped | `test_angle_f_noise_negation_and_duplicate_do_not_skip_steps` |
+
+本轮新抓并修复的 UI 级缺口：
+1. `run_ui_loop` 从未调用 `ui.cook.tick()` —— 做菜页语音说“计时 5 秒到点叫你”但永远不会响；
+   现主循环周期 tick（omni/手动录音期间让路，退出后按墙钟补响），并落 `cook_timer` 事件。
+2. 实时问答退出边界未清空 `voice_queue` —— 问答期间/停前一瞬到达的本地旧口令会在退出后延迟生效
+   （可能把用户从菜谱页切走）；现在进入错误/结束/点击停止时统一 `_flush_voice_queue()`。
+3. 退出时未播 TTS 仍会继续 backlog；现在退出前清空未开始队列并记 `voice_out_dropped`，正在播的一条自然收尾不阻塞退出。
+
+复跑：
+
+```bash
+python3 -m pytest tests/test_ui_voice_omni_angles.py -q   # 7 例，约 7s
+```

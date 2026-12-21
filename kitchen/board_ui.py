@@ -1106,6 +1106,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     ui.voice_out = _speak
 
+    def _flush_voice_queue() -> None:
+        """丢弃常驻语音队列里的旧文本（进入/退出实时问答边界，避免旧口令延迟生效）。"""
+        if voice_queue is None:
+            return
+        while True:
+            try:
+                voice_queue.get_nowait()
+            except Exception:  # noqa: BLE001 — 队列异常/空都不崩
+                break
+
     def _omni_hint(msg: str) -> None:
         """空闲态也把实时问答结果写回页面状态栏，避免错误只藏在隐藏变量里。"""
         ui.set_status(msg)
@@ -1162,6 +1172,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 err = str(payload.get("error") or "未知错误")
                 was_active = bool(ui.omni_state)
                 ui.omni_state = ""
+                _flush_voice_queue()
                 ui.omni_status = f"实时问答失败：{err[:22]}"
                 _omni_hint(f"实时问答失败：{err[:22]}")
                 if was_active:
@@ -1176,6 +1187,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             elif kind == "stopped":
                 if ui.omni_state:
                     ui.omni_state = ""
+                    _flush_voice_queue()
                     if not str(ui.omni_status).startswith("实时问答失败"):
                         ui.omni_status = "已结束实时问答"
                         _omni_hint("已结束实时问答")
@@ -1414,11 +1426,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if voice_queue is None:
             return
         if ui.omni_state:
-            while True:
-                try:
-                    voice_queue.get_nowait()
-                except Exception:  # noqa: BLE001 — 丢弃实时问答期间的旧语音
-                    break
+            _flush_voice_queue()
             return
         while True:
             try:
@@ -1514,6 +1522,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             break
+        # 厨房计时承诺：主循环周期 tick 做菜会话里的计时器（到点只播报一次，幂等）。
+        # 实时问答/手动录音期间不抢扬声器/麦克风；退出该状态后按真实墙钟补响。
+        if ui.cook is not None and not ui.omni_state and not ui.voice_state:
+            try:
+                due_timers = ui.cook.tick()
+                if due_timers:
+                    _append_ui_event(
+                        ui_log, "cook_timer",
+                        fired=[t.get("at") for t in due_timers
+                               if isinstance(t, dict)])
+            except Exception as e:  # noqa: BLE001 — 脏计时/异常不能打崩 UI 主循环
+                _append_ui_event(ui_log, "cook_timer_error",
+                                 error=f"{type(e).__name__}: {e}"[:120])
         # 巡检完成回收（主线程统一改 state / UI；worker 只做取帧+MVP 判定）
         job = patrol_job
         just_finished = False
@@ -1642,6 +1663,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         print(f"[kitchen] 结束实时问答失败：{type(e).__name__}: {e}",
                               file=__import__("sys").stderr)
                 omni_session["id"] = None
+                _flush_voice_queue()
                 while True:
                     try:
                         omni_events.get_nowait()
@@ -1909,7 +1931,20 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             pass
     ui.voice_out = prev_voice_out
     if voice_out_thread is not None:
+        # 用户已退出：清掉尚未开始的 backlog（不继续播报旧提示），再通知工作线程退出；
+        # 正在播的一条允许自然收尾（不阻塞退出/资源释放）。
+        dropped = 0
+        while True:
+            try:
+                voice_out_q.get_nowait()
+                dropped += 1
+            except queue.Empty:
+                break
+            except Exception:  # noqa: BLE001
+                break
         voice_out_q.put(None)
+        if dropped:
+            _append_ui_event(ui_log, "voice_out_dropped", count=dropped)
     if handoff_req["app"]:
         out = dict(last_report or {})
         out["handoff_app"] = handoff_req["app"]
