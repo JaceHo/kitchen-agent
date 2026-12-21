@@ -164,7 +164,9 @@ def test_ui_report_preview_alert_and_snapshot(tmp_path):
     assert any("灶台明火离人" in t for t in texts)
     assert any("[!] 灶台" in t for t in texts)
     assert c.images, "实拍帧应画进预览"
-    assert c.images[0][2].resized[0] <= 320
+    # 巡检页与菜谱页统一相机优先几何：预览 368×276（57.5% 宽）
+    assert c.images[0][2].resized == (368, 276)
+    assert c.images[0][0:2] == (16, 58)
 
     assert ui.alert_sink("灶台 明火离人 高") is True
     c2 = ui._disp.last
@@ -835,7 +837,8 @@ def test_recipe_ambient_voice_cook_commands_advance_and_speak(tmp_path):
 
     def done():
         return (pushed["repeat"] and q.empty()
-                and ui.cook is not None and ui.cook_idx >= 2)
+                and ui.cook is not None and ui.cook_idx >= 2
+                and any("重复一遍" in s for s in spoken))
 
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True},
@@ -885,3 +888,130 @@ def test_recipe_confirmed_ambient_chatter_does_not_touch_pool(tmp_path):
     assert not any(e["event"] == "voice_added" for e in ev)
     time.sleep(0.05)
     assert spoken == []
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 边端 CRO v2（edge-camera-first-v2）：相机为主视图 / 可读性 / 决策信息 / 防误触
+# ══════════════════════════════════════════════════════════════════════
+
+def test_edge_cro_recipe_rail_shows_decision_info_and_no_redundant_hint(tmp_path):
+    """推荐页窄栏主信息：缺料数量+缺料清单+需要清单；不再放与按钮重复的提示。"""
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["西红柿"], "camera")
+    ui.set_recipe(["西红柿"], [{
+        "name": "西红柿炒鸡蛋", "mins": 10, "needs": ["西红柿", "鸡蛋"],
+        "missing": ["鸡蛋"], "steps": ["切", "炒"],
+    }], "")
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert "缺 1 样" in texts and "鸡蛋" in texts
+    assert "需要" in texts and any("西红柿、鸡蛋" in t for t in texts)
+    assert not any("点下方" in t for t in texts)
+    assert "食材：西红柿" in texts
+
+
+def test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail(tmp_path):
+    """库内 158 道菜全部步骤在实时窄栏/无实时整宽下都不截断；最长 76 字步骤真渲染完整。"""
+    import json
+    from pathlib import Path
+    recipes = json.loads(Path("kitchen/recipes.json").read_text(encoding="utf-8"))["recipes"]
+    assert len(recipes) >= 150
+    for r in recipes:
+        for st in r.get("steps", []):
+            sc, mc, lh, ml = board_ui.fit_reading_layout(
+                str(st), 208, 180, scales=(0.86, 0.80, 0.74, 0.68))
+            assert len(board_ui.board._wrap_text(str(st), mc)) <= ml, (r["name"], st)
+            sc2, mc2, lh2, ml2 = board_ui.fit_reading_layout(
+                str(st), 588, 134, scales=(1.0, 0.94, 0.88, 0.82))
+            assert len(board_ui.board._wrap_text(str(st), mc2)) <= ml2, (r["name"], st)
+
+    long_dish = next(r for r in recipes if r["name"] == "冰糖雪梨")
+    long_step = long_dish["steps"][4]
+    assert len(long_step) >= 70 and long_step.endswith("按照自己喜好来！")
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    dish = {"name": long_dish["name"], "mins": long_dish.get("mins", 30),
+            "needs": list(long_dish.get("needs", [])), "missing": [],
+            "steps": list(long_dish["steps"])}
+    ui.add_ingredients(["雪梨", "枇杷"], "camera")
+    ui.set_recipe(["雪梨", "枇杷"], [dish], frame=str(live))
+    ui.recipe_confirmed = True
+    ui.set_live_frame(str(live), now=1.0)
+    ui.cook_next()
+    for _ in range(4):
+        ui.cook_next()
+    assert ui.cook_step == long_step
+    ui.render()
+    drawn = "".join(t[2] for t in ui._canvas.texts)
+    assert "按照自己喜好来！" in drawn, drawn
+    # 无实时整宽分支同样完整
+    ui.set_live_frame("", now=2.0)
+    ui.live_frame = ""
+    ui.render()
+    drawn_wide = "".join(t[2] for t in ui._canvas.texts)
+    assert "按照自己喜好来！" in drawn_wide, drawn_wide
+
+
+def test_edge_cro_omni_preview_camera_first_and_badge_honest(tmp_path):
+    """omni 实时问答共用主从几何；只有真 live 帧才显示「实时台面」徽标。"""
+    ui, _ = _make_ui(tmp_path)
+    still = tmp_path / "still.jpg"
+    still.write_bytes(b"J")
+    ui.frame_path = str(still)
+    ui.live_frame = ""
+    ui.omni_state = "active"
+    ui.omni_reply = "先热锅再倒油，油热后下鸡蛋。"
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert ui._canvas.images and ui._canvas.images[0][2].resized == (368, 276)
+    assert "实时台面" not in texts, "静态图不得冒充实时台面"
+    assert any(x == 396 and w == 228 for (x, y, w, h, c) in ui._canvas.rects
+               if h >= 120)
+
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    ui.set_live_frame(str(live), now=1.0)
+    ui.render()
+    assert ui._canvas.images[0][2].resized == (368, 276)
+    assert "实时台面" in [t[2] for t in ui._canvas.texts]
+
+
+def test_edge_cro_patrol_live_badge_and_risk_color_bar(tmp_path):
+    """巡检页与菜谱页几何一致：368×276 预览 + 228 窄栏 + 风险左侧色条 + 实时徽标。"""
+    ui, _ = _make_ui(tmp_path)
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    ui.set_live_frame(str(live), now=1.0)
+    ui.risk = "high"
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert ui._canvas.images[0][2].resized == (368, 276)
+    assert (ui._canvas.images[0][0], ui._canvas.images[0][1]) == (16, 58)
+    assert "实时台面" in texts
+    assert any(x == 396 and y == 58 and w == 6 and h == 112
+               for (x, y, w, h, c) in ui._canvas.rects)
+    assert any(x == 396 and w == 228 and h >= 90
+               for (x, y, w, h, c) in ui._canvas.rects)
+
+
+def test_edge_cro_pool_chips_enlarged_and_zero_active_confirm_disabled_look(tmp_path):
+    """食材池 chips 48px 高、名字/来源字号更大；全去掉时确认按钮显示「至少留1样」灰态。"""
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+    ui.pool_confirm = True
+    chips = ui.pool_chip_rects()
+    assert all(h == 48 and w >= 90 for (x, y, w, h) in chips.values()), chips
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert "确认看推荐" in texts
+
+    for name in list(chips):
+        ui.pool.toggle(name)
+    assert ui.pool.active_names() == []
+    ui.render()
+    texts2 = [t[2] for t in ui._canvas.texts]
+    assert "至少留1样" in texts2 and "确认看推荐" not in texts2
