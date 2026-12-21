@@ -1,2 +1,7 @@
 # KitchenAgent · 松果厨房 Agent（松果CAM × MiniCPM 火种计划 S2）
 # 技能一「灶台哨兵」：双模式时序安全盯防；技能二「今晚吃什么」：灶台私厨。
+
+from .http_ssl import ensure_ca_bundle as _ensure_ca_bundle
+
+# 在任何网络请求建立 SSL context 之前兜底 CA bundle（板端默认 verify path 可能缺 cert）
+_ensure_ca_bundle()
