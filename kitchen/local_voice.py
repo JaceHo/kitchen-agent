@@ -32,6 +32,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -121,6 +124,79 @@ def voxcpm2_status(cfg: VoiceConfig | None = None) -> tuple[bool, str]:
 
 class WorkerError(RuntimeError):
     pass
+
+
+class ServiceUnavailable(RuntimeError):
+    """常驻语音服务未运行/不可达时回落本地 worker。"""
+
+
+# 本机 HTTP 服务绝不能被系统 HTTP_PROXY/HTTPS_PROXY 劫持到代理
+_SERVICE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _service_state_file() -> Path:
+    return (Path(os.environ.get("KITCHEN_AI_DIR") or "~/code/ai").expanduser()
+            / "run" / "voice-service.json")
+
+
+def _service_base(cfg: VoiceConfig | None = None) -> str:
+    """返回常驻服务 URL：显式 env 优先；否则 dev 下看 state 文件且 pid 存活。"""
+    if os.environ.get("KITCHEN_VOICE_IN_SERVICE") == "1":
+        return ""  # 服务自身/其 worker 内直接走本地 worker，避免 HTTP 自调用
+    url = (os.environ.get("KITCHEN_VOICE_SERVICE_URL") or "").strip().rstrip("/")
+    if url:
+        return url
+    try:
+        from . import settings
+        if settings.profile() != "dev":
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    try:
+        state = json.loads(_service_state_file().read_text(encoding="utf-8"))
+        pid = int(state.get("pid") or 0)
+        if pid <= 0:
+            return ""
+        os.kill(pid, 0)
+        return str(state.get("url") or "").strip().rstrip("/")
+    except Exception:  # noqa: BLE001 — 无服务/状态坏/pid 已退，回落本地
+        return ""
+
+
+def _service_json(path: str, payload: dict | None = None, *,
+                  timeout: float = 5.0, base: str = "") -> dict:
+    base = (base or _service_base() or "").rstrip("/")
+    if not base:
+        raise ServiceUnavailable("voice service 未运行")
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(
+        base + path, data=data, headers=headers,
+        method="GET" if payload is None else "POST")
+    try:
+        with _SERVICE_OPENER.open(req, timeout=max(0.5, float(timeout))) as resp:
+            raw = resp.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "ignore")
+        try:
+            msg = str((json.loads(body) or {}).get("error") or body)
+        except Exception:  # noqa: BLE001
+            msg = body
+        raise WorkerError(f"voice service HTTP {e.code}: {msg}") from e
+    except Exception as e:  # noqa: BLE001 — 连不上/超时：调用方决定是否回落
+        raise ServiceUnavailable(f"{type(e).__name__}: {e}") from e
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise WorkerError(f"voice service 返回非 JSON：{raw[:120]}") from e
+    if not isinstance(obj, dict):
+        raise WorkerError("voice service 返回非对象 JSON")
+    if obj.get("ok") is False:
+        raise WorkerError(str(obj.get("error") or "voice service 失败"))
+    return obj
 
 
 class PersistentWorker:
@@ -342,6 +418,14 @@ def asr_transcribe_wav(path: str | Path, *, cfg: VoiceConfig | None = None,
     ok, detail = sensevoice_status(cfg)
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
+    base = _service_base(cfg)
+    if base:
+        try:
+            resp = _service_json("/asr/transcribe_wav", {"wav": str(path)},
+                                 timeout=float(timeout) + 5.0, base=base)
+            return str(resp.get("text") or "").strip()
+        except ServiceUnavailable as e:
+            print(f"[kitchen] voice service 不可用，回落本地 ASR：{e}", file=sys.stderr)
     resp = _get_worker("asr", cfg).request(
         {"cmd": "transcribe_wav", "wav": str(path)}, timeout=timeout)
     return str(resp.get("text") or "").strip()
@@ -355,6 +439,17 @@ def asr_transcribe_pcm(pcm: bytes, *, cfg: VoiceConfig | None = None,
     ok, detail = sensevoice_status(cfg)
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
+    base = _service_base(cfg)
+    if base:
+        try:
+            resp = _service_json(
+                "/asr/transcribe_pcm",
+                {"pcm16_b64": base64.b64encode(bytes(pcm)).decode(),
+                 "sample_rate": int(sample_rate)},
+                timeout=float(timeout) + 5.0, base=base)
+            return str(resp.get("text") or "").strip()
+        except ServiceUnavailable as e:
+            print(f"[kitchen] voice service 不可用，回落本地 ASR：{e}", file=sys.stderr)
     resp = _get_worker("asr", cfg).request(
         {"cmd": "transcribe_pcm",
          "pcm16_b64": base64.b64encode(bytes(pcm)).decode(),
@@ -369,6 +464,14 @@ def asr_record_pcm(seconds: float = 4.0, *, cfg: VoiceConfig | None = None,
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
     to = float(timeout if timeout is not None else max(15.0, float(seconds) + 30.0))
+    base = _service_base(cfg)
+    if base:
+        try:
+            resp = _service_json("/asr/record", {"seconds": float(seconds)},
+                                 timeout=to + 5.0, base=base)
+            return base64.b64decode(str(resp.get("pcm16_b64") or ""))
+        except ServiceUnavailable as e:
+            print(f"[kitchen] voice service 不可用，回落本地录音：{e}", file=sys.stderr)
     resp = _get_worker("asr", cfg).request(
         {"cmd": "record", "seconds": float(seconds)}, timeout=to)
     return base64.b64decode(str(resp.get("pcm16_b64") or ""))
@@ -389,6 +492,19 @@ def synthesize_speech_local(text: str, out_wav: str | Path, *,
                else os.environ.get("KITCHEN_VOXCPM_TIMEOUT", "300"))
     out = Path(out_wav)
     out.parent.mkdir(parents=True, exist_ok=True)
+    base = _service_base(cfg)
+    if base:
+        try:
+            resp = _service_json(
+                "/tts/speak",
+                {"text": text, "out_wav": str(out),
+                 "timesteps": int(timesteps or cfg.timesteps)},
+                timeout=to + 5.0, base=base)
+            if not out.exists() or out.stat().st_size < 44:
+                raise WorkerError(f"voice service 未写出有效 WAV：{out}")
+            return str(resp.get("wav") or out)
+        except ServiceUnavailable as e:
+            print(f"[kitchen] voice service 不可用，回落本地 TTS：{e}", file=sys.stderr)
     resp = _get_worker("tts", cfg).request(
         {"cmd": "speak", "text": text, "out_wav": str(out),
          "timesteps": int(timesteps or cfg.timesteps)}, timeout=to)
@@ -432,6 +548,16 @@ def make_local_voice_sink(*, tmp_dir: str | None = None,
 def preload_tts_async(cfg: VoiceConfig | None = None) -> threading.Thread:
     """后台预加载 VoxCPM2（约 20s+），不阻塞 UI 启动。"""
     cfg = cfg or voice_config()
+    base = _service_base(cfg)
+    if base:
+        try:
+            _service_json("/health", None, timeout=2.0, base=base)
+            t = threading.Thread(target=lambda: None,
+                                 name="kitchen-tts-preload-service", daemon=True)
+            t.start()
+            return t
+        except ServiceUnavailable:
+            pass
 
     def _run() -> None:
         try:
@@ -503,6 +629,22 @@ class LocalVoiceInput:
     def warmup_sync(self) -> bool:
         if self._ready:
             return True
+        base = _service_base(self._cfg)
+        if base:
+            try:
+                health = _service_json("/health", None, timeout=2.0, base=base)
+                asr = health.get("asr") or {}
+                if asr.get("ready"):
+                    self._error = ""
+                    self._ready = True
+                    return True
+                state = str(asr.get("state") or "")
+                if state:
+                    self._error = (str(asr.get("error") or "") if state == "error"
+                                   else f"voice service ASR {state}")
+                    return False
+            except ServiceUnavailable:
+                pass
         ok, detail = sensevoice_status(self._cfg)
         if not ok:
             self._error = detail
@@ -634,6 +776,14 @@ def status_dict() -> dict:
     cfg = voice_config()
     asr_ok, asr_detail = sensevoice_status(cfg)
     tts_ok, tts_detail = voxcpm2_status(cfg)
+    service: dict = {"url": _service_base(cfg), "running": False}
+    if service["url"]:
+        try:
+            service["health"] = _service_json("/health", None, timeout=1.5,
+                                              base=service["url"])
+            service["running"] = True
+        except Exception as e:  # noqa: BLE001
+            service["error"] = f"{type(e).__name__}: {e}"
     return {
         "python": str(cfg.python),
         "sensevoice_dir": str(cfg.sensevoice_dir),
@@ -642,6 +792,7 @@ def status_dict() -> dict:
         "device": cfg.device,
         "sensevoice": {"ready": asr_ok, "detail": asr_detail},
         "voxcpm2": {"ready": tts_ok, "detail": tts_detail},
+        "service": service,
     }
 
 
@@ -685,7 +836,11 @@ def main(argv: list[str] | None = None) -> int:
             info = sf.info(wav)
             dur = info.duration
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                with wave.open(str(wav), "rb") as wf:
+                    dur = wf.getnframes() / float(wf.getframerate() or 1)
+            except Exception:  # noqa: BLE001
+                pass
         print(json.dumps({"wav": wav, "seconds": round(dur, 2),
                           "elapsed": round(time.time() - t0, 2)},
                          ensure_ascii=False))
