@@ -1,13 +1,13 @@
 # 评审证据包 · REVIEW-PACKET（dev 实跑生成）
 
-> 生成：2026-12-20T21:54:53+08:00 · commit `0dea33f`（working tree dirty） · host=dev · 闸门：**PASS**
+> 生成：2026-12-21T15:16:35+08:00 · commit `daba197`（working tree dirty） · host=dev · 闸门：**PASS**
 > 用途：把《COMPETITION-LOSS-AUDIT-2026-12-20》的 F1–F6 / W1–W6 逐条对到可复算证据。
 > 边界：本文件由 Mac dev 环境生成；标 PENDING 的项**必须**板到后在板上闭环，不能用 dev 冒充。
 
 ## 0. 一眼结论
 
 - 硬闸失败：0 项
-- 待闭环 PENDING：2 项 — `docs/EVAL.md` 仍有 5 处「待填」；演示视频文件（≤3 分钟，必须含板端实拍画面与判定的动作落地）
+- 待闭环 PENDING：1 项 — 演示视频文件（≤3 分钟，必须含板端实拍画面与判定的动作落地）
 - 警告：0 项
 
 ## 1. 初审硬闸 F1–F6 对照
@@ -15,18 +15,18 @@
 | 防线 | 证据（本包/脚本可复算） | 状态 |
 |---|---|---|
 | F1 模型判定驱动动作（非 API 换皮） | 黄金路径：away 灶热 → `risk=danger`，实际动作 `['log_only', 'push', 'screen_alert', 'voice_callout']`（push×2，voice×2）；事件行 `actions` 字段可回放 | PASS |
-| F2 硬件参与 + 材料可复现 | commit `0dea33f`；pytest 收集 813 例；`./scripts/dev_setup.sh --full` 一键复跑；板端证据=**已采**（`data/board_evidence.json`，hostkind=board） | PASS(dev+board) |
+| F2 硬件参与 + 材料可复现 | commit `daba197`；pytest 收集 1129 例；`./scripts/dev_setup.sh --full` 一键复跑；板端证据=**已采**（`data/board_evidence.json`，hostkind=board） | PASS(dev+board) |
 | F3 一条故事线走通 | 盘点 `['西红柿', '鸡蛋', '土豆']` → 推荐 `西红柿炒鸡蛋`（2人份/4步）→ 计时 1/1 → 离家 danger → 断网 unknown → 折返 safe → 简报 | PASS |
 | F4 失败路径 / 证据链 | 断网事件「灶台判定失败转人工」(未知) 动作 ['log_only']；链校验 ok=True count=9 | PASS |
 | F5 必交材料清单 | 必查文件 20/20；板上证据已采；视频PENDING | PASS |
-| F6 口径一致性 | claims_lint 9 个对外文件、违规 0 条（隐私精确版 + 禁绝对化） | PASS |
+| F6 口径一致性 | claims_lint 12 个对外文件、违规 0 条（隐私精确版 + 禁绝对化） | PASS |
 
 ## 2. 终评胜负手 W1–W6 对照
 
 | 胜负手 | 本包里的落点 | 状态 |
 |---|---|---|
 | W1 一句机制主张 | 判定本地闭环 + 证据哈希链 + 告警分级动作（§1 F1 行即机制证据） | PASS |
-| W2 可复算数字 | 菜谱 158 道，池覆盖 82/82（ratio 1.0，pass=True）；pytest 813 例；板上延迟 p50=1.29s / max=1.62s（3/3 成功） | PASS(dev+board) |
+| W2 可复算数字 | 菜谱 158 道，池覆盖 82/82（ratio 1.0，pass=True）；pytest 1129 例；板上延迟 p50=1.29s / max=1.62s（3/3 成功） | PASS(dev+board) |
 | W3 10 分钟故事 | 黄金路径脚本 + `docs/DEMO-SCRIPT.md`；视频 PENDING | PASS(dev)/PENDING |
 | W4 传播钩子 | `docs/PITCH.md` / `docs/STRATEGY-DISTRIBUTION.md` | PASS |
 | W5 隐私一处不漏 | claims_lint ok=True；隐私精确版见 `docs/PITCH.md` §0.1 | PASS |
@@ -34,7 +34,7 @@
 
 ## 3. 实测数字（dev）
 
-- 测试：pytest 收集 **813** 例；黄金路径日志 9 条事件，SHA-256 链 ok=True
+- 测试：pytest 收集 **1129** 例；黄金路径日志 9 条事件，SHA-256 链 ok=True
 - 菜谱：158 道；常见食材池覆盖 82/82 (1.0)；underused=[]
 - 简报输出：今天厨房巡检9次，有2次需要留意：明火离人、灶台判定失败转人工、风险danger：离家无人看管，灶台热度0.95。详情已发到手机。
 - MAP `--live` 实测（板端；MiniCPM-V-4.7-1B @ https://api.modelbest.cn/v1）：API 成功 3/3，p50=1.29s，max=1.62s，平均覆盖=0.67
@@ -50,19 +50,18 @@
 
 | # | 事件（hazard） | 置信 | 实际执行动作 | hash8 |
 |---|---|---|---|---|
-| 1 | 明火离人 | 高 | `['screen_alert', 'voice_callout', 'push']` | `98ff0706` |
-| 2 |  | 低 | `['log_only']` | `9db9528b` |
-| 3 |  | 低 | `['log_only']` | `f6629111` |
-| 4 | 风险danger：离家无人看管，灶台热度0.95 | 高 | `['screen_alert', 'voice_callout', 'push']` | `593de9a8` |
-| 5 | 灶台判定失败转人工 | 未知 | `['log_only']` | `f82faa4e` |
-| 6 |  | 低 | `['log_only']` | `9080a7cd` |
-| 7 |  | 低 | `['log_only']` | `9cd941f7` |
-| 8 |  | 低 | `['log_only']` | `95d46a11` |
-| 9 | 风险解除（原danger） | 中 | `['log_only']` | `5c519eca` |
+| 1 | 明火离人 | 高 | `['screen_alert', 'voice_callout', 'push']` | `3b754338` |
+| 2 |  | 低 | `['log_only']` | `cb32596c` |
+| 3 |  | 低 | `['log_only']` | `59e9f457` |
+| 4 | 风险danger：离家无人看管，灶台热度0.95 | 高 | `['screen_alert', 'voice_callout', 'push']` | `9088e132` |
+| 5 | 灶台判定失败转人工 | 未知 | `['log_only']` | `af060f07` |
+| 6 |  | 低 | `['log_only']` | `a4128d57` |
+| 7 |  | 低 | `['log_only']` | `900bfaac` |
+| 8 |  | 低 | `['log_only']` | `7657de2c` |
+| 9 | 风险解除（原danger） | 中 | `['log_only']` | `8b821cbd` |
 
 ## 5. 仍需板端 / 人工闭环（PENDING）
 
-- [ ] `docs/EVAL.md` 仍有 5 处「待填」
 - [ ] 演示视频文件（≤3 分钟，必须含板端实拍画面与判定的动作落地）
 
 ## 6. 复现命令
