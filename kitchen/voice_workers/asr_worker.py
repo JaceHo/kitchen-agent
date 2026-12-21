@@ -111,8 +111,12 @@ def main() -> int:
                 import sounddevice as sd  # 懒导入：没有麦克风的测试机不影响 ASR
                 seconds = max(0.2, float(req.get("seconds") or 4.0))
                 sr = int(req.get("sample_rate") or 16000)
-                data = sd.rec(int(seconds * sr), samplerate=sr, channels=1,
-                              dtype="int16")
+                rec_kwargs = dict(samplerate=sr, channels=1, dtype="int16")
+                device = req.get("device")
+                if device not in (None, ""):
+                    rec_kwargs["device"] = (int(device) if str(device).isdigit()
+                                           else str(device))
+                data = sd.rec(int(seconds * sr), **rec_kwargs)
                 sd.wait()
                 pcm = np.asarray(data, dtype="<i2").tobytes()
                 emit({"id": rid, "ok": True, "pcm16_b64": base64.b64encode(pcm).decode(),

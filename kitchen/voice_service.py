@@ -194,8 +194,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "text": text})
             elif path == "/asr/record":
                 seconds = float(body.get("seconds") or 4.0)
-                pcm = lv.asr_record_pcm(seconds, cfg=cfg,
-                                        timeout=body.get("timeout"))
+                rec_kwargs = {"cfg": cfg, "timeout": body.get("timeout")}
+                device = body.get("device")
+                if device not in (None, ""):
+                    rec_kwargs["device"] = device
+                pcm = lv.asr_record_pcm(seconds, **rec_kwargs)
                 self._send_json(200, {
                     "ok": True,
                     "pcm16_b64": base64.b64encode(pcm).decode("ascii"),

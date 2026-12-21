@@ -48,6 +48,15 @@ python3 -m kitchen.local_voice tts "灶台有明火，请马上关火。" --out 
 python3 -m kitchen.local_voice selftest
 ```
 
+  声学设备指定（dev；默认不设时 `LocalVoiceInput` 用系统默认麦克风，`play_wav_mac` 用 afplay）：
+
+```bash
+export KITCHEN_VOICE_OUTPUT_DEVICE="Mac mini Speakers"       # play_wav_mac → scripts/dev_audio_loop.py 指定输出
+export KITCHEN_VOICE_INPUT_DEVICE="UGREEN USB MIC-CM564"    # asr_record_pcm worker sd.rec 指定输入
+~/code/ai/voice-venv/bin/python scripts/dev_audio_loop.py devices   # 列设备名/索引
+python3 -m pytest tests/test_hardware_dev_angles.py -q      # 真扬声器↔USB 麦六角度（约 47s；缺硬件自动 skip）
+```
+
   dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。
 - 不能替代实机验收：AX630C/NPU 性能、1GB/4GB 内存余量、MaixPy 摄像头 `close()`/AX_POOL、设备独占与 busy 锁、2.4" 触摸屏、双麦/AEC、CPM Harness/o5 全双工、Wi-Fi/OTA 物理时序。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §3。
 - prod 是冻结镜像：不注入 `MAP_API_BASE`/`MAP_MODEL` 会直接拒绝启动（不冒充 dev 本地端点）；评审前 `verify_env.py prod` 校验阈值/state/文案锁。

@@ -10,6 +10,8 @@
     KITCHEN_VOXCPM2_DIR    默认 ~/code/ai/voxcpm2
     KITCHEN_VOXCPM_TIMESTEPS 默认 4（dev 速度优先；质量可调 6–10）
     KITCHEN_VOXCPM_DEVICE  默认 auto（Apple Silicon 优先 mps，失败可显式 cpu）
+    KITCHEN_VOICE_INPUT_DEVICE   可选，录音设备名/索引（如 "UGREEN USB MIC-CM564"）
+    KITCHEN_VOICE_OUTPUT_DEVICE  可选，播放设备名/索引（如 "Mac mini Speakers"）
   也可用 env/dev.yaml 的 voice: 段覆盖。
 - 只服务 dev；qa/prod 仍走板端 SenseVoice + MAP API，不受本模块影响。
 
@@ -522,22 +524,28 @@ def asr_transcribe_pcm(pcm: bytes, *, cfg: VoiceConfig | None = None,
 
 
 def asr_record_pcm(seconds: float = 4.0, *, cfg: VoiceConfig | None = None,
-                   timeout: float | None = None) -> bytes:
+                   timeout: float | None = None,
+                   device: str | int | None = None) -> bytes:
     cfg = cfg or voice_config()
     ok, detail = sensevoice_status(cfg)
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
     to = float(timeout if timeout is not None else max(15.0, float(seconds) + 30.0))
+    dev = (device if device not in (None, "")
+           else os.environ.get("KITCHEN_VOICE_INPUT_DEVICE"))
+    payload = {"seconds": float(seconds)}
+    if dev not in (None, ""):
+        payload["device"] = dev
     base = _service_base_or_autostart(cfg)
     if base:
         try:
-            resp = _service_json("/asr/record", {"seconds": float(seconds)},
-                                 timeout=to + 5.0, base=base)
+            resp = _service_json("/asr/record", payload, timeout=to + 5.0,
+                                 base=base)
             return base64.b64decode(str(resp.get("pcm16_b64") or ""))
         except ServiceUnavailable as e:
             print(f"[kitchen] voice service 不可用，回落本地录音：{e}", file=sys.stderr)
-    resp = _get_worker("asr", cfg).request(
-        {"cmd": "record", "seconds": float(seconds)}, timeout=to)
+    req = {"cmd": "record", **payload}
+    resp = _get_worker("asr", cfg).request(req, timeout=to)
     return base64.b64decode(str(resp.get("pcm16_b64") or ""))
 
 
@@ -577,8 +585,33 @@ def synthesize_speech_local(text: str, out_wav: str | Path, *,
     return str(out)
 
 
-def play_wav_mac(path: str | Path, *, timeout: float = 120.0) -> bool:
-    """Mac 本机播放 WAV（afplay）；失败返回 False 不伪装已执行。"""
+def play_wav_mac(path: str | Path, *, timeout: float = 120.0,
+                 device: str | int | None = None) -> bool:
+    """Mac 本机播放 WAV；默认 afplay，可用 KITCHEN_VOICE_OUTPUT_DEVICE 指定设备。
+
+    指定设备时走 scripts/dev_audio_loop.py（sounddevice/PortAudio，支持
+    "Mac mini Speakers" / USB 声卡），避免 afplay 跟随系统默认输出跑到虚拟声卡。
+    失败返回 False 不伪装已执行。
+    """
+    dev = (device if device not in (None, "")
+           else os.environ.get("KITCHEN_VOICE_OUTPUT_DEVICE"))
+    if dev not in (None, ""):
+        helper = ROOT / "scripts" / "dev_audio_loop.py"
+        try:
+            cfg = voice_config()
+            proc = subprocess.run(
+                [str(cfg.python), str(helper), "play", "--wav", str(path),
+                 "--out-device", str(dev)],
+                timeout=timeout, capture_output=True)
+            if proc.returncode != 0:
+                err = proc.stderr.decode("utf-8", "ignore")[:200]
+                print(f"[kitchen] 指定设备播放失败 rc={proc.returncode}：{err}",
+                      file=sys.stderr)
+            return proc.returncode == 0
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 指定设备播放失败：{type(e).__name__}: {e}",
+                  file=sys.stderr)
+            return False
     try:
         proc = subprocess.run(["afplay", str(path)], timeout=timeout,
                               capture_output=True)

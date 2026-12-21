@@ -194,3 +194,51 @@ def test_cli_status_runs_and_reports_json():
     data = json.loads(r.stdout)
     assert data["sensevoice"]["ready"] is True
     assert data["voxcpm2"]["ready"] is True
+
+def test_record_pcm_forwards_input_device_env_and_arg(monkeypatch):
+    import base64
+    monkeypatch.setattr(lv, "sensevoice_status", lambda c=None: (True, "ok"))
+    monkeypatch.setattr(lv, "_service_base_or_autostart", lambda c=None: "")
+    monkeypatch.setenv("KITCHEN_VOICE_INPUT_DEVICE", "UGREEN USB MIC-CM564")
+    reqs = []
+
+    class _W:
+        def request(self, req, timeout=60.0):
+            reqs.append(dict(req))
+            return {"pcm16_b64": base64.b64encode(b"\0" * 3200).decode()}
+
+    monkeypatch.setattr(lv, "_get_worker", lambda kind, c=None: _W())
+    assert len(lv.asr_record_pcm(1.0)) == 3200
+    assert reqs[-1]["cmd"] == "record" and reqs[-1]["device"] == "UGREEN USB MIC-CM564"
+    # 显式参数优先于环境变量（按索引指定）
+    lv.asr_record_pcm(1.0, device=2)
+    assert reqs[-1]["device"] == 2
+
+
+def test_play_wav_mac_explicit_output_device_uses_dev_audio_loop(tmp_path, monkeypatch):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"RIFF" + b"\0" * 64)
+    calls = []
+
+    class _P:
+        returncode = 0
+        stderr = b""
+
+    def fake_run(cmd, **kw):
+        calls.append((list(cmd), kw))
+        return _P()
+
+    monkeypatch.setattr(lv.subprocess, "run", fake_run)
+    monkeypatch.setenv("KITCHEN_VOICE_OUTPUT_DEVICE", "Mac Mini Speakers")
+    assert lv.play_wav_mac(wav, timeout=7) is True
+    cmd, kw = calls[-1]
+    assert cmd[1].endswith("scripts/dev_audio_loop.py"), cmd
+    assert cmd[2:] == ["play", "--wav", str(wav), "--out-device", "Mac Mini Speakers"]
+    assert kw.get("timeout") == 7
+
+    # 未指定设备时保持旧 afplay 行为
+    monkeypatch.delenv("KITCHEN_VOICE_OUTPUT_DEVICE", raising=False)
+    calls.clear()
+    # 重新调用真实函数（它读取 env 后走 afplay）
+    assert lv.play_wav_mac(wav, timeout=7) is True
+    assert calls[-1][0] == ["afplay", str(wav)]
