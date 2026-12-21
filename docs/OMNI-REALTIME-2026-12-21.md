@@ -74,7 +74,11 @@
 - **真板 P0 交接实测与修复**：通过 launcher 子进程探针触发 `switch_app` 时，launcher
   确实拉起 `/maixapp/apps/map_omni_cam2/main.py`；同时实测官方进程环境**没有**
   `MODELBEST_API_KEY`/`MAP_API_KEY`，且板端未绑定设备 → 原直连方式会停在绑定页。
-  已补 start_param 凭据桥接（见上）；部署后复测官方进程环境含 key、可正常初始化。
+  已补 start_param 凭据桥接（见上）并部署复测：launcher 子进程调用 `switch_app` 后，
+  launcher 以 `start_param="omni_handoff:map_omni_cam2"` 拉起
+  `/maixapp/apps/kitchen_agent/main.py`，进程进入官方 `map.cam2`（日志出现
+  `map.cam2 INFO update check skipped`，无绑定扫码相机 fd）；官方
+  `map_demos.config.has_credentials()` 在未注入 key 时为 `False`、按桥接注入后为 `True`。
 
 尚未在真板完成的验证（不夸大）：
 
