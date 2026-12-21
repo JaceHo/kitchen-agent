@@ -876,6 +876,61 @@ class CookSession:
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
     @_locked
+    def timer_view(self, now: float | None = None) -> dict | None:
+        """当前步骤的计时器可视化状态（边端 UI 倒计时/到点提示用，不触发播报）。
+
+        返回 None 表示当前步没有计时；有计时时：
+        - state="idle"    尚未挂锚（还没开始计时）
+        - state="running" remaining 为剩余秒数（向上取整由 UI 负责）
+        - state="due"     已到点但 tick 还没播报
+        - state="fired"   已经播报过（tick 幂等标记）
+        """
+        if self.done:
+            return None
+        cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        if not cur:
+            return None
+        # 同一步有多个计时器时优先展示还没响过、剩余最短的那个
+        parsed_now = _clean_clock(now)
+        if parsed_now is not None:
+            now = parsed_now
+        elif self._t0 is not None and self._t0_synthetic:
+            now = self._t0
+        else:
+            import time as _t
+            now = _t.time()
+        best = None
+        for t in cur:
+            at = int(t["at"])
+            sec = float(t["sec"])
+            if at in self._fired:
+                item = {"at": at, "sec": sec, "state": "fired",
+                        "remaining": 0.0, "count": len(cur)}
+            elif self._t0 is None or at not in self._armed_at:
+                item = {"at": at, "sec": sec, "state": "idle",
+                        "remaining": None, "count": len(cur)}
+            else:
+                remain = self._t0 + self._armed_at[at] + sec - now
+                if remain <= 0:
+                    item = {"at": at, "sec": sec, "state": "due",
+                            "remaining": 0.0, "count": len(cur)}
+                else:
+                    item = {"at": at, "sec": sec, "state": "running",
+                            "remaining": remain, "count": len(cur)}
+            if best is None:
+                best = item
+                continue
+            order = {"running": 0, "due": 1, "idle": 2, "fired": 3}
+            if order.get(item["state"], 9) < order.get(best["state"], 9):
+                best = item
+            elif (item["state"] == best["state"] == "running"
+                  and item["remaining"] is not None
+                  and best["remaining"] is not None
+                  and item["remaining"] < best["remaining"]):
+                best = item
+        return best
+
+    @_locked
     def tick(self, now: float | None = None) -> list[dict]:
         """系统时序接口（探针 J3）：调度循环周期调用，到点计时器在此发声。
 

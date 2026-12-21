@@ -52,67 +52,296 @@ REASON_ZH = {
 # 无外部依赖、无鉴权（仅可信局域网 / --lan），不承载敏感数据。
 UPLOAD_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f6f8">
 <title>补拍上传</title><style>
-body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:20px;background:#f5f6f8;color:#18181b}
-h1{font-size:19px;margin:0 0 8px}p{font-size:13px;line-height:1.6;color:#52525b;margin:0 0 16px}
-.card{background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:18px;margin-bottom:14px}
-input[type=file]{width:100%;font-size:13px;padding:12px;border:1px dashed #a1a1aa;border-radius:8px}
-button{width:100%;min-height:50px;font-size:16px;border:0;border-radius:10px;background:#2563eb;color:#fff;margin-top:14px}
-button:disabled{background:#a1a1aa}
-#msg{font-size:14px;margin-top:12px;min-height:20px}.ok{color:#15803d}.err{color:#b91c1c}
-code{font-size:12px;background:#f4f4f5;padding:2px 5px;border-radius:4px}
+:root{--bg:#f4f6f8;--card:#fff;--ink:#14181f;--muted:#5f6b7a;--line:#e3e8ee;
+  --accent:#0f8f7b;--ok:#15803d;--err:#b91c1c;--soft:#f1f5f9}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{font-family:system-ui,-apple-system,"PingFang SC",sans-serif;margin:0 auto;max-width:640px;
+  padding:max(16px,env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));
+  background:var(--bg);color:var(--ink);font-size:16px;line-height:1.55}
+.hero{padding:4px 2px 12px}
+.eyebrow{font-size:12px;letter-spacing:.08em;color:var(--accent);font-weight:700;margin:0 0 4px}
+h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em}
+.lead{margin:0;color:var(--muted);font-size:14px}
+.steps{display:flex;gap:6px;list-style:none;padding:0;margin:14px 0 4px;font-size:12px;color:var(--muted)}
+.steps li{flex:1;background:#e9eef3;border-radius:10px;padding:8px 5px;text-align:center;
+  line-height:1.35;min-height:44px;display:flex;align-items:center;justify-content:center}
+.steps li b{display:inline-block;width:18px;height:18px;line-height:18px;border-radius:50%;
+  background:#aab6c4;color:#fff;margin-right:4px;font-size:11px;text-align:center;flex:0 0 auto}
+.steps li.on{background:#e6f6f2;color:#0b6b5d;font-weight:700}
+.steps li.on b{background:var(--accent)}
+.steps li.done{background:#ecfdf3;color:var(--ok)}
+.steps li.done b{background:var(--ok)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;
+  margin-bottom:12px;box-shadow:0 2px 8px rgba(15,23,42,.04)}
+.card h2{font-size:15px;margin:0 0 10px;display:flex;justify-content:space-between;
+  align-items:center;gap:8px}
+.card h2 small{font-weight:400;color:var(--muted);font-size:12px}
+#f{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.shot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  width:100%;min-height:120px;border:2px dashed #94a3b8;border-radius:14px;background:var(--soft);
+  color:var(--ink);cursor:pointer;text-align:center;padding:14px;user-select:none}
+.shot:active{transform:scale(.995);background:#e8eef5}
+.shot svg{width:34px;height:34px;stroke:var(--accent);fill:none;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round}
+.shot .t{font-size:17px;font-weight:700}
+.shot .s{font-size:12px;color:var(--muted)}
+#prevWrap{display:none;gap:12px;align-items:center;margin-top:12px;background:var(--soft);
+  border-radius:12px;padding:8px}
+#prev{width:88px;height:88px;object-fit:cover;border-radius:10px;background:#dbe3ec;flex:0 0 auto}
+.fmeta{flex:1;min-width:0;font-size:12px;color:var(--muted);word-break:break-all}
+.fmeta b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+.mini{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 10px;
+  font-size:12px;color:var(--ink);min-height:44px;cursor:pointer}
+button.primary{width:100%;min-height:56px;font-size:17px;font-weight:700;border:0;
+  border-radius:12px;background:var(--accent);color:#fff;margin-top:12px;cursor:pointer}
+button.primary:disabled{background:#a8b3c1;cursor:not-allowed}
+button.primary:active:not(:disabled){filter:brightness(.94)}
+#msg{font-size:14px;margin-top:12px;min-height:22px;line-height:1.45;font-weight:600}
+.ok{color:var(--ok)}.err{color:var(--err)}
+#done{display:none;margin-top:12px;background:#ecfdf3;border:1px solid #a7e3c4;
+  border-radius:12px;padding:12px}
+#done .hd{font-size:16px;font-weight:700;color:#166534;margin-bottom:4px}
+#done p{margin:0 0 10px;font-size:13px;color:#166534}
+#again{width:100%;min-height:46px;border:1px solid #86d3ac;background:#fff;color:#166534;
+  border-radius:10px;font-size:14px;font-weight:600;cursor:pointer}
+.status-main{font-size:17px;font-weight:700;margin:0 0 4px}
+.status-sub{font-size:13px;color:var(--muted);margin:0}
+details{margin-top:10px;font-size:12px;color:var(--muted)}
+summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
+#hist{display:flex;flex-direction:column;gap:8px}
+.hist-row{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;background:var(--soft)}
+.hist-row img,.hist-ph{width:64px;height:64px;border-radius:9px;object-fit:cover;
+  background:#dbe3ec;flex:0 0 auto}
+.hist-row img{cursor:zoom-in}
+.hist-ph{display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)}
+.hist-body{min-width:0;flex:1}
+.hist-name{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-meta{font-size:12px;color:var(--muted);margin-top:2px;display:flex;gap:6px;
+  align-items:center;flex-wrap:wrap}
+.pill{display:inline-block;background:#e6f6f2;color:#0b6b5d;border-radius:999px;
+  padding:1px 7px;font-size:11px;font-weight:600}
+.empty{font-size:13px;color:var(--muted);margin:0;padding:6px 0}
+footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
+#viewer{position:fixed;inset:0;background:rgba(6,10,18,.88);display:none;align-items:center;
+  justify-content:center;padding:20px;z-index:50}
+#viewer img{max-width:100%;max-height:80vh;border-radius:10px}
+#viewer button{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;
+  min-width:48px;min-height:48px;border:0;border-radius:50%;background:#fff;color:#111;
+  font-size:18px;font-weight:700;cursor:pointer}
 </style></head><body>
-<h1>补拍上传</h1>
-<p>拍冰箱或橱柜内腔，传回板子拼进盘点。仅在同一可信局域网内使用。</p>
-<div class="card">
-<input id="f" type="file" accept="image/*" capture="environment">
-<button id="b" onclick="up()">上传照片</button>
-<div id="msg"></div>
+<header class="hero">
+  <p class="eyebrow">松果 CAM · 手机补图</p>
+  <h1>补拍上传</h1>
+  <p class="lead">拍冰箱或橱柜内腔，传回板子自动拼进盘点。仅在同一可信局域网内使用。</p>
+  <ol class="steps" aria-label="上传步骤">
+    <li id="s1" class="on"><b>1</b>拍照 / 选图</li>
+    <li id="s2"><b>2</b>上传照片</li>
+    <li id="s3"><b>3</b>回板子点收补图</li>
+  </ol>
+</header>
+<main>
+<section class="card" aria-labelledby="shotTitle">
+  <input id="f" type="file" accept="image/*" capture="environment" onchange="pick(this)">
+  <label for="f" class="shot" id="shot">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.2-1.6h6.6L16.5 6h2A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.3"/></svg>
+    <span class="t" id="shotTitle">拍冰箱 / 橱柜</span>
+    <span class="s">点这里调用相机；桌面端可选图片</span>
+  </label>
+  <div id="prevWrap">
+    <img id="prev" alt="待上传照片预览">
+    <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
+    <button type="button" class="mini" onclick="resetShot()">重选</button>
+  </div>
+  <button id="b" class="primary" onclick="up()" disabled>上传照片</button>
+  <div id="msg" role="status" aria-live="polite"></div>
+  <div id="done" role="status">
+    <div class="hd">✓ 已传到板子，还差一步</div>
+    <p>现在回到松果 CAM 屏幕，点「收补图」把照片并进盘点。</p>
+    <button type="button" id="again" onclick="resetShot()">再拍一张（冰箱 / 橱柜）</button>
+  </div>
+</section>
+<section class="card" aria-labelledby="statusTitle">
+  <h2 id="statusTitle">板子收图状态 <small id="stBadge"></small></h2>
+  <p class="status-main" id="st">读取中…</p>
+  <p class="status-sub" id="ev">正在读取上传记录…</p>
+  <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
+</section>
+<section class="card" aria-labelledby="histTitle">
+  <h2 id="histTitle">已并入盘点的照片 <small>最近 30 张 · 只读</small></h2>
+  <div id="hist"><p class="empty">加载中…</p></div>
+</section>
+</main>
+<footer>照片只在本地局域网流转，不上传公网。上传后请在板端点「收补图」。</footer>
+<div id="viewer" onclick="if(event.target===this)closeView()">
+  <button type="button" onclick="closeView()" aria-label="关闭">✕</button>
+  <img id="viewerImg" alt="已并入照片大图">
 </div>
-<div class="card"><p style="margin:0">收件箱：<span id="st">读取中…</span></p>
-<p style="margin:8px 0 0" id="ev">事件读取中…</p></div>
-<div class="card"><p style="margin:0 0 10px">历史回看（只读 · 最近 30 张）</p>
-<div id="hist"><p style="color:#71717a">加载中…</p></div></div>
 <script>
 var TOKEN="__TOKEN__";
+var chosen=null, previewUrl=null;
+function $(id){return document.getElementById(id)}
 function H(){return TOKEN?{'X-Token':TOKEN}:{}}
-function F(p){return fetch(p,{headers:H()})}
-function show(t,c){var m=document.getElementById('msg');m.textContent=t;m.className=c||''}
+function F(p){
+  var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var to=ctl?setTimeout(function(){ctl.abort()},4000):null;
+  var opt={headers:H()}; if(ctl)opt.signal=ctl.signal;
+  return fetch(p,opt).finally(function(){if(to)clearTimeout(to)});
+}
+function show(t,c){var m=$('msg'); if(!m)return; m.textContent=t; m.className=c||''}
+function fmtSize(n){
+  if(!n)return '';
+  if(n<1024)return n+' B';
+  if(n<1048576)return Math.round(n/1024)+' KB';
+  return (n/1048576).toFixed(1)+' MB';
+}
+function fmtTime(ts){
+  if(!ts)return '时间未知';
+  var d=new Date(ts*1000); if(isNaN(d.getTime()))return '时间未知';
+  var hm=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+  if(d.toDateString()===new Date().toDateString())return '今天 '+hm;
+  return (d.getMonth()+1)+'月'+d.getDate()+'日 '+hm;
+}
+function setStep(n){
+  ['s1','s2','s3'].forEach(function(id,i){
+    var el=$(id); if(!el)return;
+    el.className=(i+1<n)?'done':((i+1===n)?'on':'');
+  });
+}
+function pick(input){
+  var f=input.files&&input.files[0]; if(!f)return;
+  chosen=f;
+  if(previewUrl){try{URL.revokeObjectURL(previewUrl)}catch(e){}}
+  previewUrl=URL.createObjectURL(f);
+  $('prev').src=previewUrl;
+  $('fname').textContent=f.name||'照片';
+  $('fsize').textContent=(f.type||'图片')+' · '+fmtSize(f.size)+' · 待上传';
+  $('prevWrap').style.display='flex';
+  $('done').style.display='none';
+  $('shot').style.display='none';
+  $('b').style.display='block';
+  setStep(2);
+  if(f.size>12000000){
+    $('b').disabled=true;
+    show('这张照片超过 12MB，请重拍一张或换小点的图','err');
+    return;
+  }
+  $('b').disabled=false;
+  show('已选好照片，点「上传照片」','');
+}
+function resetShot(){
+  var inp=$('f'); try{inp.value=''}catch(e){}
+  chosen=null;
+  if(previewUrl){try{URL.revokeObjectURL(previewUrl)}catch(e){} previewUrl=null;}
+  $('prevWrap').style.display='none';
+  try{$('prev').removeAttribute('src')}catch(e){}
+  $('shot').style.display='flex';
+  $('b').style.display='block';
+  $('b').disabled=true;
+  $('done').style.display='none';
+  setStep(1); show('','');
+  try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){window.scrollTo(0,0)}
+}
 function loadStatus(){
-F('/status').then(function(r){return r.json()}).then(function(j){
-document.getElementById('st').textContent='待收 '+j.pending+' / 已用 '+j.consumed+' 张';
-document.getElementById('ev').textContent='请求 '+j.upload_requests+' · 收到 '+j.received+
-' · 重复 '+j.duplicates+' · 拒绝 '+j.rejected+' · 合并 '+j.merged
-}).catch(function(){document.getElementById('st').textContent='状态读取失败'})
+  F('/status').then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(j){
+    var pending=Number(j.pending||0), merged=Number(j.merged||j.consumed||0);
+    var req=Number(j.upload_requests||0), rec=Number(j.received||0);
+    var dup=Number(j.duplicates||0), rej=Number(j.rejected||0);
+    var st=$('st'), ev=$('ev'), badge=$('stBadge');
+    if(pending>0){
+      st.textContent='已收到 '+pending+' 张，等板子收图';
+      ev.textContent='回到松果 CAM 屏幕点「收补图」，照片才会并入盘点。';
+      badge.textContent='待收 '+pending+' 张';
+    }else if(merged>0){
+      st.textContent='已并入盘点 '+merged+' 张';
+      ev.textContent='板子已经用上这些照片；下一顿可继续补拍。';
+      badge.textContent='已同步';
+    }else{
+      st.textContent='还没有照片并入盘点';
+      ev.textContent='拍冰箱或橱柜内腔，上传后再回板子点「收补图」。';
+      badge.textContent='';
+    }
+    if(rej>0)ev.textContent+=' 有 '+rej+' 张被拒绝，展开下方技术计数看原因。';
+    $('raw').textContent='请求 '+req+' · 收到 '+rec+' · 重复 '+dup+' · 拒绝 '+rej+' · 合并 '+merged;
+  }).catch(function(){
+    $('st').textContent='状态暂时读不到（不影响上传）';
+    $('ev').textContent='上传完成后可直接回板子点「收补图」。';
+    $('stBadge').textContent='';
+  });
 }
+function openView(src){$('viewerImg').src=src; $('viewer').style.display='flex';}
+function closeView(){$('viewer').style.display='none'; $('viewerImg').removeAttribute('src');}
 function loadHistory(){
-F('/history').then(function(r){return r.json()}).then(function(j){
-var h=document.getElementById('hist');
-if(!j.rows.length){h.innerHTML='<p style="color:#71717a">还没有已消费的照片</p>';return}
-h.innerHTML=j.rows.map(function(x){
-var t=x.ts?new Date(x.ts*1000).toLocaleString('zh-CN'):'';
-var pq=TOKEN?('?token='+encodeURIComponent(TOKEN)):'';
-var img=x.photo?'<img src="/photo/'+encodeURIComponent(x.photo)+pq+'" style="width:64px;height:64px;object-fit:cover;border-radius:6px">':'<div style="width:64px;height:64px;background:#e4e4e7;border-radius:6px"></div>';
-return '<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid #f4f4f5">'+img+'<div style="font-size:12px;color:#52525b;word-break:break-all">'+t+'<br>'+x.name+'</div></div>'
-}).join('')
-}).catch(function(){document.getElementById('hist').textContent='历史读取失败'})
+  F('/history').then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(j){
+    var h=$('hist'); h.innerHTML='';
+    var rows=Array.isArray(j.rows)?j.rows:[];
+    if(!rows.length){
+      var p=document.createElement('p'); p.className='empty';
+      p.textContent='还没有已并入的照片'; h.appendChild(p); return;
+    }
+    rows.forEach(function(x){
+      var row=document.createElement('div'); row.className='hist-row';
+      var pq=TOKEN?('?token='+encodeURIComponent(TOKEN)):'';
+      if(x.photo){
+        var img=document.createElement('img'); img.loading='lazy'; img.alt='已并入照片';
+        img.src='/photo/'+encodeURIComponent(x.photo)+pq;
+        img.onclick=(function(src){return function(){openView(src)}})(img.src);
+        row.appendChild(img);
+      }else{
+        var ph=document.createElement('div'); ph.className='hist-ph'; ph.textContent='无缩略图';
+        row.appendChild(ph);
+      }
+      var body=document.createElement('div'); body.className='hist-body';
+      var nm=String(x.name||'照片').replace(/^[0-9a-f]{16}_/i,'');
+      var name=document.createElement('div'); name.className='hist-name'; name.textContent=nm;
+      body.appendChild(name);
+      var meta=document.createElement('div'); meta.className='hist-meta';
+      var when=document.createElement('span'); when.textContent=fmtTime(x.ts); meta.appendChild(when);
+      var pill=document.createElement('span'); pill.className='pill'; pill.textContent='已并入';
+      meta.appendChild(pill); body.appendChild(meta); row.appendChild(body); h.appendChild(row);
+    });
+  }).catch(function(){
+    var h=$('hist'); h.innerHTML='';
+    var p=document.createElement('p'); p.className='empty';
+    p.textContent='历史读取失败，不影响上传'; h.appendChild(p);
+  });
 }
-loadStatus();loadHistory();
 async function up(){
-var f=document.getElementById('f').files[0];
-if(!f){show('先选一张照片','err');return}
-var b=document.getElementById('b');b.disabled=true;show('上传中…','');
-try{
-var buf=await f.arrayBuffer();
-var hdr=Object.assign({'Content-Type':f.type||'application/octet-stream'},H());
-var r=await fetch('/upload?name='+encodeURIComponent(f.name||'fridge.jpg'),
-{method:'POST',headers:hdr,body:buf});
-var j=await r.json();
-if(j.ok){show(j.duplicate?'同一张已收到，回板子点「收补图」':'上传成功，回板子点「收补图」','ok');loadStatus();loadHistory()}
-else{show('上传失败：'+(j.message||j.reason||'未知'),'err')}
-}catch(e){show('上传出错：'+e,'err')}finally{b.disabled=false}
+  var inp=$('f');
+  var f=(inp&&inp.files&&inp.files[0])||chosen;
+  if(!f){show('先选一张照片','err');return}
+  if(f.size>12000000){
+    show('照片太大（超过 12MB），换张小点的或压缩后再传','err'); return;
+  }
+  chosen=f;
+  var b=$('b'); b.disabled=true; show('上传中…','');
+  try{
+    var buf=await f.arrayBuffer();
+    var hdr=Object.assign({'Content-Type':f.type||'application/octet-stream'},H());
+    var r=await fetch('/upload?name='+encodeURIComponent(f.name||'fridge.jpg'),
+      {method:'POST',headers:hdr,body:buf});
+    var j=await r.json();
+    if(j.ok){
+      if(j.duplicate){show('同一张已收到，回板子点「收补图」','ok')}
+      else{show('上传成功，回板子点「收补图」','ok')}
+      setStep(3);
+      $('done').style.display='block';
+      $('shot').style.display='none';
+      $('b').style.display='none';
+      $('fsize').textContent='已上传 · 回板子点「收补图」';
+      loadStatus(); loadHistory();
+    }else{
+      $('b').style.display='block';
+      show('上传失败：'+(j.message||j.reason||'未知'),'err');
+    }
+  }catch(e){$('b').style.display='block'; show('上传出错：'+e,'err')}
+  finally{b.disabled=!((inp&&inp.files&&inp.files[0])||chosen)}
 }
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeView()});
+loadStatus();loadHistory();
 </script></body></html>"""
 
 

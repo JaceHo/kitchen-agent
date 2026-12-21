@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import tempfile
@@ -57,6 +58,7 @@ ORANGE = (255, 150, 90)
 
 AUDIT_FILTERS = ("all", "patrol", "recipe")
 AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱"}
+POOL_PAGE_SIZE = 8
 AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜"}
 AUDIT_KIND_COLORS = {"patrol": BLUE, "pool": ACCENT, "select": WARN, "cook": ORANGE}
 
@@ -67,7 +69,7 @@ RISK_TEXT = {
     "unknown": ("待判定", MUTED),
 }
 MODE_TEXT = {"home": "在家", "away": "离家"}
-LAYOUT_VERSION = "edge-camera-first-v3"
+LAYOUT_VERSION = "edge-camera-first-v4"
 
 
 def fit_reading_layout(text, width: float, height: float, *,
@@ -120,6 +122,7 @@ class KitchenUI:
         self.detail: list[dict] = []
         self.status = "待机"
         self.alert: str | None = None
+        self.acknowledged = False       # 刚点过「我在这里」：本轮异常横幅已确认
         self.frame_path: str | None = None
         self.last_ts = 0.0
         # 菜谱页状态
@@ -137,6 +140,7 @@ class KitchenUI:
         # 统一食材池（相机/手机/口述）+ 用户确认门
         self.pool = IngredientPool()
         self.pool_confirm = False       # 显示食材池确认页（点食材可去掉/恢复）
+        self.pool_page = 0              # 食材池确认页翻页（每页 8 块，CRO v4）
         self.recipe_confirmed = False   # 用户已确认食材池，才允许出推荐/进教学
         self.camera_scanning = False    # 后台正在识别一帧台面
         self.camera_message = ""        # 最近一次相机识别结果（空/失败也如实说）
@@ -210,6 +214,7 @@ class KitchenUI:
         self.summary = str(report.get("summary", "") or "")
         self.detail = list(report.get("detail") or [])
         self.last_ts = float(report.get("ts") or time.time())
+        self.acknowledged = False
         if frame:
             self.frame_path = frame
         if state is not None:
@@ -220,6 +225,7 @@ class KitchenUI:
 
     def alert_sink(self, msg: str) -> bool:
         self.alert = str(msg)
+        self.acknowledged = False
         self.render()
         return True
 
@@ -303,6 +309,7 @@ class KitchenUI:
             self.recipe_message = ""
         self.recipe_busy = False
         if added:
+            self.pool_page = 0
             label = SOURCE_LABELS.get(source, source)
             self.recipe_status = (f"新增 {len(added)} 样（{label}）"
                                   " · 核对后点「确认看推荐」")
@@ -317,6 +324,7 @@ class KitchenUI:
             return
         self.pool_confirm = True
         self.recipe_confirmed = False
+        self.pool_page = 0
         self.ingredients = self.pool.active_names()
         self.dishes = []
         self.dish_idx = 0
@@ -344,12 +352,43 @@ class KitchenUI:
             self.recipe_status = f"已恢复「{name}」· 确认后推荐"
         return res
 
+    def pool_page_count(self) -> int:
+        """食材池确认页总页数（每页 8 块，2×4）。"""
+        n = len(self.pool.all_names())
+        return max(1, (n + POOL_PAGE_SIZE - 1) // POOL_PAGE_SIZE)
+
     def pool_visible_names(self) -> list[str]:
-        """确认页 chip 顺序：启用的在前，用户点掉的在后（可点恢复）。"""
-        return (self.pool.active_names() + self.pool.excluded_names())[:8]
+        """当前页 chip 顺序：保持入池原始顺序，去掉的留在原位显示「已去掉·点恢复」。
+
+        旧实现固定 `[:8]`，第 9 样起只显示一行被 chips 压住的「还有 N 样未显示」，
+        无法查看/恢复；v4 改为可翻页（每页 8 块，翻页键 44×44）。
+        """
+        names = self.pool.all_names()
+        pages = max(1, (len(names) + POOL_PAGE_SIZE - 1) // POOL_PAGE_SIZE)
+        self.pool_page = max(0, min(int(getattr(self, "pool_page", 0) or 0), pages - 1))
+        start = self.pool_page * POOL_PAGE_SIZE
+        return names[start:start + POOL_PAGE_SIZE]
+
+    def pool_nav_rects(self) -> dict[str, tuple[int, int, int, int]]:
+        """食材池翻页键热区（仅多页时出现；标题行右侧，44×44 ≥44px）。"""
+        if (self.page != "recipe" or not self.pool_confirm
+                or self.voice_state or self.dishes
+                or (self.cook is not None and self.cook_step)
+                or self.pool_page_count() <= 1):
+            return {}
+        w = self.w or 640
+        right_x = w - 16 - 228
+        right_w = 228
+        y = 58 + 4
+        next_x = right_x + right_w - 12 - 44
+        prev_x = next_x - 48
+        return {
+            "pool_prev": (prev_x, y, 44, 44),
+            "pool_next": (next_x, y, 44, 44),
+        }
 
     def pool_chip_rects(self) -> dict[str, tuple[int, int, int, int]]:
-        """食材池确认页的食材 chip 热区（2 列 × 4 行，每块 99×44 ≥44px）。
+        """食材池确认页的食材 chip 热区（2 列 × 4 行，每块 99×48 ≥44px）。
 
         布局与菜谱页主从结构一致：左侧 368×276 实时台面主视图，右侧 228px 窄栏。
         """
@@ -583,6 +622,8 @@ class KitchenUI:
                     "recipe_upload_btn": (16, y, bw, 74),
                     "recipe_voice_btn": (16 + bw + 12, y, bw, 74),
                 })
+            if self.pool_confirm and self.pool.all_names():
+                rects.update(self.pool_nav_rects())
         return rects
 
     def hit(self, point: tuple[int, int]) -> str | None:
@@ -667,6 +708,40 @@ class KitchenUI:
         c.draw_rect(x + 8, y + 8, bw, 28, self._color(image, BG), thickness=-1)
         c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, ACCENT), thickness=-1)
         c.draw_string(x + 30, y + 12, label, self._color(image, ACCENT), scale=0.58)
+
+    @staticmethod
+    def _timer_label(view: dict | None) -> str:
+        """把 CookSession.timer_view() 转成边端窄栏一行计时文案。"""
+        if not isinstance(view, dict):
+            return ""
+        state = str(view.get("state") or "")
+        if state in ("fired", "due"):
+            return "计时到点" if state == "fired" else "计时过点"
+        if state == "idle":
+            return "未计时"
+        remain = view.get("remaining")
+        if remain is None:
+            return "未计时"
+        try:
+            sec = max(0, int(math.ceil(float(remain))))
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        m, s = divmod(sec, 60)
+        return f"计时 {m}:{s:02d}"
+
+    def _draw_timer_chip(self, c, image, right_x: int, right_w: int,
+                         y: int, view: dict | None) -> None:
+        """做菜页可见计时状态：不再只靠语音报『到点我叫你』，屏上随时可核对。"""
+        label = self._timer_label(view)
+        if not label:
+            return
+        state = str((view or {}).get("state") or "")
+        color = {"running": WARN, "due": WARN, "fired": ACCENT}.get(state, MUTED)
+        tw = self._text_width(label, 0.58)
+        cw = tw + 18
+        x = right_x + right_w - 10 - cw
+        c.draw_rect(x, y, cw, 24, self._color(image, CARD_LIGHT), thickness=-1)
+        c.draw_string(x + 9, y + 4, label, self._color(image, color), scale=0.58)
 
     def _draw_preview(self, c, image, x, y, w, h, frame: str | None, placeholder: str):
         c.draw_rect(x, y, w, h, self._color(image, CARD), thickness=-1)
@@ -831,17 +906,17 @@ class KitchenUI:
                               self._color(image, kcolor), scale=0.48)
                 title = str(entry.get("title") or entry.get("action") or "事件")
                 self._draw_text(c, image, tx + 50, ry + 25, title,
-                                FG if active else MUTED, scale=0.56,
-                                max_chars=11, max_lines=1, line_h=18)
+                                FG if active else MUTED, scale=0.54,
+                                max_chars=12, max_lines=1, line_h=18)
 
         # 选中事件摘要条（底部按钮上方）
         if sel:
             title = str(sel.get("title") or "").strip()
             summary = str(sel.get("summary") or "").strip()
             line = f"{title} · {summary}" if summary else title
-            if len(line) > 44:
-                line = line[:43] + "…"
-            c.draw_string(16, band_y + 5, line, self._color(image, FG), scale=0.62)
+            chars = max(20, int((w - 32) / (21 * 0.58)))
+            self._draw_text(c, image, 16, band_y + 2, line, FG,
+                            scale=0.58, max_chars=chars, max_lines=2, line_h=17)
         else:
             c.draw_string(16, band_y + 5, "巡检/做菜事件会带照片存档，可回看也能出报告",
                           self._color(image, MUTED), scale=0.62)
@@ -1001,10 +1076,24 @@ class KitchenUI:
 
         rects = self.button_rects()
         toggle_txt = "切到离家" if self.mode != "away" else "切到在家"
-        # 主 CTA 唯一：立即巡检（绿色实心）；切模式为蓝底次级；我在这里为弱按钮
-        self._draw_button(c, image, "patrol", rects["patrol"], "立即巡检", ACCENT, BG)
-        self._draw_button(c, image, "toggle_mode", rects["toggle_mode"], toggle_txt, BLUE, BG)
-        self._draw_button(c, image, "ack", rects["ack"], "我在这里", GREY, FG)
+        urgent = ((self.risk in ("danger", "warn") or bool(self.alert))
+                  and not self.acknowledged)
+        # 单一主 CTA 随状态切换：异常时「我在这里」优先（用户先确认安全），
+        # 正常时「立即巡检」优先；切模式始终蓝底次级。
+        if urgent:
+            self._draw_button(c, image, "patrol", rects["patrol"], "立即巡检",
+                              CARD_LIGHT, FG)
+            self._draw_button(c, image, "toggle_mode", rects["toggle_mode"],
+                              toggle_txt, BLUE, BG)
+            self._draw_button(c, image, "ack", rects["ack"], "我在这里",
+                              ACCENT, BG)
+        else:
+            self._draw_button(c, image, "patrol", rects["patrol"], "立即巡检",
+                              ACCENT, BG)
+            self._draw_button(c, image, "toggle_mode", rects["toggle_mode"],
+                              toggle_txt, BLUE, BG)
+            self._draw_button(c, image, "ack", rects["ack"], "我在这里",
+                              GREY, FG)
 
     def _render_recipe(self, c, image, w, h):
         top = 58
@@ -1077,7 +1166,7 @@ class KitchenUI:
             self._draw_button(c, image, "recipe_upload_btn", rects["recipe_upload_btn"],
                               up_label, ACCENT, BG, scale=0.95)
             self._draw_button(c, image, "recipe_voice_btn", rects["recipe_voice_btn"],
-                              "随口说", BLUE, BG, scale=0.95)
+                              "随口说", CARD_LIGHT, BLUE, scale=0.95)
 
     def _render_voice(self, c, image, top, content_bottom, page: str = "recipe"):
         """语音输入态（两页共用）：巡检页说模式口令切页；菜谱页还可说「还有…」入池。"""
@@ -1132,17 +1221,26 @@ class KitchenUI:
         card_h = max(120, content_bottom - top)
         c.draw_rect(right_x, top, right_w, card_h, self._color(image, CARD), thickness=-1)
         c.draw_string(right_x + 12, top + 8,
-                      f"食材池（{len(self.pool.active_names())}）",
+                      f"食材池（{len(self.pool.all_names())}）",
                       self._color(image, ACCENT), scale=0.82)
-        c.draw_string(right_x + 12, top + 34, "点食材可去掉/恢复",
+        pages = self.pool_page_count()
+        page_note = (f"{self.pool_page + 1}/{pages} 页 · 点选去掉" if pages > 1
+                     else "点食材可去掉/恢复")
+        c.draw_string(right_x + 12, top + 34, page_note,
                       self._color(image, MUTED), scale=0.56)
+        nav = self.pool_nav_rects()
+        if nav:
+            has_prev = self.pool_page > 0
+            has_next = self.pool_page < pages - 1
+            self._draw_button(c, image, "pool_prev", nav["pool_prev"], "上页",
+                              CARD_LIGHT if has_prev else GREY,
+                              FG if has_prev else MUTED, scale=0.62)
+            self._draw_button(c, image, "pool_next", nav["pool_next"], "下页",
+                              CARD_LIGHT if has_next else GREY,
+                              FG if has_next else MUTED, scale=0.62)
         for name, chip_rect in self.pool_chip_rects().items():
             self._draw_pool_chip(c, image, name, chip_rect)
-        extra = len(self.pool.all_names()) - len(self.pool_visible_names())
-        if extra > 0:
-            c.draw_string(right_x + 12, content_bottom - 22,
-                          f"还有 {extra} 样未显示", self._color(image, MUTED), scale=0.54)
-        elif self.recipe_message:
+        if self.recipe_message and pages == 1:
             self._draw_text(c, image, right_x + 12, content_bottom - 22,
                             self.recipe_message, MUTED,
                             scale=0.5, max_chars=14, max_lines=1)
@@ -1189,6 +1287,8 @@ class KitchenUI:
                 c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
                             self._color(image, ACCENT), thickness=-1)
             c.draw_string(right_x + 10, top + 72, head, self._color(image, WARN), scale=0.72)
+            timer_view = self.cook.timer_view() if self.cook is not None else None
+            self._draw_timer_chip(c, image, right_x, right_w, top + 68, timer_view)
             step_y = top + 98
             sc, mc, lh, ml = fit_reading_layout(
                 self.cook_step, right_w - 20, content_bottom - step_y,
@@ -1213,6 +1313,8 @@ class KitchenUI:
             c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
                         self._color(image, ACCENT), thickness=-1)
         c.draw_string(28, st_y + 28, head, self._color(image, WARN), scale=0.8)
+        timer_view = self.cook.timer_view() if self.cook is not None else None
+        self._draw_timer_chip(c, image, 16, card_w, st_y + 24, timer_view)
         step_y = st_y + 64
         sc, mc, lh, ml = fit_reading_layout(
             self.cook_step, card_w - 20, content_bottom - step_y,
@@ -2599,12 +2701,25 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 state = acknowledge(state, time.time())
                 if on_state is not None:
                     on_state(state)
+                ui.alert = None
+                ui.acknowledged = True
                 ui.set_status("已确认：我在这里（90s 内降级）")
                 _append_ui_event(ui_log, "ack")
                 _record_audit("patrol", "ack", title="我在这里",
                               summary="用户确认在场，90 秒内降级",
                               meta={"mode": state.mode}, recipe_photo=True)
                 ui.render()
+            elif act in ("pool_prev", "pool_next"):
+                pages = ui.pool_page_count()
+                delta = -1 if act == "pool_prev" else 1
+                new_page = max(0, min(pages - 1, ui.pool_page + delta))
+                if new_page != ui.pool_page:
+                    ui.pool_page = new_page
+                    _append_ui_event(ui_log, "pool_page",
+                                     page=new_page + 1, pages=pages)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
             elif act == "recipe_edit_pool":
                 ui.begin_pool_edit()
                 next_live = 0.0
