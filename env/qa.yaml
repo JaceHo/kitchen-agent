@@ -17,6 +17,18 @@ model:
 local_cv:
   person_model: ${KITCHEN_YOLO_POSE_MODEL:-/root/models/yolo11s_pose.mud}  # 预装 YOLO11 Pose，仅本地人在场旁证
   fail_open: true                            # 模型缺失/NPU 占用时自动降级为不可用，不阻断巡检
+omni:
+  enabled: ${KITCHEN_OMNI:-true}             # 顶栏「问AI」：进程内 MiniCPM-o 会话；KITCHEN_NO_OMNI=1 可关
+  model: ${KITCHEN_OMNI_MODEL:-MiniCPM-o-4.5-Realtime}  # 与预装 map_omni_cam2 一致（可配置）
+  url: ${KITCHEN_OMNI_URL:-}                 # 空则由远程 MAP_API_BASE 推导；显式可覆盖
+  handoff_app: map_omni_cam2                 # P0：进程内不可用/连接前失败 → 交接官方实时应用
+  apps_dir: /maixapp/apps
+  output_volume: 70
+  aec_mode: subband                          # 复用预装 AudioIO 子带回声抑制
+  mic_duck: 0.2                              # 播放期间麦克风压制系数（保留打断可能）
+  ready_timeout_s: 60
+  poll_s: 0.2
+  audio_settle_s: 0.25                       # 让本地 SenseVoice 释放录音器再开 o 麦克风
 camera:
   kind: maix                                 # maix.camera.Camera（board.py，实测）
   width: 640

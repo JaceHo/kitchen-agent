@@ -1125,6 +1125,11 @@ class RealtimeCamera:
         with self._lock:
             return self._latest
 
+    def latest_jpeg(self) -> bytes | None:
+        """最新一帧 JPEG 字节（供实时对话复用常驻相机，不二次开相机）。"""
+        with self._lock:
+            return bytes(self._jpeg) if self._jpeg else None
+
     def _wait_frame(self, timeout: float | None = None) -> bytes | None:
         """等首帧（或已有帧直接返回），返回内存 JPEG；超时返回 None。"""
         with self._cv:

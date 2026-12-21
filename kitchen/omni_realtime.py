@@ -1,0 +1,790 @@
+#!/usr/bin/env python3
+"""MiniCPM-o 实时音视频对话接入（P0 应用交接 + P1 进程内会话）。
+
+对齐预装官方应用 `/maixapp/apps/map_omni_cam2` 的已验证协议与音频管线：
+- 协议：`wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`
+  （queue → session.init → session.created → input.append 1s PCM+JPEG；
+  response.output.delta 返回 text / listen / audio）；
+- 音频：板端预装 `device.o5_vendor.audio_io.AudioIO`（subband AEC + mic ducking），
+  失败时诚实报错、不假装接通；
+- 资源边界：o 会话只接管麦克风/扬声器，**不接管巡检状态机与做菜执行**；
+  画面复用我们现有的 `RealtimeCamera` 常驻帧，不二次开相机；
+- 反脆弱：进程内会话预检失败或连接前失败 → 可交接到官方 `map_omni_cam2`
+  （launcher `app.switch_app`），恢复后仍可回到本地 SenseVoice 链路。
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import importlib.util
+import json
+import math
+import os
+import sys
+import threading
+import time
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlencode, urlsplit, urlunsplit
+
+from . import settings
+
+DEFAULT_MODEL = "MiniCPM-o-4.5-Realtime"
+DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime"
+DEFAULT_APP_DIR = "/maixapp/apps"
+DEFAULT_HANDOFF_APP = "map_omni_cam2"
+
+MAX_AUDIO = 16000 * 4          # 1 秒 16k 单声道 float32
+MAX_JPEG = 512 * 1024          # 512 KiB（留出 1s 音频与 base64 余量）
+MAX_OUTPUT_AUDIO = 24000 * 4 * 5
+
+
+# ---------------------------------------------------------------- 配置 / URL
+@dataclass
+class OmniConfig:
+    enabled: bool = True
+    model: str = DEFAULT_MODEL
+    ws_url: str = ""
+    api_key: str = ""
+    system_prompt: str = ""
+    apps_dir: str = DEFAULT_APP_DIR
+    handoff_app: str = DEFAULT_HANDOFF_APP
+    output_volume: int = 70
+    mic_duck: float = 0.2
+    aec_mode: str = "subband"
+    ready_timeout_s: float = 60.0
+    poll_s: float = 0.2
+    audio_settle_s: float = 0.25
+
+    @classmethod
+    def from_settings(cls, profile_name: str | None = None) -> "OmniConfig":
+        """从 env/<profile>.yaml 的 omni 段 + 环境变量读取；缺省安全默认值。"""
+        def _get(key: str, default=None):
+            try:
+                return settings.get(f"omni.{key}", default, profile_name=profile_name)
+            except Exception:  # noqa: BLE001 — 配置加载失败用默认值
+                return default
+
+        try:
+            enabled = bool(_get("enabled", True))
+        except Exception:  # noqa: BLE001
+            enabled = True
+        env_enabled = os.environ.get("KITCHEN_OMNI")
+        if env_enabled is not None and str(env_enabled).strip().lower() in ("0", "off", "false", "no"):
+            enabled = False
+        model = (os.environ.get("KITCHEN_OMNI_MODEL")
+                 or _get("model", "") or DEFAULT_MODEL)
+        ws_url = (os.environ.get("KITCHEN_OMNI_URL")
+                  or _get("url", "") or "")
+        try:
+            api_key = settings.model_api_key()
+        except Exception:  # noqa: BLE001
+            api_key = (os.environ.get("MAP_API_KEY")
+                       or os.environ.get("MODELBEST_API_KEY") or "").strip()
+        try:
+            apps_dir = str(_get("apps_dir", DEFAULT_APP_DIR) or DEFAULT_APP_DIR)
+        except Exception:  # noqa: BLE001
+            apps_dir = DEFAULT_APP_DIR
+        try:
+            handoff_app = str(_get("handoff_app", DEFAULT_HANDOFF_APP) or DEFAULT_HANDOFF_APP)
+        except Exception:  # noqa: BLE001
+            handoff_app = DEFAULT_HANDOFF_APP
+
+        def _num(key: str, default, cast):
+            try:
+                return cast(_get(key, default))
+            except Exception:  # noqa: BLE001
+                return default
+
+        return cls(
+            enabled=enabled,
+            model=str(model).strip(),
+            ws_url=str(ws_url).strip(),
+            api_key=str(api_key).strip(),
+            system_prompt=str(_get("system_prompt", "") or ""),
+            apps_dir=apps_dir,
+            handoff_app=handoff_app,
+            output_volume=max(0, min(100, _num("output_volume", 70, int))),
+            mic_duck=max(0.0, min(1.0, _num("mic_duck", 0.2, float))),
+            aec_mode=str(_get("aec_mode", "subband") or "subband").strip().lower(),
+            ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
+            poll_s=max(0.01, _num("poll_s", 0.2, float)),
+            audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
+        )
+
+
+def build_realtime_url(api_base: str | None = None, model: str = DEFAULT_MODEL,
+                       override: str = "") -> str:
+    """生成 realtime WebSocket URL；override 优先，其次从远程 api_base 推导。"""
+    override = str(override or "").strip()
+    if override:
+        return override
+    model = str(model or DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    base = str(api_base or "").strip()
+    scheme, netloc, path = "wss", "api.modelbest.cn", "/v1"
+    if base:
+        parts = urlsplit(base)
+        if parts.netloc:
+            scheme = "ws" if parts.scheme in ("http", "ws") else "wss"
+            netloc = parts.netloc
+            p = parts.path.rstrip("/")
+            if p.endswith("/chat/completions"):
+                p = p[:-len("/chat/completions")]
+            if p.endswith("/v1"):
+                path = p
+            elif p:
+                path = p + "/v1"
+            else:
+                path = "/v1"
+        else:
+            # 非法/裸主机：回落官方端点，不拼坏
+            scheme, netloc, path = "wss", "api.modelbest.cn", "/v1"
+    query = urlencode({"mode": "video", "model": model})
+    return urlunsplit((scheme, netloc, path.rstrip("/") + "/realtime", query, ""))
+
+
+def resolve_ws_url(config: OmniConfig, profile_name: str | None = None) -> str:
+    if config.ws_url:
+        return build_realtime_url(model=config.model, override=config.ws_url)
+    api_base = ""
+    try:
+        api_base = str(settings.get("model.api_base", "", profile_name=profile_name) or "")
+    except Exception:  # noqa: BLE001
+        api_base = ""
+    if api_base and not settings.is_local_endpoint(api_base):
+        return build_realtime_url(api_base=api_base, model=config.model)
+    return build_realtime_url(model=config.model)
+
+
+# ---------------------------------------------------------------- PCM 转换
+def pcm16_to_float16k(pcm: bytes) -> bytes:
+    """S16LE 单声道 16k → float32 little-endian（范围 [-1, 1]）。"""
+    if not isinstance(pcm, (bytes, bytearray, memoryview)):
+        raise TypeError("PCM must be bytes")
+    raw = bytes(pcm)
+    if len(raw) % 2:
+        raise ValueError("Invalid S16 PCM")
+    try:
+        import numpy as np
+        arr = np.frombuffer(raw, dtype="<i2").astype("<f4") / 32768.0
+        return arr.astype("<f4").tobytes()
+    except Exception:  # noqa: BLE001 — 板上 numpy 缺失时的纯 Python 兜底
+        from array import array
+        src = array("h")
+        src.frombytes(raw)
+        if sys.byteorder != "little":
+            src.byteswap()
+        out = array("f", (float(v) / 32768.0 for v in src))
+        if sys.byteorder != "little":
+            out.byteswap()
+        return out.tobytes()
+
+
+def float24_to_cam2(pcm: bytes) -> bytes:
+    """float32 little-endian 24k → S16LE 单声道 24k（裁剪到 [-1,1]）。"""
+    if not isinstance(pcm, (bytes, bytearray, memoryview)):
+        raise TypeError("PCM must be bytes")
+    raw = bytes(pcm)
+    if len(raw) % 4:
+        raise ValueError("Invalid float32 PCM")
+    try:
+        import numpy as np
+        arr = np.frombuffer(raw, dtype="<f4")
+        arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+        arr = np.clip(arr, -1.0, 1.0) * 32767.0
+        return arr.astype("<i2").tobytes()
+    except Exception:  # noqa: BLE001
+        from array import array
+        src = array("f")
+        src.frombytes(raw)
+        if sys.byteorder != "little":
+            src.byteswap()
+        vals = []
+        for v in src:
+            if not math.isfinite(v):
+                v = 0.0
+            v = max(-1.0, min(1.0, float(v)))
+            vals.append(int(v * 32767.0))
+        out = array("h", vals)
+        if sys.byteorder != "little":
+            out.byteswap()
+        return out.tobytes()
+
+
+# ---------------------------------------------------------------- 会话协议
+class RealtimeSession:
+    """MiniCPM-o 4.5 video duplex 协议状态机（无板端依赖，可单测）。"""
+
+    def __init__(self, websocket, system_prompt: str = "你是一个简洁的语音视觉助手。"):
+        self.ws = websocket
+        self.system_prompt = str(system_prompt or "")
+        self.state = "waiting"
+        self.session_id: str | None = None
+
+    async def receive(self) -> dict:
+        raw = await self.ws.recv()
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise ValueError("Invalid realtime event")
+        kind = event.get("type")
+        if kind in ("session.queued", "session.queue_update"):
+            if self.state != "waiting":
+                return {"type": "ignored"}
+            return {"type": "queued", "position": event.get("position")}
+        if kind == "session.queue_done":
+            if self.state in ("closing", "closed"):
+                return {"type": "ignored"}
+            if self.state != "waiting":
+                raise ValueError("Unexpected queue_done")
+            await self.ws.send(json.dumps({
+                "type": "session.init",
+                "payload": {"system_prompt": self.system_prompt},
+            }, ensure_ascii=False))
+            self.state = "initializing"
+            return {"type": "initializing"}
+        if kind == "session.created":
+            if self.state in ("closing", "closed"):
+                return {"type": "ignored"}
+            if self.state != "initializing":
+                raise ValueError("Unexpected session.created")
+            self.state = "ready"
+            self.session_id = event.get("session_id")
+            return {"type": "ready", "session_id": self.session_id}
+        if kind == "response.output.delta":
+            if self.state == "closing":
+                return {"type": "ignored"}
+            if self.state != "ready":
+                raise ValueError("Output before session.ready")
+            output_kind = event.get("kind")
+            if output_kind == "text":
+                return {"type": "text", "text": str(event.get("text", "") or "")}
+            if output_kind == "listen":
+                return {"type": "listen"}
+            if output_kind == "audio":
+                encoded = event.get("audio")
+                if not isinstance(encoded, str) or len(encoded) > (MAX_OUTPUT_AUDIO * 4 // 3 + 8):
+                    raise ValueError("Missing or oversized output audio")
+                try:
+                    audio = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError("Invalid output audio") from exc
+                if not audio or len(audio) % 4 or len(audio) > MAX_OUTPUT_AUDIO:
+                    raise ValueError("Invalid float32 output audio length")
+                return {"type": "audio", "pcm_f32_24k": audio}
+            return {"type": "ignored"}
+        if kind == "error":
+            self.state = "closed"
+            error = event.get("error") or {}
+            if not isinstance(error, dict):
+                error = {}
+            return {
+                "type": "error",
+                "code": str(error.get("code", "unknown") or "unknown"),
+                "message": str(error.get("message", "") or "")[:200],
+            }
+        if kind == "session.closed":
+            self.state = "closed"
+            return {"type": "closed", "reason": str(event.get("reason", "") or "")}
+        return {"type": "ignored"}
+
+    async def send_input(self, pcm_f32_16k: bytes, jpeg: bytes) -> None:
+        if self.state != "ready":
+            raise RuntimeError("Wait for session.created before sending media")
+        if (not isinstance(pcm_f32_16k, (bytes, bytearray))
+                or not 0 < len(pcm_f32_16k) <= MAX_AUDIO
+                or len(pcm_f32_16k) % 4):
+            raise ValueError("Audio must be 16kHz mono float32 PCM (up to one second)")
+        if (not isinstance(jpeg, (bytes, bytearray))
+                or not 4 <= len(jpeg) <= MAX_JPEG
+                or not bytes(jpeg).startswith(b"\xff\xd8")
+                or not bytes(jpeg).endswith(b"\xff\xd9")):
+            raise ValueError("JPEG frame required (up to 512 KiB)")
+        await self.ws.send(json.dumps({
+            "type": "input.append",
+            "input": {
+                "audio": base64.b64encode(bytes(pcm_f32_16k)).decode("ascii"),
+                "video_frames": [base64.b64encode(bytes(jpeg)).decode("ascii")],
+                "max_slice_nums": 1,
+            },
+        }))
+
+    async def close(self) -> None:
+        if self.state in ("closed", "closing"):
+            return
+        self.state = "closing"
+        await self.ws.send(json.dumps({"type": "session.close", "reason": "user_stop"}))
+
+
+def websockets_available() -> bool:
+    return importlib.util.find_spec("websockets") is not None
+
+
+@asynccontextmanager
+async def default_ws_connect(api_key: str, url: str):
+    """默认 WebSocket 连接（websockets 10.x / 15.x 头参数兼容）。"""
+    if not api_key:
+        raise ValueError("MAP key is required")
+    import websockets  # 延迟导入：dev/单测无依赖也能导入本模块
+    major = int(str(websockets.__version__).split(".")[0])
+    header_name = "additional_headers" if major >= 14 else "extra_headers"
+    options = {
+        header_name: {"Authorization": "Bearer " + str(api_key)},
+        "max_size": 2 << 20,
+        "open_timeout": 12,
+    }
+    async with websockets.connect(url, **options) as ws:
+        yield ws
+
+
+# ---------------------------------------------------------------- 提示词
+def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
+    """构造厨房实时问答 system prompt；o 只做问答，不接管动作执行。"""
+    base = (
+        "你是松果CAM厨房助手的实时语音伙伴。只回答厨房、食材、菜谱和当前做菜步骤相关的问题；"
+        "回答口语化、简短（1-2 句，最多 60 字）。不确定就直说不知道，不要编造没看到的食材或步骤。"
+        "你不能直接控制灶台、电器、点火或计时器；如果用户提到明火、燃气、烫伤等安全风险，"
+        "立即提醒用户关火或远离，并说明屏幕巡检会处理。"
+    )
+    parts = [base]
+    ctx = context if isinstance(context, dict) else {}
+    page = str(ctx.get("page", "") or "").strip()
+    if page:
+        parts.append(f"当前页面：{'菜谱' if page == 'recipe' else '巡检'}。")
+    dish = str(ctx.get("dish", "") or "").strip()[:80]
+    if dish:
+        parts.append(f"当前菜：{dish}。")
+    step = str(ctx.get("step", "") or "").strip()[:160]
+    if step:
+        parts.append(f"当前步骤：{step}。")
+    ingredients = ctx.get("ingredients") or []
+    if isinstance(ingredients, (list, tuple)):
+        names = [str(x).strip()[:20] for x in ingredients if str(x).strip()][:8]
+        if names:
+            parts.append("食材池：" + "、".join(names) + "。")
+    extra_text = str(extra or "").strip()
+    if extra_text:
+        parts.append(extra_text[:400])
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------- 板端依赖装载
+def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[], Any] | None:
+    """装载预装官方应用的 AudioIO（subband AEC + ducking）；缺失返回 None，不抛错。"""
+    cfg = config or OmniConfig()
+    app_dir = Path(os.environ.get("KITCHEN_OMNI_APP_DIR")
+                   or (Path(cfg.apps_dir) / cfg.handoff_app))
+    audio_file = app_dir / "device" / "o5_vendor" / "audio_io.py"
+    if not audio_file.is_file():
+        return None
+    try:
+        root = str(app_dir)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from device.o5_vendor.audio_io import AudioIO  # type: ignore
+
+        def factory():
+            return AudioIO(
+                output_volume=cfg.output_volume,
+                aec_mode=cfg.aec_mode,
+                mic_duck=cfg.mic_duck,
+            )
+        return factory
+    except Exception:  # noqa: BLE001 — 依赖/版本不符时由上层走 P0 交接
+        return None
+
+
+def has_switch_app() -> bool:
+    try:
+        from maix import app as maix_app  # type: ignore
+        return callable(getattr(maix_app, "switch_app", None))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def handoff_target_available(config: OmniConfig) -> bool:
+    app_dir = Path(config.apps_dir) / config.handoff_app
+    return (app_dir / "main.py").is_file() and has_switch_app()
+
+
+def switch_app(app_id: str) -> bool:
+    """交接到官方 launcher 应用；尽量把个人 MAP Key 传给官方应用凭据读取。"""
+    try:
+        from maix import app as maix_app  # type: ignore
+        fn = getattr(maix_app, "switch_app", None)
+        if not callable(fn):
+            return False
+        try:
+            key = settings.model_api_key()
+            if key and not os.environ.get("MODELBEST_API_KEY"):
+                os.environ["MODELBEST_API_KEY"] = key
+        except Exception:  # noqa: BLE001
+            pass
+        res = fn(str(app_id))
+        return res is not False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ---------------------------------------------------------------- 流式引擎
+class RealtimeEngine:
+    """一次 MiniCPM-o 实时会话的异步引擎（可注入 fake ws / fake audio 测试）。"""
+
+    def __init__(self, *, config: OmniConfig, frame_fn: Callable[[], Any] | None,
+                 audio_factory: Callable[[], Any] | None,
+                 ws_connect: Callable[[str, str], Any] | None = None,
+                 prompt: str = "", stop_event: threading.Event | None = None,
+                 on_event: Callable[[str, dict], None] | None = None,
+                 before_audio: Callable[[], None] | None = None,
+                 after_audio: Callable[[], None] | None = None):
+        self.config = config
+        self.frame_fn = frame_fn
+        self.audio_factory = audio_factory
+        self._ws_connect = ws_connect or default_ws_connect
+        self.prompt = prompt or build_system_prompt()
+        self._stop = stop_event or threading.Event()
+        self._on_event = on_event
+        self._before_audio = before_audio
+        self._after_audio = after_audio
+        self._url = resolve_ws_url(config)
+        self._text_buf = ""
+
+    def _emit(self, kind: str, payload: dict | None = None) -> None:
+        fn = self._on_event
+        if callable(fn):
+            try:
+                fn(kind, payload if isinstance(payload, dict) else {})
+            except Exception:  # noqa: BLE001 — UI 回调异常不能打断会话清理
+                pass
+
+    def _latest_jpeg(self) -> bytes | None:
+        fn = self.frame_fn
+        if fn is None:
+            return None
+        try:
+            raw = fn()
+        except Exception:  # noqa: BLE001
+            return None
+        if raw is None:
+            return None
+        if isinstance(raw, (str, os.PathLike)):
+            try:
+                raw = Path(raw).read_bytes()
+            except OSError:
+                return None
+        if not isinstance(raw, (bytes, bytearray)):
+            return None
+        data = bytes(raw)
+        if (4 <= len(data) <= MAX_JPEG
+                and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")):
+            return data
+        return None
+
+    async def _wait_ready(self, session: RealtimeSession) -> None:
+        deadline = time.monotonic() + max(0.05, float(self.config.ready_timeout_s))
+        poll = max(0.01, float(self.config.poll_s))
+        while not self._stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("等待 MAP 会话超时")
+            try:
+                event = await asyncio.wait_for(
+                    session.receive(), timeout=min(poll, max(0.01, remaining)))
+            except asyncio.TimeoutError:
+                continue
+            kind = event.get("type")
+            if kind == "queued":
+                pos = event.get("position")
+                text = "模型排队中" if pos is None else f"模型排队中（第 {pos} 位）"
+                self._emit("status", {"text": text})
+            elif kind == "ready":
+                return
+            elif kind == "error":
+                msg = event.get("message") or ""
+                code = event.get("code", "unknown")
+                raise RuntimeError(f"MAP 会话错误：{code}{(' ' + msg) if msg else ''}")
+            elif kind == "closed":
+                raise RuntimeError("MAP 会话已关闭")
+
+    async def _receive_loop(self, session: RealtimeSession, speaker) -> None:
+        poll = max(0.01, float(self.config.poll_s))
+        while not self._stop.is_set():
+            try:
+                event = await asyncio.wait_for(session.receive(), timeout=poll)
+            except asyncio.TimeoutError:
+                continue
+            kind = event.get("type")
+            if kind == "text":
+                delta = str(event.get("text", "") or "")
+                if delta:
+                    self._text_buf = (self._text_buf + delta)[-600:]
+                    self._emit("text", {"text": self._text_buf})
+            elif kind == "listen":
+                self._text_buf = ""
+                self._emit("listen", {})
+            elif kind == "audio":
+                try:
+                    pcm = float24_to_cam2(event.get("pcm_f32_24k", b""))
+                except Exception:  # noqa: BLE001 — 单块坏音频跳过，不打断会话
+                    continue
+                if pcm:
+                    try:
+                        # 与官方一致按 100ms 分片喂 aplay，stop() 可快速生效
+                        for off in range(0, len(pcm), 4800):
+                            speaker.put(pcm[off:off + 4800], 24000)
+                    except Exception as e:  # noqa: BLE001
+                        raise RuntimeError(f"播放失败：{type(e).__name__}: {e}") from e
+            elif kind == "error":
+                code = event.get("code", "unknown")
+                raise RuntimeError(f"MAP 会话错误：{code}")
+            elif kind == "closed":
+                if not self._stop.is_set():
+                    raise RuntimeError("MAP 会话已断开")
+
+    async def _send_loop(self, session: RealtimeSession, audio, units: asyncio.Queue,
+                         recv_task: asyncio.Task) -> None:
+        poll = max(0.01, float(self.config.poll_s))
+        missing = 0
+        while not self._stop.is_set() and not recv_task.done():
+            try:
+                healthy = audio.mic_healthy()
+            except Exception:  # noqa: BLE001 — 无此接口视为健康
+                healthy = True
+            if not healthy:
+                raise RuntimeError("麦克风无数据")
+            try:
+                unit = await asyncio.wait_for(units.get(), timeout=poll)
+            except asyncio.TimeoutError:
+                continue
+            if self._stop.is_set():
+                break
+            jpeg = self._latest_jpeg()
+            if jpeg is None:
+                missing += 1
+                if missing in (1, 3, 10):
+                    self._emit("status", {"text": "等待摄像头画面…"})
+                continue
+            missing = 0
+            pcm = pcm16_to_float16k(unit)
+            await session.send_input(pcm, jpeg)
+        if not self._stop.is_set() and recv_task.done():
+            await recv_task  # 传播接收线程的异常（网络断开/服务端 error）
+
+    async def run(self) -> None:
+        audio = None
+        speaker = None
+        session: RealtimeSession | None = None
+        recv_task: asyncio.Task | None = None
+        paused = False
+        try:
+            # 进入实时问答即暂停本地常驻语音监听（含排队/建连阶段），
+            # 避免本地口令在 o 会话还没 ready 时改页面/触发步骤执行。
+            if callable(self._before_audio):
+                try:
+                    self._before_audio()
+                except Exception:  # noqa: BLE001
+                    pass
+                paused = True
+            self._emit("status", {"text": "连接 MAP…"})
+            async with self._ws_connect(self.config.api_key, self._url) as ws:
+                session = RealtimeSession(ws, self.prompt)
+                await self._wait_ready(session)
+                if self._stop.is_set():
+                    return
+                if self.config.audio_settle_s > 0:
+                    await asyncio.sleep(self.config.audio_settle_s)
+                if self.audio_factory is None:
+                    raise RuntimeError("板端音频通道不可用")
+                audio = self.audio_factory()
+                speaker = audio.start_speaker()
+                loop = asyncio.get_running_loop()
+                units: asyncio.Queue = asyncio.Queue(maxsize=8)
+
+                def _put(unit: bytes) -> None:
+                    if self._stop.is_set():
+                        return
+                    try:
+                        units.put_nowait(unit)
+                    except asyncio.QueueFull:
+                        try:
+                            units.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                        with suppress(Exception):
+                            units.put_nowait(unit)
+
+                def _on_unit(unit, _t=None):
+                    if not isinstance(unit, (bytes, bytearray)) or not unit:
+                        return
+                    with suppress(RuntimeError):
+                        loop.call_soon_threadsafe(_put, bytes(unit))
+
+                audio.set_on_unit(_on_unit)
+                audio.start_mic()
+                self._emit("ready", {"mode": "inline"})
+                recv_task = asyncio.create_task(self._receive_loop(session, speaker))
+                await self._send_loop(session, audio, units, recv_task)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 — 失败结构化上报，UI 转人工/交接
+            if not self._stop.is_set():
+                self._emit("error", {"error": f"{type(e).__name__}: {e}"})
+        finally:
+            if recv_task is not None:
+                if not recv_task.done():
+                    recv_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await recv_task
+            if session is not None:
+                with suppress(Exception):
+                    await session.close()
+            if audio is not None:
+                with suppress(Exception):
+                    audio.stop_mic()
+                with suppress(Exception):
+                    audio.stop_speaker()
+            if paused and callable(self._after_audio):
+                with suppress(Exception):
+                    self._after_audio()
+            self._emit("stopped", {})
+
+
+# ---------------------------------------------------------------- 会话管理
+class OmniMode:
+    """线程化实时会话管理：预检 → 进程内会话；不可用/连接前失败 → P0 交接到官方应用。"""
+
+    def __init__(self, config: OmniConfig, *, frame_fn: Callable[[], Any] | None = None,
+                 audio_factory: Callable[[], Any] | None = None,
+                 ws_connect: Callable[[str, str], Any] | None = None,
+                 before_audio: Callable[[], None] | None = None,
+                 after_audio: Callable[[], None] | None = None,
+                 handoff_available: bool | None = None,
+                 switch_fn: Callable[[str], bool] | None = None):
+        self.config = config
+        self.frame_fn = frame_fn
+        self.audio_factory = audio_factory
+        self.ws_connect = ws_connect
+        self.before_audio = before_audio
+        self.after_audio = after_audio
+        self._handoff_override = handoff_available
+        self._switch_fn = switch_fn or switch_app
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop_event: threading.Event | None = None
+        self._session_seq = 0
+        self._active_id: int | None = None
+        self._active_ready = False
+
+    def inline_unavailable_reason(self) -> str:
+        if not self.config.enabled:
+            return "实时问答已关闭"
+        if not self.config.api_key:
+            return "未配置 MAP_API_KEY"
+        if self.frame_fn is None:
+            return "实时画面未开启"
+        if self.audio_factory is None:
+            return "板端音频通道不可用"
+        if self.ws_connect is None and not websockets_available():
+            return "缺 websockets 依赖"
+        return ""
+
+    def handoff_available(self) -> bool:
+        if not self.config.enabled:
+            return False
+        if self._handoff_override is not None:
+            return bool(self._handoff_override)
+        return handoff_target_available(self.config)
+
+    def available(self) -> bool:
+        if not self.config.enabled:
+            return False
+        return not self.inline_unavailable_reason() or self.handoff_available()
+
+    def start(self, context: dict | None = None) -> dict:
+        with self._lock:
+            if not self.config.enabled:
+                return {"ok": False, "error": "实时问答已关闭"}
+            if self._thread is not None and self._thread.is_alive():
+                return {"ok": True, "mode": "inline",
+                        "session_id": self._active_id, "already": True}
+            reason = self.inline_unavailable_reason()
+            if reason:
+                if self.handoff_available():
+                    return {"ok": False, "handoff": self.config.handoff_app,
+                            "reason": reason}
+                return {"ok": False, "error": reason}
+            self._session_seq += 1
+            sid = self._session_seq
+            stop = threading.Event()
+            self._stop_event = stop
+            self._active_id = sid
+            self._active_ready = False
+            ctx = context if isinstance(context, dict) else {}
+            events_cb = ctx.get("on_event") if callable(ctx.get("on_event")) else None
+            prompt = build_system_prompt(ctx, self.config.system_prompt)
+
+            def emit(kind: str, payload: dict | None = None) -> None:
+                data = dict(payload or {})
+                with self._lock:
+                    is_active = self._active_id == sid
+                    ready_now = (kind == "ready")
+                    if ready_now and is_active:
+                        self._active_ready = True
+                    ready_flag = self._active_ready
+                if not is_active:
+                    return
+                if (kind == "error" and not ready_flag and not stop.is_set()
+                        and self.handoff_available()):
+                    data.setdefault("handoff", self.config.handoff_app)
+                if callable(events_cb):
+                    try:
+                        events_cb(sid, kind, data)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            engine = RealtimeEngine(
+                config=self.config, frame_fn=self.frame_fn,
+                audio_factory=self.audio_factory, ws_connect=self.ws_connect,
+                prompt=prompt, stop_event=stop, on_event=emit,
+                before_audio=self.before_audio, after_audio=self.after_audio,
+            )
+
+            def _worker() -> None:
+                try:
+                    asyncio.run(engine.run())
+                except Exception as e:  # noqa: BLE001
+                    if not stop.is_set():
+                        emit("error", {"error": f"{type(e).__name__}: {e}"})
+                finally:
+                    emit("stopped", {})
+                    with self._lock:
+                        if self._active_id == sid:
+                            self._thread = None
+                            self._stop_event = None
+                            self._active_id = None
+                            self._active_ready = False
+
+            t = threading.Thread(target=_worker, name=f"kitchen-omni-{sid}", daemon=True)
+            self._thread = t
+            t.start()
+            return {"ok": True, "mode": "inline", "session_id": sid}
+
+    def stop(self, timeout: float = 4.0) -> None:
+        with self._lock:
+            stop = self._stop_event
+            t = self._thread
+        if stop is not None:
+            stop.set()
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(max(0.0, float(timeout)))
+        with self._lock:
+            if self._thread is t and (t is None or not t.is_alive()):
+                self._thread = None
+                self._stop_event = None
+                self._active_id = None
+                self._active_ready = False
+
+    def switch_to_handoff(self, app_id: str | None = None) -> bool:
+        return bool(self._switch_fn(str(app_id or self.config.handoff_app)))

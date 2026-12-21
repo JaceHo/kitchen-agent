@@ -200,3 +200,20 @@ python3 -m kitchen.photo_inbox --root data/photo_inbox --lan --token mysecret
 事件以 `upload_requested / upload_waiting / upload_merged / upload_empty /
 upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧写
 `photo_events.jsonl`，逐条可复核。旧的 `upload_skipped` 询问态已删除。
+
+
+### 6.5 MiniCPM-o 实时问答（2026-12-21，P0 + P1）
+
+顶栏新增「问AI」入口（需有实时预览 + 板端 `AudioIO` 或官方 `map_omni_cam2` 交接条件）：
+进入后本地常驻语音监听暂停、全屏显示实时台面与回复文本，底部「结束实时问答」退出并恢复；
+巡检进行中不允许进入，实时问答期间不触发巡检/不消费相机识别/不处理本地语音队列。
+进程内会话（P1）走 `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`，
+复用预装 `device/o5_vendor/audio_io.py` 的 subband AEC 与 ducking；预检失败或 `ready` 前失败
+交接到官方 `map_omni_cam2`（P0，退出主循环并释放相机/语音后 `app.switch_app`）。
+动作边界：o 只做问答，不控制灶台/电器/点火/计时器，步骤执行仍走原确定性 `voice_flow`。
+
+**开关**：`KITCHEN_NO_OMNI=1`（或 `--no-omni` / `KITCHEN_OMNI=off`）隐藏入口并关闭本模式；
+`KITCHEN_OMNI_MODEL` / `KITCHEN_OMNI_URL` 可覆盖模型与端点；qa/prod 的 `omni:` 配置在
+`env/qa.yaml` / `env/prod.yaml`。板端需先 `set -a; . /root/.config/kitchen-agent/map.env; set +a`
+（当前已实测该 Key 能完成 realtime `queue_done → session.created` 握手；真板双工音频听感与
+`switch_app` 凭据继承仍需现场点一次确认，见 `docs/OMNI-REALTIME-2026-12-21.md`）。

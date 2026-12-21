@@ -26,6 +26,18 @@ model:
   api_base: ${MAP_API_BASE}
   model: ${MAP_MODEL}
   max_image_side: 800
+omni:
+  enabled: ${KITCHEN_OMNI:-true}             # 评审演示可关闭：KITCHEN_NO_OMNI=1
+  model: ${KITCHEN_OMNI_MODEL:-MiniCPM-o-4.5-Realtime}
+  url: ${KITCHEN_OMNI_URL:-}
+  handoff_app: map_omni_cam2
+  apps_dir: /maixapp/apps
+  output_volume: 70
+  aec_mode: subband
+  mic_duck: 0.2
+  ready_timeout_s: 60
+  poll_s: 0.2
+  audio_settle_s: 0.25
 notify:
   channel: serverchan
 log: ./data/events.jsonl

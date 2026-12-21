@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from kitchen import board, local_cv, settings, vision  # noqa: E402
+from kitchen import board, local_cv, omni_realtime, settings, vision  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
 
@@ -131,6 +131,8 @@ def main(argv=None) -> int:
                     help="关闭板载「随口说」语音输入（SenseVoice）")
     ap.add_argument("--no-local-cv", action="store_true",
                     help="关闭板端本地 YOLO/Pose 人在场旁证（失败时本就会自动降级）")
+    ap.add_argument("--no-omni", action="store_true",
+                    help="关闭 MiniCPM-o 实时问答（进程内会话 + 官方应用交接）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
                     help="随口说录音时长秒（默认 4）")
     args = ap.parse_args(argv)
@@ -205,6 +207,36 @@ def main(argv=None) -> int:
             with cam_lock:
                 return _base_capture(target)
 
+        # MiniCPM-o 实时问答：进程内会话优先；预检/连接前失败时交接到官方应用（P0）
+        omni_start_fn = None
+        omni_stop_fn = None
+        omni_available = False
+        if not args.no_omni and os.environ.get("KITCHEN_NO_OMNI") != "1":
+            omni_cfg = omni_realtime.OmniConfig.from_settings()
+            frame_fn = realtime_cam.latest_jpeg if realtime_cam is not None else None
+            audio_factory = (omni_realtime.try_load_board_audio_factory(omni_cfg)
+                             if omni_cfg.enabled and frame_fn is not None else None)
+            pause_watch = getattr(voice_input, "pause_watch", None) if voice_input is not None else None
+            resume_watch = getattr(voice_input, "resume_watch", None) if voice_input is not None else None
+            if (pause_watch is None and voice_input is not None
+                    and hasattr(voice_input, "_watch_pause")):
+                pause_watch = voice_input._watch_pause.set
+                resume_watch = voice_input._watch_pause.clear
+            omni_ctrl = omni_realtime.OmniMode(
+                omni_cfg,
+                frame_fn=frame_fn,
+                audio_factory=audio_factory,
+                before_audio=pause_watch,
+                after_audio=resume_watch,
+            )
+            omni_available = omni_ctrl.available()
+            if omni_available:
+                omni_start_fn = omni_ctrl.start
+                omni_stop_fn = omni_ctrl.stop
+            else:
+                print(f"[kitchen] 实时问答未启用：{omni_ctrl.inline_unavailable_reason() or '不可用'}",
+                      flush=True)
+
         # 统一食材池注入：手机补图（收件箱）+ 随口说（板载 ASR）+ 实时台面抓帧
         upload_kwargs: dict = {}
         if args.photo_inbox:
@@ -240,9 +272,10 @@ def main(argv=None) -> int:
                 "live_interval": args.live_interval,
                 "live_frame_fn": realtime_cam.latest,
             })
+        run_result = None
         try:
             with board.busy_lock(args.lock or None):
-                board_ui.run_ui_loop(
+                run_result = board_ui.run_ui_loop(
                     ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
                     state=state, mode=args.mode, interval=args.interval,
                     rounds=args.rounds,
@@ -252,6 +285,9 @@ def main(argv=None) -> int:
                     need_exit=need_exit,
                     snapshot_path=args.snapshot or None,
                     local_probe_fn=local_probe_fn,
+                    omni_available=omni_available,
+                    omni_start_fn=omni_start_fn,
+                    omni_stop_fn=omni_stop_fn,
                     **upload_kwargs,
                 )
         finally:
@@ -261,6 +297,12 @@ def main(argv=None) -> int:
                 realtime_cam.stop()
             if voice_input is not None:
                 voice_input.close()
+        # P0：主循环已退出并在 finally 释放相机/麦克风/屏幕渲染，再切官方应用
+        handoff = (run_result or {}).get("handoff_app") if isinstance(run_result, dict) else None
+        if handoff:
+            ok = omni_realtime.switch_app(str(handoff))
+            print(f"[kitchen] 交接到 {handoff}：{'已切换' if ok else '切换失败（可手动从 launcher 打开）'}",
+                  flush=True)
         return 0
 
     _base_capture = board.make_capture_fn(args.out_dir, base_camera)

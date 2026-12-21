@@ -12,8 +12,9 @@ Agent/Harness 闭环），结合当前松果 CAM 真机约束落地的四项改�
 - 因此**不并加载本地 VLM/LLM**（会挤占相机/AI ISP 与 ASR 内存，且英文小模型对中文
   厨房判定不可靠）；本地只用预装的 3MB 级 YOLO11 Pose/Seg 做「人在场」旁证，
   视觉语义判定继续走 MAP MiniCPM-V。
-- MiniCPM-o 实时全双工（预装 `map_omni_cam2`）仍未接入本仓控制流：本层保持
-  「本地 SenseVoice 连续监听 + 菜谱页双向 TTS」，不伪造 o 实时会话能力。
+- MiniCPM-o 实时全双工（预装 `map_omni_cam2`）在本轮升级之后已作为**可选问答模式**
+  接入（P1 进程内会话 + P0 官方应用交接，见 `docs/OMNI-REALTIME-2026-12-21.md`）；
+  核心巡检/步骤执行仍保持「本地 SenseVoice 连续监听 + 确定性状态机」，不让 o 接管。
 
 ## 落地改动
 
@@ -43,5 +44,5 @@ qa/prod profile 默认启用 TTS 缓存+提示音（`env/qa.yaml` 可覆写）�
 - 板端真实 YOLO11 Pose 加载耗时、与常驻 SenseVoice 共用 NPU 的并发表现、
   本地探针实际召回率：需部署后在真板测，不在 Mac 单测里编数字。
 - TTS 缓存真实命中率、首包/播报延迟：需在板端累积运行后回填 `docs/EVAL.md`。
-- MiniCPM-o 实时全双工仍为架构缺口；若要接，需独立评估内存/相机/ASR 资源预算，
+- MiniCPM-o 实时全双工已接为可选模式；真板双工音频延迟/回声听感仍待实测，
   不能直接与当前常驻链路并跑。

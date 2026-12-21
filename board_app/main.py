@@ -57,6 +57,8 @@ def main() -> int:
         args.append("--no-voice-input")
     if os.environ.get("KITCHEN_NO_LOCAL_CV") == "1":
         args.append("--no-local-cv")
+    if os.environ.get("KITCHEN_NO_OMNI") == "1":
+        args.append("--no-omni")
     if os.environ.get("KITCHEN_NO_PUSH") == "1":
         args.append("--no-push")
     return board_run.main(args)

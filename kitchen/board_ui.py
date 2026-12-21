@@ -101,6 +101,12 @@ class KitchenUI:
         self.upload_waiting = False     # 已发出手机补图请求，等用户点「收补图」
         self.voice_state = ""           # "" | listening | recognizing
         self.voice_prompt = ""
+        # MiniCPM-o 实时问答（可选模式；不接管巡检/步骤状态机）
+        self.omni_available = False     # 顶栏「问AI」按钮是否显示
+        self.omni_state = ""            # "" | connecting | active
+        self.omni_mode = ""             # inline
+        self.omni_status = ""
+        self.omni_reply = ""
         # 菜谱页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
         self.voice_out: Callable[[str], None] | None = None
         self.cook: CookSession | None = None
@@ -365,6 +371,12 @@ class KitchenUI:
             "voice_btn": (w - 472, 4, 112, 44),
             "exit": (w - 96, 4, 80, 44),
         }
+        if self.omni_state:
+            # 实时问答模式：只保留结束按钮，避免误触巡检/切页/退出
+            return {"omni_stop": (16, y, w - 32, 74)}
+        if self.omni_available and not self.voice_state:
+            # 顶栏右侧空档（换一道/菜谱 Tab 与退出之间），不挤占主 CTA
+            rects["omni_btn"] = (w - 158, 4, 58, 44)
         if self.voice_state:
             # 语音输入中（主循环同步等待结果）：底部无按钮，只显示提示
             return rects
@@ -415,6 +427,12 @@ class KitchenUI:
 
     def hit(self, point: tuple[int, int]) -> str | None:
         x, y = point
+        if self.omni_state:
+            # 实时问答是全屏模式：只命中「结束实时问答」，不能被底层食材池热区截胡
+            for name, (rx, ry, rw, rh) in self.button_rects().items():
+                if rx <= x < rx + rw and ry <= y < ry + rh:
+                    return name
+            return None
         for name, (rx, ry, rw, rh) in self.pool_chip_rects().items():
             if rx <= x < rx + rw and ry <= y < ry + rh:
                 return f"pool_chip:{name}"
@@ -505,6 +523,11 @@ class KitchenUI:
             c.draw_rect(rx, ry, rw, rh, self._color(image, bg), thickness=-1)
             tx = rx + (rw - int(len(label) * 21 * 0.66)) // 2
             c.draw_string(tx, ry + 11, label, self._color(image, fg), scale=0.66)
+        if "omni_btn" in rects:
+            ox, oy, ow, oh = rects["omni_btn"]
+            obg = ACCENT if self.pressed == "omni_btn" else BLUE
+            c.draw_rect(ox, oy, ow, oh, self._color(image, obg), thickness=-1)
+            c.draw_string(ox + 11, oy + 13, "问AI", self._color(image, BG), scale=0.58)
         vx, vy, vw, vh = rects["voice_btn"]
         vlabel = "听…" if self.voice_state else "语音"
         vbg = ACCENT if self.voice_state else BLUE
@@ -531,11 +554,40 @@ class KitchenUI:
         c = self._canvas
         w, h = self.w, self.h
         c.draw_rect(0, 0, w, h, self._color(image, BG), thickness=-1)
-        if self.page == "recipe":
+        if self.omni_state:
+            self._render_omni(c, image, w, h)
+        elif self.page == "recipe":
             self._render_recipe(c, image, w, h)
         else:
             self._render_patrol(c, image, w, h)
         self._disp.show(c)
+
+    def _render_omni(self, c, image, w, h):
+        """MiniCPM-o 实时问答态：实时画面 + 对话文本 + 结束按钮。"""
+        c.draw_string(16, 12, "MiniCPM-o 实时问答", self._color(image, FG), scale=0.78)
+        status = self.omni_status or ("连接中…" if self.omni_state == "connecting" else "正在听你说…")
+        c.draw_string(w - 238, 16, status[:18], self._color(image, ACCENT), scale=0.55)
+        preview = self.live_frame or self.frame_path
+        self._draw_preview(c, image, 16, 58, 272, 204, preview, "等待画面…")
+        if preview and Path(preview).exists():
+            self._draw_live_badge(c, image, 16, 58, "实时台面")
+        c.draw_rect(300, 58, 324, 204, self._color(image, CARD), thickness=-1)
+        c.draw_string(312, 68, "实时对话", self._color(image, ACCENT), scale=0.6)
+        reply = str(self.omni_reply or "").strip()
+        if reply:
+            self._draw_text(c, image, 312, 98, reply, FG, scale=0.66,
+                            max_chars=19, max_lines=4, line_h=30)
+        else:
+            hint = ("直接说话，可随时打断；\n可问：这一步怎么做？火候怎么判断？"
+                    if self.omni_state == "active"
+                    else "正在连接 MAP 并等待模型就绪…")
+            self._draw_text(c, image, 312, 98, hint, MUTED, scale=0.62,
+                            max_chars=20, max_lines=4, line_h=28)
+        band_y = h - 98 - 40
+        c.draw_string(16, band_y + 5, status[:46], self._color(image, MUTED), scale=0.62)
+        rects = self.button_rects()
+        self._draw_button(c, image, "omni_stop", rects["omni_stop"],
+                          "结束实时问答", DANGER, FG, scale=0.95)
 
     def _render_patrol(self, c, image, w, h):
         self._draw_topbar(c, image, "厨房看护")
@@ -966,7 +1018,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 voice_queue: "queue.Queue | None" = None,
                 watch_pause_fn: Callable[[], None] | None = None,
                 watch_resume_fn: Callable[[], None] | None = None,
-                local_probe_fn: Callable[[str], dict] | None = None) -> dict:
+                local_probe_fn: Callable[[str], dict] | None = None,
+                omni_available: bool | None = None,
+                omni_start_fn: Callable[[dict], dict] | None = None,
+                omni_stop_fn: Callable[[], None] | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -993,12 +1048,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     state.mode = mode
     ui.mode = mode
     sinks = sinks if sinks is not None else build_sinks(ui)
+    # MiniCPM-o 实时问答：可选通道（不接管巡检/步骤状态机）
+    ui.omni_available = (bool(omni_available) if omni_available is not None
+                         else bool(callable(omni_start_fn)))
+    omni_events: queue.Queue = queue.Queue()
+    omni_session: dict = {"id": None}
+    handoff_req: dict = {"app": None}
     cap = _RoundCapture(capture_fn)
     need_exit = need_exit or (lambda: False)
     last_report: dict = {}
     done = 0
     next_due = 0.0
     next_live = 0.0
+    next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
     exit_armed_until = 0.0
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
@@ -1043,6 +1105,82 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             voice_out_q.put(text)
 
     ui.voice_out = _speak
+
+    def _omni_hint(msg: str) -> None:
+        """空闲态也把实时问答结果写回页面状态栏，避免错误只藏在隐藏变量里。"""
+        ui.set_status(msg)
+        if ui.page == "recipe":
+            ui.recipe_status = msg
+
+    def _omni_context() -> dict:
+        dish = ""
+        if ui.dishes:
+            idx = min(max(0, ui.dish_idx), len(ui.dishes) - 1)
+            item = ui.dishes[idx]
+            if isinstance(item, dict):
+                dish = str(item.get("name", "") or "")
+        return {"page": ui.page, "dish": dish, "step": str(ui.cook_step or ""),
+                "ingredients": list(ui.pool.active_names())}
+
+    def _omni_event(sid, kind: str, payload) -> None:
+        omni_events.put((sid, kind, payload if isinstance(payload, dict) else {}))
+
+    def _drain_omni_events() -> None:
+        while True:
+            try:
+                sid, kind, payload = omni_events.get_nowait()
+            except queue.Empty:
+                break
+            except Exception:  # noqa: BLE001 — 队列异常不崩 UI
+                break
+            if omni_session["id"] is None or sid != omni_session["id"]:
+                continue
+            if kind == "status":
+                if ui.omni_state:
+                    ui.omni_status = str(payload.get("text") or "")[:30]
+            elif kind == "ready":
+                if ui.omni_state:
+                    ui.omni_state = "active"
+                    ui.omni_status = "正在听你说…"
+                    ui.omni_reply = ""
+                    _append_ui_event(ui_log, "omni_ready", mode=ui.omni_mode)
+            elif kind == "listen":
+                if ui.omni_state:
+                    ui.omni_state = "active"
+                    ui.omni_status = "正在听你说…"
+                    ui.omni_reply = ""
+            elif kind == "text":
+                if ui.omni_state:
+                    txt = str(payload.get("text") or "").strip()
+                    if txt:
+                        first = not ui.omni_reply
+                        ui.omni_reply = txt[:200]
+                        ui.omni_status = "正在回答…"
+                        if first:
+                            _append_ui_event(ui_log, "omni_text", chars=len(txt))
+            elif kind == "error":
+                err = str(payload.get("error") or "未知错误")
+                was_active = bool(ui.omni_state)
+                ui.omni_state = ""
+                ui.omni_status = f"实时问答失败：{err[:22]}"
+                _omni_hint(f"实时问答失败：{err[:22]}")
+                if was_active:
+                    _append_ui_event(ui_log, "omni_error", error=err[:180])
+                app = payload.get("handoff")
+                if app and not handoff_req["app"]:
+                    handoff_req["app"] = str(app)
+                    _append_ui_event(ui_log, "omni_fallback_handoff",
+                                     reason=err[:120], app=str(app))
+                    ui.omni_status = "进程内未接通，正在切 MiniCPM-o…"
+                    _omni_hint("正在切到 MiniCPM-o 实时应用…")
+            elif kind == "stopped":
+                if ui.omni_state:
+                    ui.omni_state = ""
+                    if not str(ui.omni_status).startswith("实时问答失败"):
+                        ui.omni_status = "已结束实时问答"
+                        _omni_hint("已结束实时问答")
+                    _append_ui_event(ui_log, "omni_stopped")
+                omni_session["id"] = None
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None}
     last_cam_sig: dict = {"sig": None, "frame": None}
@@ -1117,6 +1255,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         cam_worker["result"] = None
         cam_worker["error"] = None
         ui.camera_scanning = False
+        if ui.omni_state:
+            _append_ui_event(ui_log, "camera_result_discarded", reason="omni_active")
+            return False
         if ui.page != "recipe":
             return False
         if ui.recipe_confirmed or ui.cook is not None or ui.voice_state:
@@ -1272,6 +1413,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _drain_voice_queue() -> None:
         if voice_queue is None:
             return
+        if ui.omni_state:
+            while True:
+                try:
+                    voice_queue.get_nowait()
+                except Exception:  # noqa: BLE001 — 丢弃实时问答期间的旧语音
+                    break
+            return
         while True:
             try:
                 raw = voice_queue.get_nowait()
@@ -1360,6 +1508,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.render()
         _poll_cam_result()
         _drain_voice_queue()
+        _drain_omni_events()
+        if handoff_req["app"]:
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            break
         # 巡检完成回收（主线程统一改 state / UI；worker 只做取帧+MVP 判定）
         job = patrol_job
         just_finished = False
@@ -1395,6 +1549,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.snapshot(snapshot_path)
             next_due = time.time() + max(0.0, interval)
         if (time.time() >= next_due and ui.page == "patrol"
+                and not ui.omni_state
                 and patrol_job["thread"] is None and not just_finished):
             ui.set_status("巡检中…")
             ui.render()
@@ -1436,7 +1591,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.set_live_frame(frame, now=time.time())
                     discovery = (ui.page == "recipe" and not ui.recipe_confirmed
                                  and not (ui.cook is not None and ui.cook_step)
-                                 and not ui.voice_state)
+                                 and not ui.voice_state and not ui.omni_state)
                     if discovery and (cam_worker["thread"] is None
                                       or not cam_worker["thread"].is_alive()):
                         _start_cam_recognize(frame)
@@ -1478,6 +1633,83 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
+                continue
+            if act == "omni_stop":
+                if callable(omni_stop_fn):
+                    try:
+                        omni_stop_fn()
+                    except Exception as e:  # noqa: BLE001 — 结束失败不崩 UI
+                        print(f"[kitchen] 结束实时问答失败：{type(e).__name__}: {e}",
+                              file=__import__("sys").stderr)
+                omni_session["id"] = None
+                while True:
+                    try:
+                        omni_events.get_nowait()
+                    except Exception:  # noqa: BLE001
+                        break
+                ui.omni_state = ""
+                ui.omni_status = "已结束实时问答"
+                ui.omni_reply = ""
+                _omni_hint("已结束实时问答")
+                _append_ui_event(ui_log, "omni_stop")
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                continue
+            if act == "omni_btn":
+                if patrol_job["thread"] is not None and patrol_job["thread"].is_alive():
+                    ui.set_status("巡检进行中，完成后再进实时问答")
+                    _append_ui_event(ui_log, "omni_blocked", reason="patrol_running")
+                    ui.render()
+                    continue
+                if ui.voice_state:
+                    ui.set_status("当前语音输入未结束，稍后再进实时问答")
+                    _append_ui_event(ui_log, "omni_blocked", reason="voice_busy")
+                    ui.render()
+                    continue
+                if not callable(omni_start_fn):
+                    ui.omni_status = "实时问答未配置"
+                    _omni_hint("实时问答未配置")
+                    _append_ui_event(ui_log, "omni_unavailable", error="not_configured")
+                    ui.render()
+                    continue
+                ctx = _omni_context()
+                ctx["on_event"] = _omni_event
+                try:
+                    res = omni_start_fn(ctx)
+                except Exception as e:  # noqa: BLE001 — 启动失败不崩 UI
+                    res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                if not isinstance(res, dict):
+                    res = {}
+                if res.get("ok"):
+                    omni_session["id"] = res.get("session_id")
+                    ui.omni_mode = str(res.get("mode") or "inline")
+                    already = bool(res.get("already"))
+                    ui.omni_state = "active" if already else "connecting"
+                    ui.omni_status = "正在听你说…" if already else "连接 MiniCPM-o…"
+                    ui.omni_reply = ""
+                    _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    continue
+                if res.get("handoff"):
+                    app = str(res["handoff"])
+                    reason = str(res.get("reason") or "")
+                    handoff_req["app"] = app
+                    _append_ui_event(ui_log, "omni_fallback_handoff",
+                                     reason=reason[:120], app=app)
+                    ui.omni_status = "正在切到 MiniCPM-o 实时应用…"
+                    _omni_hint("正在切到 MiniCPM-o 实时应用…")
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    break
+                err = str(res.get("error") or "未知错误")
+                ui.omni_status = f"实时问答不可用：{err[:22]}"
+                _omni_hint(ui.omni_status)
+                _append_ui_event(ui_log, "omni_unavailable", error=err[:160])
+                ui.render()
                 continue
             if act == "voice_btn":
                 _voice_capture("voice_btn")
@@ -1664,8 +1896,22 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _append_ui_event(ui_log, "recipe_switch_dish", idx=ui.dish_idx,
                                  dish=(ui.dishes[ui.dish_idx].get("name", "") if ui.dishes else ""))
                 ui.render()
+        if ui.omni_state and time.time() >= next_omni_render:
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            next_omni_render = time.time() + 0.2
         time.sleep(0.05)
+    if omni_session["id"] is not None and callable(omni_stop_fn):
+        try:
+            omni_stop_fn()
+        except Exception:  # noqa: BLE001
+            pass
     ui.voice_out = prev_voice_out
     if voice_out_thread is not None:
         voice_out_q.put(None)
+    if handoff_req["app"]:
+        out = dict(last_report or {})
+        out["handoff_app"] = handoff_req["app"]
+        return out
     return last_report
