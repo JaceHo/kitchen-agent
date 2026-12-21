@@ -1,0 +1,90 @@
+{
+  "ts": 1797832090.0388258,
+  "points": 2,
+  "abnormal": [
+    "人在场"
+  ],
+  "summary": "巡检发现 1 处需要留意：判定存疑（无具体条目，见事件链）。",
+  "detail": [
+    {
+      "scene": "计算机屏幕显示 CAPTCHA 和应用程序图标界面",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "无实际烹饪器具",
+          "state": "unknown",
+          "evidence": "画面中没有可见的加热或运行中的电器，仅显示应用图标",
+          "confidence": "低",
+          "score": 0.3
+        }
+      ],
+      "hazards": [],
+      "normal": true,
+      "summary": "",
+      "target_label": "灶台",
+      "target_id": "stove",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 0.07,
+        "threshold": 6.0
+      }
+    },
+    {
+      "name": "无电器",
+      "state": "unknown",
+      "scene": "",
+      "normal": false,
+      "summary": "",
+      "hazards": [],
+      "appliances": [],
+      "local_cv": {
+        "available": true,
+        "person_present": false,
+        "person_count": 0,
+        "max_person_score": 0.0,
+        "source": "local_yolo",
+        "model": "yolo11s_pose.mud",
+        "error": ""
+      },
+      "person_present": false,
+      "person_present_source": "local_yolo",
+      "target_label": "人在场",
+      "target_id": "person",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 0.094,
+        "threshold": 6.0
+      }
+    }
+  ],
+  "risk": "safe",
+  "prefilter": {
+    "enabled": true,
+    "threshold": 6.0,
+    "total": 6,
+    "analyzed": 2,
+    "skipped": 4,
+    "save_pct": 66.7,
+    "skipped_dynamic": 4
+  },
+  "fused": {
+    "states": {
+      "无实际烹饪器具": {
+        "state": "unknown",
+        "evidence": "画面中没有可见的加热或运行中的电器，仅显示应用图标",
+        "confidence": "低"
+      }
+    },
+    "heard": [],
+    "hot": 0.0,
+    "cooking": false,
+    "confidence": "unknown"
+  },
+  "state": {
+    "mode": "home",
+    "stove_hot": 0.0,
+    "person_present": false
+  }
+}

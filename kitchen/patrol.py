@@ -186,7 +186,7 @@ def _clean_local_cv(res) -> dict | None:
 
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
            state: KitchenState | None = None, mode: str | None = None,
-           audio_events=None, local_probe_fn=None) -> dict:
+           audio_events=None, local_probe_fn=None, prefilter=None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
     state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
@@ -212,39 +212,45 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         frame = None
         captured_frame = None
         frame_key = None
+        prefilter_reuse = None
         try:
             frame = capture_fn(target)
             captured_frame = frame
             frame_key = _frame_cache_key(frame)
-            cached = verdict_cache.get(frame_key) if frame_key is not None else None
-            if cached is not None:
-                kind, val = cached
-                if kind == "err":
-                    raise val
-                v = val
+            if prefilter is not None:
+                prefilter_reuse = prefilter.lookup(tid or label, frame)
+            if prefilter_reuse is not None:
+                v = prefilter_reuse
             else:
-                try:
-                    v = analyze_fn(frame)
-                except Exception as e:
+                cached = verdict_cache.get(frame_key) if frame_key is not None else None
+                if cached is not None:
+                    kind, val = cached
+                    if kind == "err":
+                        raise val
+                    v = val
+                else:
+                    try:
+                        v = analyze_fn(frame)
+                    except Exception as e:
+                        if frame_key is not None:
+                            verdict_cache[frame_key] = ("err", e)
+                        raise
                     if frame_key is not None:
-                        verdict_cache[frame_key] = ("err", e)
-                    raise
-                if frame_key is not None:
-                    verdict_cache[frame_key] = ("ok", v)
-            if not isinstance(v, dict):
-                # 适配层返回 None/列表等非 dict（探针 L6）：按判定失败转人工，不崩整轮
-                v = {"scene": "", "hazards": [], "normal": False,
-                     "summary": f"判定失败（返回{type(v).__name__}），转人工确认",
-                     "confidence": "未知"}
-            else:
-                # 浅拷贝：分析层若缓存/复用 verdict 对象（同帧不重复推理），
-                # 下面写入 target_label/target_id 不能原地改写缓存（探针 L6：
-                # 旧实现让后一个目标覆盖前一个，详情/事件全标错目标）
-                v = dict(v)
-                # normal 的字符串写法（"false"/"true"）也归一：否则 "false" 是
-                # 真值 → 真实隐患被当正常静默吞掉。未知写法（"不确定"/None）
-                # 同样归一为 False（探针 J4）：未知不能算正常。
-                v["normal"] = _norm_flag(v.get("normal", True))
+                        verdict_cache[frame_key] = ("ok", v)
+                if not isinstance(v, dict):
+                    # 适配层返回 None/列表等非 dict（探针 L6）：按判定失败转人工，不崩整轮
+                    v = {"scene": "", "hazards": [], "normal": False,
+                         "summary": f"判定失败（返回{type(v).__name__}），转人工确认",
+                         "confidence": "未知"}
+                else:
+                    # 浅拷贝：分析层若缓存/复用 verdict 对象（同帧不重复推理），
+                    # 下面写入 target_label/target_id 不能原地改写缓存（探针 L6：
+                    # 旧实现让后一个目标覆盖前一个，详情/事件全标错目标）
+                    v = dict(v)
+                    # normal 的字符串写法（"false"/"true"）也归一：否则 "false" 是
+                    # 真值 → 真实隐患被当正常静默吞掉。未知写法（"不确定"/None）
+                    # 同样归一为 False（探针 J4）：未知不能算正常。
+                    v["normal"] = _norm_flag(v.get("normal", True))
         except Exception as e:
             # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
             # 采集成功但判定失败时保留帧路径：给本地 YOLO 旁证与证据链留现场。
@@ -253,7 +259,9 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                  "summary": f"采集/判定失败（{type(e).__name__}），转人工确认",
                  "_error": str(e)[:200]}
         # 本地 YOLO/Pose 旁证：只对「人在场」目标跑一次；失败安全降级。
-        if tid == "person" and local_probe_fn is not None and frame is not None:
+        # 预筛复用旧判定时不再重跑本地探针（省 NPU，旧判定已带 local_cv）。
+        if (prefilter_reuse is None and tid == "person"
+                and local_probe_fn is not None and frame is not None):
             try:
                 lkey = frame_key
                 if lkey is not None and lkey in local_cache:
@@ -280,7 +288,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                                 v["local_person_conflict"] = True
                         elif unknown_vlm or "person_present" not in v:
                             v["person_present"] = local_present
-                            v["person_present_source"] = "local_yolo"
+                            v["person_present_source"] = str(
+                                cleaned.get("source") or "local_yolo")
             except Exception as e:  # noqa: BLE001 — 本地旁证故障不能拦巡检
                 v["local_cv"] = {"available": False,
                                  "error": f"{type(e).__name__}: {e}"[:120]}
@@ -299,6 +308,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             elif isinstance(h, str):
                 clean_hazards.append({"item": h, "confidence": "低", "score": 0})
         v["hazards"] = clean_hazards
+        if prefilter is not None and prefilter_reuse is None:
+            prefilter.save(tid or label, v)
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),
                   default={"item": "", "confidence": "低", "score": 0})
         # 三条降级路径同口径：捕获异常(_error)、未知置信、analyze 解析失败
@@ -325,6 +336,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts,
               "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
+    if prefilter is not None:
+        report["prefilter"] = prefilter.summary()
     # 时序状态机：只在包含 stove/person 的目标集上启用
     if state is not None and {"stove", "person"} <= ids:
         now = time.time()

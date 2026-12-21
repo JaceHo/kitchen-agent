@@ -1,0 +1,64 @@
+{
+  "ts": 1797832187.411891,
+  "points": 2,
+  "abnormal": [
+    "灶台",
+    "人在场"
+  ],
+  "summary": "巡检发现 2 处需要留意：判定存疑（无具体条目，见事件链）。",
+  "detail": [
+    {
+      "scene": "",
+      "hazards": [],
+      "normal": false,
+      "summary": "判定失败（URLError）",
+      "confidence": "未知",
+      "target_label": "灶台",
+      "target_id": "stove",
+      "position": "kitchen"
+    },
+    {
+      "scene": "",
+      "hazards": [],
+      "normal": false,
+      "summary": "判定失败（URLError）",
+      "confidence": "未知",
+      "local_cv": {
+        "available": true,
+        "person_present": false,
+        "person_count": 0,
+        "max_person_score": 0.0,
+        "source": "local_yolo",
+        "model": "yolo11s_pose.mud",
+        "error": ""
+      },
+      "person_present": false,
+      "person_present_source": "local_yolo",
+      "target_label": "人在场",
+      "target_id": "person",
+      "position": "kitchen"
+    }
+  ],
+  "risk": "safe",
+  "prefilter": {
+    "enabled": true,
+    "threshold": 6.0,
+    "total": 2,
+    "analyzed": 2,
+    "skipped": 0,
+    "save_pct": 0.0,
+    "skipped_dynamic": 0
+  },
+  "fused": {
+    "states": {},
+    "heard": [],
+    "hot": 0.0,
+    "cooking": false,
+    "confidence": "unknown"
+  },
+  "state": {
+    "mode": "away",
+    "stove_hot": 0.0,
+    "person_present": false
+  }
+}

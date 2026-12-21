@@ -1,26 +1,67 @@
 #!/usr/bin/env python3
 """轻量预筛：低变化帧跳过完整 VLM 推理（学 S1 燎原奖韦东东「720→60 次/天」的降本公式）。
 
-真机实现 = 帧间差分（板上 OpenCV 或纯 Python 抽样比对均可）；本模块先落地
-**判定协议 + 成本账结构**，帧指纹算法在板上接（D2 集成），本机保持零依赖。
+实现 = 16x16 灰度帧差（Pillow，Mac dev 与板端预装环境都可用）；预筛只决定
+「这一帧要不要进 VLM」，不决定最终风险结论：
+- 首帧 / 读帧失败 / 上一判定 unknown → 必分析（fail-open，不拿省调用换漏检）；
+- 画面静止 → 复用上一轮判定，状态机仍按真实时间推进（灶热衰减、宽限升级不变）；
+- 画面变化（人进出、火点开/关）→ 必须重新分析。
 
-设计要点：
-- 预筛只决定「这一帧要不要进 VLM」，不决定结论——漏分析的帧按 unknown 沿用旧值；
-- 状态变化的时刻（人进出、火点开/关）必然产生帧差，正是必须分析的时刻。
+`kitchen/prefilter.py::call_budget` 仍保留原口径，给 EVAL 写可复算降本读数。
 """
 from __future__ import annotations
 
+import io
 import math
+from pathlib import Path
 
 
-def frame_signature(frame) -> float:
-    """帧指纹 → [0,1] 标量。真机：缩到 32x32 灰度后取均值（板上实现）。"""
-    raise NotImplementedError("板上实现：OpenCV/抽样灰度均值")
+def _load_image(frame):
+    """把路径 / bytes / bytearray / PIL Image 归一成 PIL.Image（灰度）。"""
+    from PIL import Image
+
+    if isinstance(frame, Image.Image):
+        im = frame
+    elif isinstance(frame, (bytes, bytearray)):
+        im = Image.open(io.BytesIO(bytes(frame)))
+    elif isinstance(frame, (str, Path)):
+        im = Image.open(frame)
+    else:
+        raise TypeError(f"unsupported frame type: {type(frame).__name__}")
+    return im.convert("L")
+
+
+def frame_signature(frame, size: int = 16) -> bytes:
+    """帧指纹 → size×size 灰度字节向量（0–255）。读帧失败向上抛，由预筛 fail-open。"""
+    from PIL import Image
+
+    n = max(4, int(size))
+    with _load_image(frame) as im:
+        return im.resize((n, n), Image.BILINEAR).tobytes()
+
+
+def signature_diff(a: bytes | None, b: bytes | None) -> float:
+    """两张帧指纹的平均绝对差（0–255 灰度级）；空/长度不一致视为最大差异。"""
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / float(len(a))
+
+
+# 兼容旧调用：标量指纹 → [0,1]（均值），仅作诊断/占位，不用于真实帧差预筛。
+def frame_signature_scalar(frame) -> float:
+    from PIL import Image
+
+    with _load_image(frame) as im:
+        im = im.resize((32, 32), Image.BILINEAR)
+        hist = im.histogram()
+    total = sum(hist) or 1
+    mean = sum(i * c for i, c in enumerate(hist)) / float(total)
+    return max(0.0, min(1.0, mean / 255.0))
 
 
 def should_analyze(prev_sig: float | None, cur_sig: float,
                    threshold: float = 0.08) -> bool:
-    """首帧必分析；帧差超过阈值才分析（有动静 = 值得推理）。
+    """标量版本：首帧必分析；帧差超过阈值才分析（有动静 = 值得推理）。
 
     探针 Y3：NaN/Inf 指纹（空帧求均值除零等）或 NaN 阈值让 abs(...) > threshold
     恒为 False → 预筛永久跳过后续帧，省成本变成漏检。未知/非有限一律分析。
@@ -36,6 +77,77 @@ def should_analyze(prev_sig: float | None, cur_sig: float,
     if not math.isfinite(th) or th < 0:
         return True
     return abs(cur - prev) > th
+
+
+class PrefilterState:
+    """跨轮次帧差预筛状态（由 board_run / board_ui 持有；线程内串行使用）。
+
+    lookup()：返回可复用旧判定 dict 则跳过本轮 VLM；返回 None 表示必须分析。
+    不修改传入的 cached verdict；调用方拿到的是浅拷贝。
+    """
+
+    def __init__(self, threshold: float = 6.0, enabled: bool = True, size: int = 16):
+        try:
+            th = float(threshold)
+        except (TypeError, ValueError, OverflowError):
+            th = 6.0
+        self.threshold = th if math.isfinite(th) and th >= 0 else 6.0
+        self.enabled = bool(enabled)
+        self.size = max(4, int(size))
+        self._sigs: dict[str, bytes] = {}
+        self._verdicts: dict[str, dict] = {}
+        self._total = 0
+        self._analyzed = 0
+        self._skipped = 0
+
+    def _is_unknown(self, v: dict) -> bool:
+        if v.get("_error"):
+            return True
+        if v.get("confidence") == "未知":
+            return True
+        return str(v.get("summary", "") or "").startswith(
+            ("判定失败", "解析失败", "JSON 损坏", "采集/判定失败"))
+
+    def lookup(self, key: str, frame) -> dict | None:
+        """决定本轮是否复用；复用返回带 _prefilter 标注的旧判定副本。"""
+        if not self.enabled:
+            return None
+        self._total += 1
+        try:
+            cur = frame_signature(frame, size=self.size)
+        except Exception:                 # noqa: BLE001 — 帧读不到一律分析（fail-open）
+            self._analyzed += 1
+            return None
+        prev = self._sigs.get(key)
+        prev_v = self._verdicts.get(key)
+        self._sigs[key] = cur
+        if (prev is not None and isinstance(prev_v, dict)
+                and not self._is_unknown(prev_v)):
+            diff = signature_diff(prev, cur)
+            if math.isfinite(diff) and diff < self.threshold:
+                self._skipped += 1
+                v = dict(prev_v)
+                v["_prefilter"] = {
+                    "reused": True,
+                    "diff": round(float(diff), 3),
+                    "threshold": self.threshold,
+                }
+                return v
+        self._analyzed += 1
+        return None
+
+    def save(self, key: str, verdict) -> None:
+        if not self.enabled or not isinstance(verdict, dict):
+            return
+        self._verdicts[key] = dict(verdict)
+
+    def summary(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            "threshold": self.threshold,
+            **call_budget(self._total, self._analyzed),
+            "skipped_dynamic": self._skipped,
+        }
 
 
 def _safe_count(raw) -> int | None:

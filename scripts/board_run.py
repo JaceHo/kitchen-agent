@@ -29,6 +29,7 @@ if str(ROOT) not in sys.path:
 
 from kitchen import board, local_cv, omni_realtime, settings, vision  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
+from kitchen.prefilter import PrefilterState  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
 
 
@@ -131,6 +132,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="关闭板载「随口说」语音输入（SenseVoice）")
     ap.add_argument("--no-local-cv", action="store_true",
                     help="关闭板端本地 YOLO/Pose 人在场旁证（失败时本就会自动降级）")
+    ap.add_argument("--no-prefilter", action="store_true",
+                    help="关闭帧差预筛（默认开启：静止帧复用旧判定省 VLM 调用）")
+    ap.add_argument("--prefilter-threshold", type=float,
+                    default=float(os.environ.get("KITCHEN_PREFILTER_THRESHOLD", "6.0")),
+                    help="16×16 灰度帧差阈值（0–255，默认 6.0；越大越省但更迟钝）")
     ap.add_argument("--no-omni", action="store_true",
                     help="关闭 MiniCPM-o 实时问答（进程内会话 + 官方应用交接）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
@@ -181,7 +187,12 @@ def _run(args) -> int:
                    or settings.get("local_cv.person_model", None))
     local_probe_fn = local_cv.make_person_probe(
         enabled=not args.no_local_cv and os.environ.get("KITCHEN_NO_LOCAL_CV") != "1",
-        model_path=local_model)
+        model_path=local_model,
+        profile_name=settings.profile())
+    prefilter = PrefilterState(
+        threshold=args.prefilter_threshold,
+        enabled=(not args.no_prefilter
+                 and os.environ.get("KITCHEN_NO_PREFILTER") != "1"))
 
     if args.ui:
         from kitchen import board_ui
@@ -242,9 +253,19 @@ def _run(args) -> int:
         omni_available = False
         if not args.no_omni and os.environ.get("KITCHEN_NO_OMNI") != "1":
             omni_cfg = omni_realtime.OmniConfig.from_settings()
-            frame_fn = realtime_cam.latest_jpeg if realtime_cam is not None else None
-            audio_factory = (omni_realtime.try_load_board_audio_factory(omni_cfg)
-                             if omni_cfg.enabled and frame_fn is not None else None)
+            is_local_omni = (settings.profile() == "dev"
+                             and getattr(omni_cfg, "protocol", "map") == "local")
+            if is_local_omni:
+                # Mac dev：没有板端相机/AudioIO，用夹具帧 + 本机音频 worker 接通
+                # misc_service/dev.sh omni（:19080 /backend）；服务在会话启动时按需拉起。
+                from kitchen import local_omni as dev_omni
+                frame_fn = dev_omni.make_dev_frame_fn(
+                    realtime_cam.latest_jpeg if realtime_cam is not None else None)
+                audio_factory = dev_omni.make_local_audio_factory()
+            else:
+                frame_fn = realtime_cam.latest_jpeg if realtime_cam is not None else None
+                audio_factory = (omni_realtime.try_load_board_audio_factory(omni_cfg)
+                                 if omni_cfg.enabled and frame_fn is not None else None)
             pause_watch = getattr(voice_input, "pause_watch", None) if voice_input is not None else None
             resume_watch = getattr(voice_input, "resume_watch", None) if voice_input is not None else None
             if (pause_watch is None and voice_input is not None
@@ -314,6 +335,7 @@ def _run(args) -> int:
                     need_exit=need_exit,
                     snapshot_path=args.snapshot or None,
                     local_probe_fn=local_probe_fn,
+                    prefilter=prefilter,
                     omni_available=omni_available,
                     omni_start_fn=omni_start_fn,
                     omni_stop_fn=omni_stop_fn,
@@ -347,7 +369,7 @@ def _run(args) -> int:
             done += 1
             report = patrol(capture_fn, analyze_fn, sinks, log_path=log_path,
                             targets=targets, state=state, mode=args.mode,
-                            local_probe_fn=local_probe_fn)
+                            local_probe_fn=local_probe_fn, prefilter=prefilter)
             nxt = report.pop("next_state", None)
             if nxt is not None:
                 state = nxt

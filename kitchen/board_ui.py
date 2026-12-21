@@ -1422,6 +1422,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 watch_pause_fn: Callable[[], None] | None = None,
                 watch_resume_fn: Callable[[], None] | None = None,
                 local_probe_fn: Callable[[str], dict] | None = None,
+                prefilter=None,
                 omni_available: bool | None = None,
                 omni_start_fn: Callable[[dict], dict] | None = None,
                 omni_stop_fn: Callable[[], None] | None = None) -> dict:
@@ -2383,7 +2384,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     patrol_job["result"] = patrol(
                         cap, analyze_fn, _sinks, log_path=log_path,
                         targets=targets, state=_state, mode=_mode,
-                        local_probe_fn=local_probe_fn)
+                        local_probe_fn=local_probe_fn, prefilter=prefilter)
                 except Exception as e:  # noqa: BLE001 — 巡检异常不能打崩 UI/预览
                     patrol_job["error"] = f"{type(e).__name__}: {e}"
 

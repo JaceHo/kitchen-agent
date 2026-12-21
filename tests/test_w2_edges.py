@@ -97,9 +97,13 @@ def test_r5_dish_name_keeps_real():
     assert dish_name({"name": "西红柿炒鸡蛋"}) == "西红柿炒鸡蛋"
 
 
-# ---------- R6 prefilter stub honesty ----------
+# ---------- R6 prefilter 真实实现（2026-12-21 接入） ----------
 
-def test_r6_frame_signature_is_explicit_stub(tmp_path):
-    from kitchen.prefilter import frame_signature
-    with pytest.raises(NotImplementedError):
-        frame_signature(str(tmp_path / "none.jpg"))            # 板上实装；dev 不装半成品
+def test_r6_frame_signature_real_impl_fails_open_on_bad_frame(tmp_path):
+    from kitchen.prefilter import PrefilterState, frame_signature
+    with pytest.raises(Exception):
+        frame_signature(str(tmp_path / "none.jpg"))            # 坏帧向上抛，交给预筛 fail-open
+    gate = PrefilterState(threshold=6.0)
+    # 坏帧不能静默跳过 → lookup 必须返回 None（必须调用分析）
+    assert gate.lookup("stove", str(tmp_path / "none.jpg")) is None
+    assert gate.summary()["analyzed"] == 1

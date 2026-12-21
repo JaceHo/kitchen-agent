@@ -1,0 +1,169 @@
+{
+  "captured_at": "2026-12-21T13:45:00+08:00",
+  "hostkind": "board",
+  "board": "maixcam2-943c (qa profile, WiFi JM301 192.168.31.186)",
+  "lan_local_vlm": {
+    "model": "MiniCPM-V-4_6-Q4_K_M.gguf",
+    "server": "Mac mini M4 Pro llama.cpp @127.0.0.1:8081 via scripts/lan_local_vlm.py bridge 192.168.31.105:18081",
+    "evidence": "板端真实相机帧 → 局域网本地 MiniCPM-V → 结构化判定 → 状态机/哈希链",
+    "report": {
+      "ts": 1797832028.0031676,
+      "points": 2,
+      "abnormal": [
+        "灶台"
+      ],
+      "summary": "巡检发现 1 处需要留意：判定存疑（无具体条目，见事件链）。",
+      "detail": [
+        {
+          "name": "none",
+          "state": "unknown",
+          "scene": "",
+          "normal": false,
+          "summary": "",
+          "hazards": [],
+          "appliances": [],
+          "target_label": "灶台",
+          "target_id": "stove",
+          "position": "kitchen"
+        },
+        {
+          "scene": "屏幕显示应用界面，含CAPTCHA和图标栏，无明显危险",
+          "person_present": false,
+          "applices": [
+            {
+              "name": "none",
+              "state": "unknown"
+            }
+          ],
+          "hazards": [],
+          "normal": true,
+          "summary": "",
+          "appliances": [],
+          "local_cv": {
+            "available": true,
+            "person_present": false,
+            "person_count": 0,
+            "max_person_score": 0.0,
+            "source": "local_yolo",
+            "model": "yolo11s_pose.mud",
+            "error": ""
+          },
+          "person_present_source": "vlm",
+          "target_label": "人在场",
+          "target_id": "person",
+          "position": "kitchen"
+        }
+      ],
+      "risk": "safe",
+      "prefilter": {
+        "enabled": true,
+        "threshold": 6.0,
+        "total": 2,
+        "analyzed": 2,
+        "skipped": 0,
+        "save_pct": 0.0,
+        "skipped_dynamic": 0
+      },
+      "fused": {
+        "states": {},
+        "heard": [],
+        "hot": 0.0,
+        "cooking": false,
+        "confidence": "unknown"
+      },
+      "state": {
+        "mode": "home",
+        "stove_hot": 0.0,
+        "person_present": false
+      }
+    },
+    "chain_ok": true,
+    "chain_count": 2,
+    "single_request_latency_sec": 8.48,
+    "note": "单次 640×480 帧延迟为单个样本；本地 VLM 偶发结构化漂移（灶台目标一次只返回设备条目），如实记录"
+  },
+  "prefilter_bench": {
+    "condition": "真板静态机位（屏幕画面），3 轮 × 2 目标（stove/person），阈值 6.0，interval 2s，本地 MiniCPM-V",
+    "result": {
+      "enabled": true,
+      "threshold": 6.0,
+      "total": 6,
+      "analyzed": 2,
+      "skipped": 4,
+      "save_pct": 66.7,
+      "skipped_dynamic": 4
+    },
+    "round1_analyzed": 2,
+    "round2_skipped": 2,
+    "round3_skipped": 2,
+    "note": "动态场景/真实厨房触发率未测"
+  },
+  "offline_failure": {
+    "condition": "真板，MAP_API_BASE 指向不可达 127.0.0.1:9，away 模式，2 目标",
+    "report": {
+      "ts": 1797832187.411891,
+      "points": 2,
+      "abnormal": [
+        "灶台",
+        "人在场"
+      ],
+      "summary": "巡检发现 2 处需要留意：判定存疑（无具体条目，见事件链）。",
+      "detail": [
+        {
+          "scene": "",
+          "hazards": [],
+          "normal": false,
+          "summary": "判定失败（URLError）",
+          "confidence": "未知",
+          "target_label": "灶台",
+          "target_id": "stove",
+          "position": "kitchen"
+        },
+        {
+          "scene": "",
+          "hazards": [],
+          "normal": false,
+          "summary": "判定失败（URLError）",
+          "confidence": "未知",
+          "local_cv": {
+            "available": true,
+            "person_present": false,
+            "person_count": 0,
+            "max_person_score": 0.0,
+            "source": "local_yolo",
+            "model": "yolo11s_pose.mud",
+            "error": ""
+          },
+          "person_present": false,
+          "person_present_source": "local_yolo",
+          "target_label": "人在场",
+          "target_id": "person",
+          "position": "kitchen"
+        }
+      ],
+      "risk": "safe",
+      "prefilter": {
+        "enabled": true,
+        "threshold": 6.0,
+        "total": 2,
+        "analyzed": 2,
+        "skipped": 0,
+        "save_pct": 0.0,
+        "skipped_dynamic": 0
+      },
+      "fused": {
+        "states": {},
+        "heard": [],
+        "hot": 0.0,
+        "cooking": false,
+        "confidence": "unknown"
+      },
+      "state": {
+        "mode": "away",
+        "stove_hot": 0.0,
+        "person_present": false
+      }
+    },
+    "result": "VLM URLError → 两目标 normal=false / 判定失败（URLError）转人工；person 由 local_yolo 补 person_present=false；事件哈希链 ok、2 条"
+  }
+}
