@@ -34,6 +34,8 @@ from . import settings
 
 DEFAULT_MODEL = "MiniCPM-o-4.5-Realtime"
 DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime"
+DEFAULT_LOCAL_MODEL = "MiniCPM-o-4.5-GGUF"
+DEFAULT_LOCAL_URL = "ws://127.0.0.1:19080/backend"
 DEFAULT_APP_DIR = "/maixapp/apps"
 DEFAULT_HANDOFF_APP = "map_omni_cam2"
 
@@ -46,6 +48,7 @@ MAX_OUTPUT_AUDIO = 24000 * 4 * 5
 @dataclass
 class OmniConfig:
     enabled: bool = True
+    protocol: str = "map"          # map = 官方 MAP realtime；local = dev llama-omni-server /backend
     model: str = DEFAULT_MODEL
     ws_url: str = ""
     api_key: str = ""
@@ -79,6 +82,9 @@ class OmniConfig:
                  or _get("model", "") or DEFAULT_MODEL)
         ws_url = (os.environ.get("KITCHEN_OMNI_URL")
                   or _get("url", "") or "")
+        protocol_raw = (os.environ.get("KITCHEN_OMNI_PROTOCOL")
+                        or _get("protocol", "") or "").strip().lower()
+        protocol = _normalize_protocol(protocol_raw, ws_url)
         try:
             api_key = settings.model_api_key()
         except Exception:  # noqa: BLE001
@@ -101,6 +107,7 @@ class OmniConfig:
 
         return cls(
             enabled=enabled,
+            protocol=protocol,
             model=str(model).strip(),
             ws_url=str(ws_url).strip(),
             api_key=str(api_key).strip(),
@@ -114,6 +121,40 @@ class OmniConfig:
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
             audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
         )
+
+
+_THINK_TAGS = ("<think>", "</think>")
+
+
+def _local_display_text(raw: str) -> str:
+    """本机 llama-omni-server 会输出裸 <think> 标记；展示前清理（不影响 MAP）。"""
+    text = str(raw or "")
+    for tag in _THINK_TAGS:
+        text = text.replace(tag, "")
+    # 流式 delta 可能把标签切成两半：末尾暂时不完整的标签前缀先不展示。
+    for tag in _THINK_TAGS:
+        for n in range(len(tag) - 1, 0, -1):
+            if text.endswith(tag[:n]):
+                text = text[:-n]
+                break
+    return text.strip()
+
+
+def _normalize_protocol(raw: str, ws_url: str = "") -> str:
+    """协议归一：dev 本机 llama-omni-server 的 /backend 用 local，其余保持 map。"""
+    text = str(raw or "").strip().lower()
+    if text in ("local", "dev", "llama_omni", "llama-omni", "llama.cpp-omni"):
+        return "local"
+    if text in ("map", "official", "realtime"):
+        return "map"
+    try:
+        parts = urlsplit(str(ws_url or "").strip())
+        if (parts.hostname in ("127.0.0.1", "localhost", "::1")
+                and parts.path.rstrip("/").endswith("/backend")):
+            return "local"
+    except Exception:  # noqa: BLE001
+        pass
+    return "map"
 
 
 def build_realtime_url(api_base: str | None = None, model: str = DEFAULT_MODEL,
@@ -147,8 +188,12 @@ def build_realtime_url(api_base: str | None = None, model: str = DEFAULT_MODEL,
 
 
 def resolve_ws_url(config: OmniConfig, profile_name: str | None = None) -> str:
+    protocol = _normalize_protocol(getattr(config, "protocol", "map"), config.ws_url)
     if config.ws_url:
+        # local 的 /backend 由 llama-omni-server 暴露，不是 MAP 的 /v1/realtime
         return build_realtime_url(model=config.model, override=config.ws_url)
+    if protocol == "local":
+        return DEFAULT_LOCAL_URL
     api_base = ""
     try:
         api_base = str(settings.get("model.api_base", "", profile_name=profile_name) or "")
@@ -218,11 +263,32 @@ def float24_to_cam2(pcm: bytes) -> bytes:
 class RealtimeSession:
     """MiniCPM-o 4.5 video duplex 协议状态机（无板端依赖，可单测）。"""
 
-    def __init__(self, websocket, system_prompt: str = "你是一个简洁的语音视觉助手。"):
+    def __init__(self, websocket, system_prompt: str = "你是一个简洁的语音视觉助手。",
+                 *, protocol: str = "map"):
         self.ws = websocket
         self.system_prompt = str(system_prompt or "")
+        self.protocol = _normalize_protocol(protocol)
         self.state = "waiting"
         self.session_id: str | None = None
+
+    @property
+    def is_local(self) -> bool:
+        return self.protocol == "local"
+
+    async def start(self) -> None:
+        """开始会话握手：MAP 等 queued→queue_done 后发 init；local 连上即发 init。"""
+        if not self.is_local or self.state != "waiting":
+            return
+        payload = {
+            "system_prompt": self.system_prompt,
+            "mode": "full_duplex",
+            "use_tts": True,
+        }
+        await self.ws.send(json.dumps({
+            "type": "session.init",
+            "payload": payload,
+        }, ensure_ascii=False))
+        self.state = "initializing"
 
     async def receive(self) -> dict:
         raw = await self.ws.recv()
@@ -287,7 +353,8 @@ class RealtimeSession:
             }
         if kind == "session.closed":
             self.state = "closed"
-            return {"type": "closed", "reason": str(event.get("reason", "") or "")}
+            reason = str(event.get("reason", "") or event.get("diagnostic", "") or "")
+            return {"type": "closed", "reason": reason}
         return {"type": "ignored"}
 
     async def send_input(self, pcm_f32_16k: bytes, jpeg: bytes) -> None:
@@ -314,6 +381,10 @@ class RealtimeSession:
     async def close(self) -> None:
         if self.state in ("closed", "closing"):
             return
+        if self.is_local:
+            # llama-omni-server 的 /backend 只收 input.append；直接关 WS 即可
+            self.state = "closed"
+            return
         self.state = "closing"
         await self.ws.send(json.dumps({"type": "session.close", "reason": "user_stop"}))
 
@@ -324,17 +395,33 @@ def websockets_available() -> bool:
 
 @asynccontextmanager
 async def default_ws_connect(api_key: str, url: str):
-    """默认 WebSocket 连接（websockets 10.x / 15.x 头参数兼容）。"""
-    if not api_key:
+    """默认 WebSocket 连接（websockets 10.x / 15.x 头参数兼容）。
+
+    MAP 云端必须带 Bearer key；dev 本机 llama-omni-server /backend 在回环地址上
+    无需鉴权，不能因为 dev 没配 MAP_API_KEY 就把本地链路挡在门外。
+    """
+    host = ""
+    try:
+        host = str(urlsplit(str(url)).hostname or "")
+    except Exception:  # noqa: BLE001
+        host = ""
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if not api_key and not loopback:
         raise ValueError("MAP key is required")
     import websockets  # 延迟导入：dev/单测无依赖也能导入本模块
     major = int(str(websockets.__version__).split(".")[0])
     header_name = "additional_headers" if major >= 14 else "extra_headers"
-    options = {
-        header_name: {"Authorization": "Bearer " + str(api_key)},
+    options: dict[str, Any] = {
         "max_size": 2 << 20,
         "open_timeout": 12,
     }
+    if loopback:
+        # 本机 llama-omni-server 推理可能阻塞同一事件循环数十秒；开启默认
+        # 20s 保活 ping 会被判 keepalive timeout 断开，只对回环关闭心跳。
+        # 云端 MAP 保持默认心跳不变。
+        options["ping_interval"] = None
+    if api_key and not loopback:
+        options[header_name] = {"Authorization": "Bearer " + str(api_key)}
     async with websockets.connect(url, **options) as ws:
         yield ws
 
@@ -405,6 +492,8 @@ def has_switch_app() -> bool:
 
 
 def handoff_target_available(config: OmniConfig) -> bool:
+    if _normalize_protocol(getattr(config, "protocol", "map"), config.ws_url) == "local":
+        return False
     app_dir = Path(config.apps_dir) / config.handoff_app
     return (app_dir / "main.py").is_file() and has_switch_app()
 
@@ -478,6 +567,9 @@ class RealtimeEngine:
         self._before_audio = before_audio
         self._after_audio = after_audio
         self._url = resolve_ws_url(config)
+        self._protocol = _normalize_protocol(getattr(config, "protocol", "map"),
+                                             config.ws_url)
+        self._backend = "本机 Omni" if self._protocol == "local" else "MAP"
         self._text_buf = ""
 
     def _emit(self, kind: str, payload: dict | None = None) -> None:
@@ -514,10 +606,11 @@ class RealtimeEngine:
     async def _wait_ready(self, session: RealtimeSession) -> None:
         deadline = time.monotonic() + max(0.05, float(self.config.ready_timeout_s))
         poll = max(0.01, float(self.config.poll_s))
+        await session.start()
         while not self._stop.is_set():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("等待 MAP 会话超时")
+                raise TimeoutError(f"等待{self._backend}会话超时")
             try:
                 event = await asyncio.wait_for(
                     session.receive(), timeout=min(poll, max(0.01, remaining)))
@@ -533,9 +626,11 @@ class RealtimeEngine:
             elif kind == "error":
                 msg = event.get("message") or ""
                 code = event.get("code", "unknown")
-                raise RuntimeError(f"MAP 会话错误：{code}{(' ' + msg) if msg else ''}")
+                raise RuntimeError(f"{self._backend} 会话错误：{code}{(' ' + msg) if msg else ''}")
             elif kind == "closed":
-                raise RuntimeError("MAP 会话已关闭")
+                reason = str(event.get("reason", "") or "")
+                raise RuntimeError(f"{self._backend} 会话已关闭"
+                                   + (f"：{reason[:160]}" if reason else ""))
 
     async def _receive_loop(self, session: RealtimeSession, speaker) -> None:
         poll = max(0.01, float(self.config.poll_s))
@@ -549,7 +644,10 @@ class RealtimeEngine:
                 delta = str(event.get("text", "") or "")
                 if delta:
                     self._text_buf = (self._text_buf + delta)[-600:]
-                    self._emit("text", {"text": self._text_buf})
+                    shown = (_local_display_text(self._text_buf)
+                             if session.is_local else self._text_buf)
+                    if shown:
+                        self._emit("text", {"text": shown})
             elif kind == "listen":
                 self._text_buf = ""
                 self._emit("listen", {})
@@ -567,10 +665,10 @@ class RealtimeEngine:
                         raise RuntimeError(f"播放失败：{type(e).__name__}: {e}") from e
             elif kind == "error":
                 code = event.get("code", "unknown")
-                raise RuntimeError(f"MAP 会话错误：{code}")
+                raise RuntimeError(f"{self._backend} 会话错误：{code}")
             elif kind == "closed":
                 if not self._stop.is_set():
-                    raise RuntimeError("MAP 会话已断开")
+                    raise RuntimeError(f"{self._backend} 会话已断开")
 
     async def _send_loop(self, session: RealtimeSession, audio, units: asyncio.Queue,
                          recv_task: asyncio.Task) -> None:
@@ -616,16 +714,26 @@ class RealtimeEngine:
                 except Exception:  # noqa: BLE001
                     pass
                 paused = True
-            self._emit("status", {"text": "连接 MAP…"})
+            if self._protocol == "local":
+                if (os.environ.get("KITCHEN_ENV") or "dev").strip().lower() in ("", "dev"):
+                    try:
+                        from . import local_omni
+                        await asyncio.to_thread(local_omni.ensure_service)
+                    except Exception as e:  # noqa: BLE001 — 起服务失败由建连报错兜底
+                        self._emit("status", {"text": f"本机 Omni 服务启动异常：{type(e).__name__}"})
+                self._emit("status", {"text": "连接本机 Omni…"})
+            else:
+                self._emit("status", {"text": "连接 MAP…"})
             async with self._ws_connect(self.config.api_key, self._url) as ws:
-                session = RealtimeSession(ws, self.prompt)
+                session = RealtimeSession(ws, self.prompt, protocol=self._protocol)
                 await self._wait_ready(session)
                 if self._stop.is_set():
                     return
                 if self.config.audio_settle_s > 0:
                     await asyncio.sleep(self.config.audio_settle_s)
                 if self.audio_factory is None:
-                    raise RuntimeError("板端音频通道不可用")
+                    raise RuntimeError("本机音频通道不可用" if self._protocol == "local"
+                                       else "板端音频通道不可用")
                 audio = self.audio_factory()
                 speaker = audio.start_speaker()
                 loop = asyncio.get_running_loop()
@@ -709,18 +817,23 @@ class OmniMode:
     def inline_unavailable_reason(self) -> str:
         if not self.config.enabled:
             return "实时问答已关闭"
-        if not self.config.api_key:
+        is_local = _normalize_protocol(getattr(self.config, "protocol", "map"),
+                                       self.config.ws_url) == "local"
+        if not is_local and not self.config.api_key:
             return "未配置 MAP_API_KEY"
         if self.frame_fn is None:
             return "实时画面未开启"
         if self.audio_factory is None:
-            return "板端音频通道不可用"
+            return "本机音频通道不可用" if is_local else "板端音频通道不可用"
         if self.ws_connect is None and not websockets_available():
             return "缺 websockets 依赖"
         return ""
 
     def handoff_available(self) -> bool:
         if not self.config.enabled:
+            return False
+        if _normalize_protocol(getattr(self.config, "protocol", "map"),
+                               self.config.ws_url) == "local":
             return False
         if self._handoff_override is not None:
             return bool(self._handoff_override)

@@ -82,3 +82,5 @@ cd ~/code/kitchen-agent
   `omni prepare` 会自动克隆/编译并修补上游 master 在 macOS 关闭 CoreML 时的两处条件编译缺口。
 - `omni smoke` 会实际加载约 8+ GB GGUF 到内存（M4 Pro 24GB 实测约 19s）；用 `dev.sh run omni -- <cmd>` 或测试结束后自动释放。
 - `omni` 是 dev 本机测试模型；qa/prod 的实时会话仍走板端 / 官方 MAP WebSocket 链路。
+- 主链路接入（仅 dev）：`env/dev.yaml` 的 `omni.protocol: local` + `url: ws://127.0.0.1:19080/backend`；`board_run` 进入实时问答时由 `kitchen.local_omni.ensure_service()` 走 `misc_service.lifecycle` 懒加载/复用（`KITCHEN_DEV_AUTOSTART=0` 或 `KITCHEN_OMNI_AUTOSTART=0` 可关），会话结束释放本次拉起的服务。输入音可用 `KITCHEN_OMNI_AUDIO_WAV`（16k/16bit 单声道 WAV 循环）做确定性回放，帧用 `tests/fixtures/ingredients1.jpg`（`KITCHEN_OMNI_FRAME` 可覆盖）；真实 Mac 麦/扬声器由 `kitchen/voice_workers/omni_audio_worker.py` 通过 `~/code/ai/voice-venv` 驱动。
+- 本机协议注意：`llama-omni-server` 在推理阻塞时会超过 WebSocket 默认 20s 保活 ping，回环连接已设 `ping_interval=None`；其流式文本可能夹裸 `<think>` 标签，local 协议在展示前清理，不影响 MAP。首次 `omni start` 的 `/health=ok` 可能早于权重 `omni_init` 完成，`session.init` 需等 `ready_timeout_s`（默认 120s）。

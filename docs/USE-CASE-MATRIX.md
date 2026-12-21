@@ -209,33 +209,3 @@ Mimic：VLM 识别、推荐 LLM、手机补图、MiniCPM-o（不烧远端模型�
 ```bash
 KITCHEN_ENV=dev python3 -m pytest tests/test_hardware_dev_angles.py -q   # 6 例，约 47s（真机）
 ```
-
-## J · 菜谱语音闭环 · 六角度全面联测（2026-12-21，dev mode）
-
-用户真实链路：LAN 浏览器（本机 ego-browser 真开页）补拍冰箱 + 厨房柜 → 随口补/删食材 →
-点击或语音选菜自动继续 → 做菜步骤与流程逻辑双向语音 → 厨房闲聊 / 纠错 / 计时 / 审计。
-
-| 角度 | 刁钻用户现实 | 测试文件 `tests/test_recipe_voice_casual_angles.py` |
-|---|---|---|
-| A 场景/故事 | ego-browser 真打开 LAN 上传页连续传冰箱/橱柜两张图 → 等待时口述「还有鸡蛋、小葱」→ 收补图 → 语音「今天吃什么」自动确认推荐 → 语音「第一个」自动开做第1步 → 「下一步」 | `test_angle_a_ego_browser_lan_upload_then_voice_only_auto_start` |
-| B 用户旅程 | 点击路径（确认→换一道→开始教学）与语音路径（确认看推荐→换一道→拒选「不要第一个」→报菜名/「开始」）等价；确认门前不自动推荐；做菜中「换一道」也确实换菜 | `test_angle_b_click_and_voice_selection_paths_are_equivalent` |
-| C 用户时序 | 做菜中连说「下一步」×2（ASR 复读防抖只推一步）→「先别继续」→「重复」→「还要多久」（答当前/下一步/计时剩余）→「换到第4步」；不跳步、不误完成 | `test_angle_c_voice_timing_noise_negation_repeat_and_switch` |
-| D 厨房时序 | 第2步 30s 计时到点只响一次且带菜名/提醒词 → 「然后呢」答当前/下一步 → 「换到第2步」重做并重挂计时再次到点 → 换步做完；审计有完成记录 | `test_angle_d_kitchen_timeline_timer_rearm_and_process_questions` |
-| E Casual | 空厨房「今天天气不错」零播报零入池；「橱柜里没有西红柿，还有鸡蛋和土豆」否定+肯定混合只留鸡蛋/土豆；推荐后「不要第一个」不误开做；点改食材后「没有鸡蛋」去掉、补「青菜」不悄悄恢复；「巡检/菜谱」切页不丢状态 | `test_angle_e_casual_chatter_negation_correction_and_mode_switch` |
-| F 系统时序 | 并发 3 路 LAN 上传（含同图重复）幂等；等待时口述鸡蛋；并发复读双「今天吃什么」只确认推荐一次；复读双「第一个」不跳步/换菜；每条 TTS 前后 pause/speak/resume 成对；审计哈希链/照片证据有效 | `test_angle_f_concurrent_upload_confirm_idempotent_and_audit_chain` |
-
-本轮联测暴露并补齐的 3 个真实用户缺口：
-1. **推荐态语音选菜未接线**：`run_ui_loop` 之前只在做菜态调 `CookSession`，推荐列表出来说「第一个/就做西红柿炒鸡蛋/开始/换一道/不要第一个」不会选菜或开做；新增 `classify_recipe_choice` + UI `_voice_start_dish` / `_voice_change_dish`，与点击共用状态机并记录审计。
-2. **语音「今天吃什么」不会自动推进**：过去在菜谱页只被模式口令拦截；现在确认页已有食材时会作为显式确认直接推荐（未确认前仍绝不调 recommend），推荐后仅复述候选不重算。
-3. **随口纠错与过程追问太弱**：新增 `parse_spoken_removals`（口述「没有鸡蛋/不要青菜」去掉池内对应项）；`CookSession.status` 补当前步骤、下一步与计时剩余/已响状态；新增「然后呢/接下来做什么/总几步」等过程逻辑问法；做菜中「换一道」正确换菜而非被误读为「换第1步」。
-
-真实浏览器联调口径：`ego-browser nodejs -e` 打开 `http://<LAN_IP>:<port>/?token=...`，
-`page.setInputFiles("#f", [abs])` 分别选 fridge.jpg/cabinet.jpg → 点 `#b` 两次，均等到
-「上传成功」且按钮 re-enable；页面 `/status` 仍不作为断言依据（ego 内页面 fetch 会挂起），
-以服务端 `status()/history` 计数为准。
-
-复跑：
-
-```bash
-KITCHEN_ENV=dev python3 -m pytest tests/test_recipe_voice_casual_angles.py -q   # 6 例，约 18s
-```

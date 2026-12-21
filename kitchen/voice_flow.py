@@ -211,24 +211,18 @@ _CONFIRM_CHOICE = {
     "看看能做什么菜", "能做什么", "能做什么菜", "看看吃什么", "看看有啥吃的",
 }
 _CHANGE_DISH_PHRASES = (
-    "换一道", "换一个", "换道菜", "换个菜", "换菜", "换别的", "换到别的",
+    "换一道", "换一个", "换一道菜", "换个菜", "换菜", "换别的", "换到别的",
     "下一道", "下一个", "另一个", "另一道", "换个别的", "再来一道",
 )
 
 
 def is_change_dish_command(text: str) -> bool:
-    """做菜中「换一道」类口语（与「换第3步」区分：带步数的是切步，不是换菜）。
-
-    注意 cooking.parse_command 会把「换一道/换一个」误读成 switch 第1步
-    （中文「一」+ 量词），所以在做菜语境这里按「道/个/份/盘/菜」短语优先判换菜；
-    「下一个」保留给做菜推进（下一步），避免和「下一道」混淆。
-    """
+    """做菜中「换一道」类口语（与「换第3步」区分：带步数的是切步，不是换菜）。"""
     t = _normalize(text)
-    if not t or "步" in t:
+    if not t or not any(k in t for k in _CHANGE_DISH_PHRASES):
         return False
-    if t in ("下一个", "下一"):
-        return False
-    return any(k in t for k in _CHANGE_DISH_PHRASES)
+    act, _ = cooking.parse_command(text)
+    return act not in ("switch", "next", "repeat", "status", "negated")
 
 
 def classify_recipe_choice(text: str, names) -> tuple[str, int | None] | None:

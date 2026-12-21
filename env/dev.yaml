@@ -26,6 +26,20 @@ voice:
   voxcpm2_dir: ${KITCHEN_VOXCPM2_DIR:-~/code/ai/voxcpm2}
   timesteps: 4                 # dev 速度优先；质量可调到 6–10
   device: auto                 # Apple Silicon 优先 mps，失败可显式 cpu
+omni:
+  # Mac 本机 MiniCPM-o 4.5：misc_service/dev.sh omni 拉起 llama-omni-server :19080；
+  # 主链路按需自动拉起（退出释放），qa/prod 不受影响。
+  enabled: true
+  protocol: local              # local = llama-omni-server /backend；map = 官方 MAP
+  url: ws://127.0.0.1:19080/backend
+  model: MiniCPM-o-4.5-GGUF
+  ready_timeout_s: 120         # 首次 session.init 加载全套权重可能 20–120s
+  poll_s: 0.2
+  audio_settle_s: 0.25
+local_cv:
+  # Mac 无 maix.nn：dev 用 OpenCV HOG（auto）或确定性 mimic（person/empty）演练预筛旁证
+  mode: dev_mimic
+  mimic: ${KITCHEN_LOCAL_CV_MIMIC:-auto}
 notify:
   channel: none                # dev 不推送
 log: ./data/events.dev.jsonl   # 与真机 events.jsonl 隔离，防污染证据链

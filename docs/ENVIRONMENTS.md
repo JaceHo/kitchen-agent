@@ -5,9 +5,9 @@
 
 | profile | 跑在哪 | 相机 | 模型 | 推送 | 用途 |
 |---|---|---|---|---|---|
-| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 默认本地 llama.cpp `:8081`（MiniCPM-V-4.6）；语音：本机 SenseVoice（ASR）+ VoxCPM2（TTS，`~/code/ai/`）；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
-| **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
-| **prod** | 评审现场（Mac 也可直接跑） | 同 qa | 官方 MAP API（`MAP_API_BASE`/`MAP_MODEL`） | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
+| **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 全部走本机替身：llama.cpp `:8081`（MiniCPM-V-4.6）+ 本机 SenseVoice/VoxCPM2（`:8095`）+ 本机 MiniCPM-o `:19080`；本地人形预筛用 OpenCV HOG / 确定性 mimic；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
+| **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 板端本地小模型（SenseVoice ASR、YOLO11 Pose 人在场旁证）+ 官方 MAP API（MiniCPM-V 判定、MiniCPM-o 实时、VoxCPM2 告警 TTS） | Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
+| **prod** | 评审现场（Mac 也可直接跑） | 同 qa | 同 qa（板端本地小模型 + 官方 MAP API）；契约更严格：缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动，阈值/状态机/话术冻结 | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
 
 ## Mac mini dev mimic 一键就绪
 
@@ -19,7 +19,7 @@
 - **dev 自动启停**：测试 / 本地运行会自动拉起所需 Mac 本机模型服务，用完后只释放「本次拉起」的服务
   （已在运行的外部服务只复用、不接管）。
   - `pytest tests/`（普通 pytest，dev 默认即**全 mimic**）：自动套本机模型+虚拟设备 env；服务智能按需（`auto`）——整目录/含 `:8081` LIVE 探测的测试才在收集前预拉 `vlm`，`test_dev_mimic_full.py` 按用例名只拉对应 `voice`/`vlm`/`omni` 且用完即释放；纯单测零服务。显式退出全 mimic：`KITCHEN_DEV_MIMIC=0`；整场预拉：`KITCHEN_TEST_SERVICES="vlm voice omni"`。
-  - `scripts/board_run.py`（`KITCHEN_ENV=dev`）：自动拉 `vlm` + 按需 `voice`，退出/异常 `finally` 释放。
+  - `scripts/board_run.py`（`KITCHEN_ENV=dev`）：自动拉 `vlm` + 按需 `voice`；`omni` 在首次进入实时问答时由 `local_omni.ensure_service()` 按需拉起，退出/异常释放。
   - `scripts/dev_setup.sh`：外层 `dev.sh run` 持租约，默认 `vlm voice`（`KITCHEN_DEV_SETUP_SERVICES` 可调），脚本退出（含失败）自动释放。
   - `kitchen.local_voice` 首次语音调用：service 未起且 ASR/TTS 模型都就绪时自动拉 `voice`，进程退出释放。
   - 手动：`./misc_service/dev.sh up/down/run/test/status-all`；关闭自动启停用 `KITCHEN_DEV_AUTOSTART=0`。
@@ -37,7 +37,8 @@ KITCHEN_ENV=dev python3 scripts/verify_env.py dev
 - Mac 本机模型服务（dev，仅 `KITCHEN_ENV=dev`）：统一入口 `./misc_service/dev.sh <vlm|voice|omni> {prepare|start|stop|restart|status|env|logs}` 与 `up/down/run/test/status-all`；旧 `./scripts/voice_dev.sh` 仍兼容转发到 `misc_service/dev.sh voice`。qa/prod 直接返回码 2。
   - `vlm`：MiniCPM-V 4.6（`~/code/ai/minicpm-v-4.6/models/`，llama-server `:8081`），dev_setup 不再自己 nohup，交由 dev 生命周期自动拉起/释放。
   - `voice`：模型在 `~/code/ai/sensevoice/`（SenseVoiceSmall ONNX）与 `~/code/ai/voxcpm2/`，独立 venv `~/code/ai/voice-venv/`；系统 Python 通过常驻 worker 子进程调用，避免重复加载 VoxCPM2。
-  - `omni`：MiniCPM-o 4.5 GGUF 在 `~/code/ai/minicpm-o-4.5/`，llama.cpp-omni 引擎在 `~/code/ai/llama.cpp-omni/`（默认 `127.0.0.1:19080`，仅 dev 本机模型测试）；`omni prepare` / `omni start` / `omni smoke` 见 `misc_service/README.md`。
+  - `omni`：MiniCPM-o 4.5 GGUF 在 `~/code/ai/minicpm-o-4.5/`，llama.cpp-omni 引擎在 `~/code/ai/llama.cpp-omni/`（默认 `127.0.0.1:19080`，仅 dev 本机模型测试）；`omni prepare` / `omni start` / `omni smoke` 见 `misc_service/README.md`。dev 主链路已接 `protocol: local`（`/backend`），首次「问 AI」时按需拉起、退出释放；无真实相机/声卡时用夹具帧 + `KITCHEN_OMNI_AUDIO_WAV`/`FileOmniAudio` 确定性回放，真实 Mac 麦克风/扬声器走 `kitchen/voice_workers/omni_audio_worker.py`（`~/code/ai/voice-venv`）。回环 WS 关闭保活 ping 避免本机推理阻塞导致 `keepalive ping timeout`；本机输出文本里的裸 `<think>` 标签仅 local 协议清理。qa/prod 仍走板端/官方 MAP realtime，不受影响。
+  - `local_cv`（仅 dev）：Mac 没有板端 `maix.nn`，`local_cv.make_person_probe(profile_name="dev")` 改用 `DevPersonProbe`：`auto` 用 OpenCV HOG 默认行人检测器真实本机推理（`source=local_cv_mac`，M4 Pro 实测夹具帧 ~0.56s），`person`/`empty` 为确定性 mimic（`source=local_cv_dev_mimic`）；缺失/失败时 `available=false` 诚实降级。qa/prod 仍走 `YoloPersonProbe`（板端 YOLO11 Pose，缺模型先报 `FileNotFoundError` 再 fail-open），不会误用 dev 替身。
 
   语音自检与用法：
 
