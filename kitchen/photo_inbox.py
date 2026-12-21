@@ -89,6 +89,7 @@ h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em}
   stroke-linecap:round;stroke-linejoin:round}
 .shot .t{font-size:17px;font-weight:700}
 .shot .s{font-size:12px;color:var(--muted)}
+.tip{font-size:12px;color:var(--muted);margin:8px 2px 0;line-height:1.45}
 #prevWrap{display:none;gap:12px;align-items:center;margin-top:12px;background:var(--soft);
   border-radius:12px;padding:8px}
 #prev{width:88px;height:88px;object-fit:cover;border-radius:10px;background:#dbe3ec;flex:0 0 auto}
@@ -156,6 +157,7 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
     <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
     <button type="button" class="mini" onclick="resetShot()">重选</button>
   </div>
+  <p class="tip">怎么拍更准：冰箱开门拍整层；橱柜拉开门拍一层，避开反光和手指。</p>
   <button id="b" class="primary" onclick="up()" disabled>上传照片</button>
   <div id="msg" role="status" aria-live="polite"></div>
   <div id="done" role="status">
@@ -182,7 +184,8 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
 </div>
 <script>
 var TOKEN="__TOKEN__";
-var chosen=null, previewUrl=null;
+var chosen=null, previewUrl=null, pickSeq=0;
+var MAX_EDGE=1600, COMPRESS_OVER=2500000, LIMIT=12000000;
 function $(id){return document.getElementById(id)}
 function H(){return TOKEN?{'X-Token':TOKEN}:{}}
 function F(p){
@@ -205,6 +208,54 @@ function fmtTime(ts){
   if(d.toDateString()===new Date().toDateString())return '今天 '+hm;
   return (d.getMonth()+1)+'月'+d.getDate()+'日 '+hm;
 }
+function compressImage(file){
+  return new Promise(function(resolve,reject){
+    var img=new Image();
+    img.onload=function(){
+      try{
+        var w=img.naturalWidth||img.width, h=img.naturalHeight||img.height;
+        if(!w||!h){reject(new Error('empty'));return}
+        var sc=Math.min(1,MAX_EDGE/Math.max(w,h));
+        var cw=Math.max(1,Math.round(w*sc)), ch=Math.max(1,Math.round(h*sc));
+        var cv=document.createElement('canvas'); cv.width=cw; cv.height=ch;
+        var ctx=cv.getContext('2d'); if(!ctx){reject(new Error('no ctx'));return}
+        ctx.fillStyle='#fff'; ctx.fillRect(0,0,cw,ch);
+        ctx.drawImage(img,0,0,cw,ch);
+        cv.toBlob(function(blob){
+          if(!blob){reject(new Error('no blob'));return}
+          var nm=String(file.name||'photo').replace(/[.][^.]+$/,'')+'.jpg';
+          resolve(new File([blob],nm,{type:'image/jpeg',lastModified:Date.now()}));
+        },'image/jpeg',0.82);
+      }catch(e){reject(e)}
+    };
+    img.onerror=function(){reject(new Error('decode'))};
+    img.src=URL.createObjectURL(file);
+  });
+}
+async function prepareShot(f,seq){
+  var use=f;
+  try{
+    if(f.size>COMPRESS_OVER){
+      var small=await compressImage(f);
+      if(small&&small.size<f.size&&small.size<=LIMIT)use=small;
+    }
+  }catch(e){}
+  if(seq!==pickSeq||!chosen)return;
+  if(use!==f){
+    chosen=use;
+    if(previewUrl){try{URL.revokeObjectURL(previewUrl)}catch(e){}}
+    previewUrl=URL.createObjectURL(use);
+    $('prev').src=previewUrl;
+    $('fname').textContent=use.name;
+    $('fsize').textContent='已优化 '+fmtSize(use.size)+'（原 '+fmtSize(f.size)+'）· 待上传';
+  }
+  if(use.size>LIMIT){
+    $('b').disabled=true;
+    show('这张照片超过 12MB，自动压缩未成功，请重拍或换小点的图','err'); return;
+  }
+  $('b').disabled=false;
+  show(use!==f?'已压缩到 '+fmtSize(use.size)+'，点「上传照片」':'已选好照片，点「上传照片」','');
+}
 function setStep(n){
   ['s1','s2','s3'].forEach(function(id,i){
     var el=$(id); if(!el)return;
@@ -213,34 +264,33 @@ function setStep(n){
 }
 function pick(input){
   var f=input.files&&input.files[0]; if(!f)return;
+  var seq=++pickSeq;
   chosen=f;
   if(previewUrl){try{URL.revokeObjectURL(previewUrl)}catch(e){}}
   previewUrl=URL.createObjectURL(f);
   $('prev').src=previewUrl;
   $('fname').textContent=f.name||'照片';
-  $('fsize').textContent=(f.type||'图片')+' · '+fmtSize(f.size)+' · 待上传';
+  $('fsize').textContent=(f.type||'图片')+' · '+fmtSize(f.size)+' · 处理中…';
   $('prevWrap').style.display='flex';
   $('done').style.display='none';
   $('shot').style.display='none';
   $('b').style.display='block';
+  $('b').disabled=true;
+  $('b').textContent='上传照片';
   setStep(2);
-  if(f.size>12000000){
-    $('b').disabled=true;
-    show('这张照片超过 12MB，请重拍一张或换小点的图','err');
-    return;
-  }
-  $('b').disabled=false;
-  show('已选好照片，点「上传照片」','');
+  show(f.size>COMPRESS_OVER?'正在压缩大图，稍等…':'正在检查照片…','');
+  prepareShot(f,seq);
 }
 function resetShot(){
   var inp=$('f'); try{inp.value=''}catch(e){}
-  chosen=null;
+  pickSeq++; chosen=null;
   if(previewUrl){try{URL.revokeObjectURL(previewUrl)}catch(e){} previewUrl=null;}
   $('prevWrap').style.display='none';
   try{$('prev').removeAttribute('src')}catch(e){}
   $('shot').style.display='flex';
   $('b').style.display='block';
   $('b').disabled=true;
+  $('b').textContent='上传照片';
   $('done').style.display='none';
   setStep(1); show('','');
   try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){window.scrollTo(0,0)}
@@ -311,13 +361,13 @@ function loadHistory(){
 }
 async function up(){
   var inp=$('f');
-  var f=(inp&&inp.files&&inp.files[0])||chosen;
+  var f=chosen||(inp&&inp.files&&inp.files[0]);
   if(!f){show('先选一张照片','err');return}
-  if(f.size>12000000){
-    show('照片太大（超过 12MB），换张小点的或压缩后再传','err'); return;
+  if(f.size>LIMIT){
+    show('照片太大（超过 12MB），自动压缩未成功，请换张小点的或重拍','err'); return;
   }
   chosen=f;
-  var b=$('b'); b.disabled=true; show('上传中…','');
+  var b=$('b'); b.disabled=true; b.textContent='上传中…'; show('上传中…','');
   try{
     var buf=await f.arrayBuffer();
     var hdr=Object.assign({'Content-Type':f.type||'application/octet-stream'},H());
@@ -331,14 +381,19 @@ async function up(){
       $('done').style.display='block';
       $('shot').style.display='none';
       $('b').style.display='none';
-      $('fsize').textContent='已上传 · 回板子点「收补图」';
+      if(previewUrl && f!==((inp&&inp.files&&inp.files[0])||null)){
+        $('fsize').textContent='已优化 · 已上传 · 回板子点「收补图」';
+      }else{
+        $('fsize').textContent='已上传 · 回板子点「收补图」';
+      }
       loadStatus(); loadHistory();
     }else{
       $('b').style.display='block';
+      $('b').textContent='重新上传';
       show('上传失败：'+(j.message||j.reason||'未知'),'err');
     }
-  }catch(e){$('b').style.display='block'; show('上传出错：'+e,'err')}
-  finally{b.disabled=!((inp&&inp.files&&inp.files[0])||chosen)}
+  }catch(e){$('b').style.display='block'; $('b').textContent='重新上传'; show('上传出错：'+e,'err')}
+  finally{b.disabled=!(chosen||(inp&&inp.files&&inp.files[0]))}
 }
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeView()});
 loadStatus();loadHistory();
