@@ -48,3 +48,19 @@
 1. 板到 D1 先跑 `python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env --output data/board_evidence.json`，产出 `hostkind=board` 的设备/资源/时钟/MAP 验权证据；
 2. 板上跑 `python3 scripts/review_packet.py --live`（对 `tests/fixtures/` 3 张夹具走官方 MAP 计时，写 `data/map_latency.json`，自动标注 `hostkind=board`），把 p50/max/覆盖抄回上表并删掉对应「待填」；
 3. dev/Mac 上 `--live` 的数字只证明真实 MAP 链路与量级（`docs/REVIEW-PACKET.md` 会标注「非板端」），**不能**填入板上表。
+
+## MiniCPM-o 实时双工板端实测（2026-12-21，qa profile）
+
+条件：松果CAM `maixcam2-943c`（aarch64，qa profile），真实 `RealtimeCamera` 帧（约 42KB/帧）、
+板端预装 `device.o5_vendor.audio_io.AudioIO`（AEC `subband`、`mic_duck=0.2`），
+主机 `say -v Tingting -r 125` 播报「这一步煎多久」，输入上下文为菜谱
+「西红柿炒鸡蛋 · 把鸡蛋倒进锅里，中小火煎」。小样本首轮验收数字，不是统计均值。
+
+| 指标 | 条件 | 实测 |
+|---|---|---|
+| 建连到 `ready` | MAP realtime `MiniCPM-o-4.5-Realtime`，板端 WiFi/USB 网络 | 首轮 **1.3s**；UI 全流程同跑时 **1.79s** |
+| 主机开始播报 → 首段文本 | 含约 1.5s 播报时长；未做声学回声/打断盲测 | 约 **4.2s**（首轮）；UI 全流程约 4s 量级 |
+| 音频输出 | 24k S16 单声道，100ms/分片 | 30 片 / 144000 B ≈ **3.0s** |
+| 麦克风输入 | 1s/unit | 一轮会话 9 units，`mic_healthy` 无报错 |
+| UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸、真实屏幕/相机/ASR/AudioIO | 通过；返回菜谱页并显示「已结束实时问答」 |
+| 回声抑制 / 打断听感 / 真人手指触屏 | 真实厨房外放 + 真人操作 | **待测**（本轮只验证链路与输出分片） |

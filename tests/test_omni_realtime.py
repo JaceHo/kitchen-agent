@@ -456,6 +456,7 @@ def test_omni_mode_inline_lifecycle_pauses_and_resumes_watch():
     assert _wait_until(lambda: not mode._thread or not mode._thread.is_alive())
     kinds = [k for _, k, _ in events]
     assert "ready" in kinds and "text" in kinds and "stopped" in kinds
+    assert kinds.count("stopped") == 1      # 引擎与 OmniMode 不重复上报 stopped
     assert calls == ["pause_watch", "resume_watch"]
     assert audio.stopped_mic and audio.stopped_speaker
 
@@ -717,3 +718,96 @@ def test_omni_config_from_settings_qa_profile(monkeypatch):
     assert cfg.aec_mode == "subband" and 0 < cfg.mic_duck < 1
     url = omni_realtime.resolve_ws_url(cfg, profile_name="qa")
     assert url.startswith(("wss://", "ws://")) and "realtime" in url
+
+def test_switch_app_bridges_personal_key_via_kitchen_agent_start_param(tmp_path, monkeypatch):
+    import types
+    calls = []
+
+    class FakeMaixApp:
+        @staticmethod
+        def switch_app(*args, **kwargs):
+            calls.append((args, kwargs))
+            return None
+
+    fake_maix = types.ModuleType("maix")
+    fake_maix.app = FakeMaixApp
+    monkeypatch.setitem(sys.modules, "maix", fake_maix)
+    monkeypatch.setattr(omni_realtime.settings, "model_api_key", lambda: "sk-personal")
+    monkeypatch.setenv("KITCHEN_OMNI_APPS_DIR", str(tmp_path))
+    monkeypatch.delenv("KITCHEN_HANDOFF_BRIDGE_APP", raising=False)
+    monkeypatch.setenv("MODELBEST_API_KEY", "")
+    bridge = tmp_path / "kitchen_agent"
+    bridge.mkdir()
+    (bridge / "main.py").write_text("pass\n", encoding="utf-8")
+
+    assert omni_realtime.switch_app("map_omni_cam2") is True
+    assert calls == [(("kitchen_agent",),
+                      {"start_param": "omni_handoff:map_omni_cam2"})]
+
+
+def test_switch_app_falls_back_to_official_when_bridge_missing(tmp_path, monkeypatch):
+    import types
+    calls = []
+
+    class FakeMaixApp:
+        @staticmethod
+        def switch_app(*args, **kwargs):
+            calls.append((args, kwargs))
+            return None
+
+    fake_maix = types.ModuleType("maix")
+    fake_maix.app = FakeMaixApp
+    monkeypatch.setitem(sys.modules, "maix", fake_maix)
+    monkeypatch.setattr(omni_realtime.settings, "model_api_key", lambda: "sk-personal")
+    monkeypatch.setenv("KITCHEN_OMNI_APPS_DIR", str(tmp_path))
+    monkeypatch.setenv("MODELBEST_API_KEY", "")
+
+    assert omni_realtime.switch_app("map_omni_cam2") is True
+    assert calls == [(("map_omni_cam2",), {})]
+    # 直连时仍尽力设置环境变量（供同进程/调试场景）
+    assert __import__("os").environ.get("MODELBEST_API_KEY") == "sk-personal"
+
+
+def test_board_app_handoff_start_param_runs_official_main_with_modelbest_key(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+    import types
+
+    apps = tmp_path / "apps"
+    target = apps / "map_omni_cam2"
+    target.mkdir(parents=True)
+    out = tmp_path / "bridge_out.txt"
+    (target / "main.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['BRIDGE_OUT']).write_text("
+        "os.environ.get('MODELBEST_API_KEY', '') + '|' + "
+        "os.environ.get('MAP_API_KEY', ''), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    env_file = tmp_path / "map.env"
+    env_file.write_text("MAP_API_KEY=sk-personal\n", encoding="utf-8")
+
+    class FakeMaixApp:
+        @staticmethod
+        def get_start_param():
+            return "omni_handoff:map_omni_cam2"
+
+    fake_maix = types.ModuleType("maix")
+    fake_maix.app = FakeMaixApp
+    monkeypatch.setitem(sys.modules, "maix", fake_maix)
+    monkeypatch.setenv("KITCHEN_OMNI_APPS_DIR", str(apps))
+    monkeypatch.setenv("BRIDGE_OUT", str(out))
+    monkeypatch.delenv("MAP_API_KEY", raising=False)
+    monkeypatch.setenv("MODELBEST_API_KEY", "")        # 空值等价未设，monkeypatch teardown 会删除
+    monkeypatch.setenv("KITCHEN_ENV", "dev")           # main() 会改写 qa，teardown 恢复删除
+
+    spec = importlib.util.spec_from_file_location(
+        "board_app_main_under_test", ROOT / "board_app" / "main.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "ENV_FILE", env_file)
+    assert mod.main() == 0
+    assert out.read_text(encoding="utf-8") == "sk-personal|sk-personal"
+    assert os.environ.get("MODELBEST_API_KEY") == "sk-personal"

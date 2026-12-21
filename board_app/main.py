@@ -13,6 +13,8 @@ from pathlib import Path
 
 REPO = Path(os.environ.get("KITCHEN_REPO", "/maixapp/kitchen-agent"))
 ENV_FILE = Path(os.environ.get("KITCHEN_MAP_ENV", "/root/.config/kitchen-agent/map.env"))
+HANDOFF_PARAM_PREFIX = "omni_handoff:"
+DEFAULT_APPS_DIR = "/maixapp/apps"
 
 
 def _load_env(path: Path) -> None:
@@ -28,9 +30,59 @@ def _load_env(path: Path) -> None:
             os.environ.setdefault(k, v)
 
 
+def handoff_target(start_param: str | None = None) -> str:
+    """识别 P0 凭据桥接 start_param（omni_handoff:<官方 app id>）。"""
+    if start_param is None:
+        try:
+            from maix import app as maix_app  # type: ignore
+            start_param = maix_app.get_start_param()
+        except Exception:  # noqa: BLE001 — dev 宿主没有 maix
+            return ""
+    if not isinstance(start_param, str):
+        return ""
+    param = start_param.strip()
+    if not param.startswith(HANDOFF_PARAM_PREFIX):
+        return ""
+    target = param[len(HANDOFF_PARAM_PREFIX):].strip()
+    if not target or "/" in target or "\\" in target or ".." in target:
+        return ""
+    return target
+
+
+def _run_official_handoff(target: str) -> int:
+    """在同一进程注入 MODELBEST_API_KEY 后运行官方 main.py（官方代码不改）。"""
+    apps_dir = Path(os.environ.get("KITCHEN_OMNI_APPS_DIR", DEFAULT_APPS_DIR))
+    main_py = apps_dir / target / "main.py"
+    if not main_py.is_file():
+        print(f"[kitchen] omni handoff target missing: {main_py}", file=sys.stderr)
+        return 2
+    key = os.environ.get("MAP_API_KEY", "").strip()
+    if key and not os.environ.get("MODELBEST_API_KEY"):
+        os.environ["MODELBEST_API_KEY"] = key
+    import runpy  # noqa: PLC0415
+    sys.argv = [str(main_py)]
+    parent = str(main_py.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    try:
+        runpy.run_path(str(main_py), run_name="__main__")
+    except SystemExit as e:  # 官方 main 正常退出/出错都以 SystemExit 结束
+        code = e.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        print(str(code), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     _load_env(ENV_FILE)
     os.environ["KITCHEN_ENV"] = "qa"
+    target = handoff_target()
+    if target:
+        return _run_official_handoff(target)
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     os.chdir(REPO)

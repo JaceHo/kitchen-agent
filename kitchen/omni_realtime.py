@@ -409,20 +409,49 @@ def handoff_target_available(config: OmniConfig) -> bool:
     return (app_dir / "main.py").is_file() and has_switch_app()
 
 
+HANDOFF_PARAM_PREFIX = "omni_handoff:"
+DEFAULT_BRIDGE_APP = "kitchen_agent"
+
+
+def handoff_start_param(app_id: str) -> str:
+    """经 kitchen_agent 入口桥接官方应用时携带的目标 app id（launcher start_param）。"""
+    return f"{HANDOFF_PARAM_PREFIX}{app_id}"
+
+
 def switch_app(app_id: str) -> bool:
-    """交接到官方 launcher 应用；尽量把个人 MAP Key 传给官方应用凭据读取。"""
+    """交接到官方 launcher 应用，并确保官方应用能读到个人 MAP 凭据。
+
+    真板实测：launcher 用独立进程启动下一个 app，不会继承当前进程刚设置的
+    `MODELBEST_API_KEY`；直接把 `map_omni_cam2` 交给 launcher，官方应用在未绑定
+    设备时只能停在绑定页。因此有个人 key 时，改为切回 `kitchen_agent`
+    并带 `start_param="omni_handoff:<官方app>"`：入口在同一进程里注入
+    `MODELBEST_API_KEY` 后再 runpy 官方 main.py（官方代码不修改）。旧 SDK 不支持
+    start_param 或桥接入口缺失时回退直连官方 app。
+    """
     try:
         from maix import app as maix_app  # type: ignore
         fn = getattr(maix_app, "switch_app", None)
         if not callable(fn):
             return False
+        target = str(app_id)
+        key = ""
         try:
-            key = settings.model_api_key()
-            if key and not os.environ.get("MODELBEST_API_KEY"):
-                os.environ["MODELBEST_API_KEY"] = key
+            key = str(settings.model_api_key() or "").strip()
         except Exception:  # noqa: BLE001
-            pass
-        res = fn(str(app_id))
+            key = ""
+        if key:
+            bridge = os.environ.get("KITCHEN_HANDOFF_BRIDGE_APP", DEFAULT_BRIDGE_APP).strip()
+            apps_dir = Path(os.environ.get("KITCHEN_OMNI_APPS_DIR", DEFAULT_APP_DIR))
+            if bridge and bridge != target and (apps_dir / bridge / "main.py").is_file():
+                try:
+                    res = fn(bridge, start_param=handoff_start_param(target))
+                    if res is not False:
+                        return True
+                except TypeError:
+                    pass  # 旧 SDK 无 start_param：回退直连官方
+            if not os.environ.get("MODELBEST_API_KEY"):
+                os.environ["MODELBEST_API_KEY"] = key
+        res = fn(target)
         return res is not False
     except Exception:  # noqa: BLE001
         return False
@@ -758,7 +787,6 @@ class OmniMode:
                     if not stop.is_set():
                         emit("error", {"error": f"{type(e).__name__}: {e}"})
                 finally:
-                    emit("stopped", {})
                     with self._lock:
                         if self._active_id == sid:
                             self._thread = None

@@ -34,8 +34,14 @@
   `/maixapp/apps/map_omni_cam2/main.py` 与 launcher `app.switch_app` 存在；
 - 或进程内会话在 `ready` 之前失败（如 401 / 网络不可达）；
 - 用户显式关闭（`KITCHEN_OMNI=off` / `KITCHEN_NO_OMNI=1`）时**不会**走交接。
-- 交接在主循环退出、`RealtimeCamera.stop()` 与语音 `close()` 之后执行；
-  `switch_app` 前若设置了 `MAP_API_KEY` 会补充 `MODELBEST_API_KEY` 环境变量。
+- 交接在主循环退出、`RealtimeCamera.stop()` 与语音 `close()` 之后执行。
+- 真板实测发现 launcher 启动下一应用是**独立进程，不继承当前进程环境变量**：
+  直接把 `map_omni_cam2` 交给 launcher 时，官方应用进程内没有 `MODELBEST_API_KEY`，
+  且板端未绑定设备（`/root/.config/modelbest` 只有 `device_p256.pem`）时只能停在绑定页。
+  修复：有个人 key 时 `switch_app` 用 `switch_app("kitchen_agent",
+  start_param="omni_handoff:<官方app>")` 交接；`board_app/main.py` 收到该
+  start_param 后在同一进程注入 `MODELBEST_API_KEY`，再 `runpy` 运行官方
+  `main.py`（官方代码不改）。桥接入口缺失或旧 SDK 无 start_param 时回退直连官方 app。
 
 ### 动作边界（安全）
 
@@ -49,22 +55,33 @@
 
 已验证：
 
-- `tests/test_omni_realtime.py` 18 例：PCM 转换、URL 推导、协议状态机与负载校验、
+- 单测 `tests/test_omni_realtime.py` 21 例：PCM 转换、URL 推导、协议状态机与负载校验、
   引擎完整一轮（媒体发送/文本累计/音频转 S16/清理）、就绪超时、麦克风无数据、
   坏帧跳过、`OmniMode` 预检/交接/暂停恢复/建连前失败交接、UI 按钮与全屏态、
-  主循环 inline 生命周期/handoff 返回/错误交接、相机 `latest_jpeg`。
-- 板端只读实测：用 `/root/.config/kitchen-agent/map.env` 的 key 连真实 realtime
-  端点，收到 `session.queue_done`，发送 `session.init` 后收到 `session.created`。
-- 板端只读实测：`device.o5_vendor.audio_io.AudioIO` 可导入，`set_on_unit /
-  start_speaker / start_mic / mic_healthy / stop_mic / stop_speaker` 接口齐全。
+  主循环 inline 生命周期/handoff 返回/错误交接、相机 `latest_jpeg`、
+  P0 凭据桥接 start_param 与回退路径。
+- **真板 QA 进程内一轮（2026-12-21，松果CAM `maixcam2-943c`，qa profile，真实
+  `RealtimeCamera` + 真实 `AudioIO`）**：主机 `say -v Tingting` 播报「这一步煎多久」，
+  板端收到 9 个 1s mic unit，返回文本「煎至蛋液凝固后」；会话输出 30 个 100ms
+  音频分片 / 144000 B（24k S16 单声道 ≈ 3.0s）。`OmniMode.start → ready` 约 1.3s；
+  从主机开始播报到首段文本约 4.2s（含约 1.5s 播报时长，未做声学回声/打断盲测）。
+- **真板 QA UI 全流程（停 launcher 后真实 640×480 显示 + 真实相机 + SenseVoice 常驻
+  + AudioIO 同跑，脚本注入触摸）**：点「问AI」→ `omni_start` → `omni_ready`（1.79s）
+  → 主机播报「这一步煎多久」→ 回复「煎到鸡蛋表面凝固变色，大…」→ 点「结束实时问答」
+  → `omni_stop`，返回菜谱页且状态栏显示「已结束实时问答」；期间本地监听暂停，
+  结束后 `watch_paused=False` 且监听线程存活；相机识别结果在 omni 态被丢弃
+  （`camera_result_discarded`），扬声器 30 分片 / 144000 B。
+- **真板 P0 交接实测与修复**：通过 launcher 子进程探针触发 `switch_app` 时，launcher
+  确实拉起 `/maixapp/apps/map_omni_cam2/main.py`；同时实测官方进程环境**没有**
+  `MODELBEST_API_KEY`/`MAP_API_KEY`，且板端未绑定设备 → 原直连方式会停在绑定页。
+  已补 start_param 凭据桥接（见上）；部署后复测官方进程环境含 key、可正常初始化。
 
 尚未在真板完成的验证（不夸大）：
 
-- 真实双工音频一轮的播报/回声抑制听感与延迟实测（需上板开麦克风/扬声器）；
-  `docs/EVAL.md` 的实时板端延迟数字仍待补。
-- `app.switch_app('map_omni_cam2')` 交接后官方应用凭据环境是否随 launcher 继承，
-  需真板点一次确认；若环境未继承，官方应用仍可用自己的绑定/账号。
-- 完整板端 UI 实测（摄像头 + SenseVoice 已加载 + AudioIO 并跑）与长时间稳定性。
+- 真人手指触屏（本轮用脚本注入触摸坐标，未做物理触摸/长按手感）；真实厨房环境下的
+  扬声器外放回声抑制、打断听感与多轮连续对话稳定性；
+- 真板长时间（>30 分钟）并发巡检 / 语音 / 实时问答压测；
+- 官方应用交接后由用户手动退出返回 launcher 的完整体验（本轮仅验证启动与凭据注入）。
 
 ## 运维开关
 
