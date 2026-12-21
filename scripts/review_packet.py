@@ -64,8 +64,14 @@ def _git(root: Path) -> tuple[str, bool]:
                              capture_output=True, text=True, timeout=10)
         st = subprocess.run(["git", "status", "--porcelain"], cwd=root,
                             capture_output=True, text=True, timeout=10)
-        dirty = any(line and "__pycache__" not in line and ".DS_Store" not in line
-                    for line in st.stdout.splitlines())
+        # 生成器自己会重写黄金日志/本证据包（时间戳与 hash 每次不同），
+        # 这些产物不算「工作区脏」，否则每次生成都不可避免标 dirty。
+        generated = {"data/golden_path.dev.json", "data/golden_path.dev.jsonl",
+                     "docs/REVIEW-PACKET.md"}
+        dirty = any(
+            line and "__pycache__" not in line and ".DS_Store" not in line
+            and line[3:].strip() not in generated
+            for line in st.stdout.splitlines())
         return sha.stdout.strip() or "unknown", dirty
     except Exception:                      # noqa: BLE001
         return "unknown", False
