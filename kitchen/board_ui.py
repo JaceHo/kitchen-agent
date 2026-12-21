@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KitchenAgent 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）—— 按 CRO 审计重构。
 
-页面（顶栏分段 Tab 常驻：巡检 / 菜谱；退出二次确认防误触）：
+页面（顶栏分段 Tab：巡检 / 菜谱 / 记录；退出二次确认防误触）：
 - 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
 - 菜谱页（今晚吃什么 · 灶台私厨）—— 统一食材池 + 用户确认闭环：
   · 没识别到食材（空状态）时给两个大按钮：「手机补图」+「随口说」（还有西红柿、鸡蛋）；
@@ -12,18 +12,26 @@
   · 推荐后主按钮「开始教学」，辅以「换一道」「改食材」；
   · 做菜模式放大步骤字（远距可扫读）+ 进度条，右侧保留「实时台面」小窗边做边看锅，
     主按钮「下一步」，辅以「重做」「换一道」；所有底部热区高度 ≥74px（≥44px 规范）。
-- 按钮按下即时高亮；UI 交互写 data/ui_events.jsonl 供 CRO 漏斗复算。
+- 记录页（复盘回看，绑定 audit.jsonl 后显示）：左侧 368×276 证据照片主图 +
+  右侧 4 行带缩略图时间线（巡检/食材池/选菜/做菜，最新在前）+ 底部
+  「更早 / 筛选 / 较新」；无照片/链断如实显示，不能伪造证据；
+- 按钮按下即时高亮；UI 交互写 data/ui_events.jsonl 供 CRO 漏斗复算；
+  审计事件写同目录 audit.jsonl（照片归档到 audit_photos/），可用
+  scripts/audit_report.py 生成 Markdown/单文件 HTML 报告。
 """
 from __future__ import annotations
 
 import json
+import os
 import queue
+import tempfile
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
 from .cooking import CookSession
@@ -43,6 +51,12 @@ BLUE = (110, 180, 255)
 WARN = (255, 190, 60)
 DANGER = (235, 84, 92)
 GREY = (55, 66, 78)
+ORANGE = (255, 150, 90)
+
+AUDIT_FILTERS = ("all", "patrol", "recipe")
+AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱"}
+AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜"}
+AUDIT_KIND_COLORS = {"patrol": BLUE, "pool": ACCENT, "select": WARN, "cook": ORANGE}
 
 RISK_TEXT = {
     "safe": ("安全", ACCENT),
@@ -97,7 +111,7 @@ class KitchenUI:
         self.w = 0
         self.h = 0
         # 巡检页状态
-        self.page = "patrol"            # patrol | recipe
+        self.page = "patrol"            # patrol | recipe | audit
         self.mode = "home"
         self.risk = "unknown"
         self.summary = "等待第一次巡检…"
@@ -139,6 +153,12 @@ class KitchenUI:
         self.cook_step = ""
         self.cook_idx = 0
         self.cook_total = 0
+        # 复盘回看（巡检/食材池/选菜/做菜 事件 + 照片证据）
+        self.audit_path: str | None = None
+        self.audit_entries: list[dict] = []      # 最新在前
+        self.audit_chain: dict = {"ok": True, "count": 0, "broken_at": None}
+        self.audit_filter = "all"                # all | patrol | recipe
+        self.audit_idx = 0                       # 当前筛选下的下标（0=最新）
         # 交互细节
         self.pressed: str | None = None
         self.exit_confirm = False
@@ -387,6 +407,98 @@ class KitchenUI:
         self.cook.repeat()
         self.cook_step = self.cook.steps[self.cook.idx - 1] if self.cook.idx >= 1 else self.cook_step
 
+    # ------------------------------------------------------------ 复盘回看数据
+    def set_audit_store(self, path: str | Path | None) -> None:
+        """绑定审计日志（与 events.jsonl 同目录的 audit.jsonl）并载入现有记录。"""
+        self.audit_path = str(path) if path else None
+        self.audit_filter = "all"
+        self.audit_idx = 0
+        self.reload_audit()
+
+    def reload_audit(self) -> None:
+        """重读审计文件；若正在看某条旧记录则尽量保持选中，不因新事件跳走。"""
+        if not self.audit_path:
+            self.audit_entries = []
+            self.audit_chain = {"ok": True, "count": 0, "broken_at": None}
+            self.audit_idx = 0
+            return
+        cur = self.audit_selected() if self.page == "audit" else None
+        cur_hash = cur.get("hash") if isinstance(cur, dict) else None
+        entries = audit_mod.read_audit(self.audit_path)
+        self.audit_entries = entries[::-1]
+        self.audit_chain = audit_mod.verify_audit_chain(self.audit_path)
+        if cur_hash:
+            # 正在复盘页看某条旧记录：新事件到来时保持选中，不把用户跳走
+            items = self.audit_filtered()
+            for i, e in enumerate(items):
+                if e.get("hash") == cur_hash:
+                    self.audit_idx = i
+                    break
+        else:
+            # 平时（巡检/菜谱页）始终让下一次进入记录页落在最新一条
+            self.audit_idx = 0
+        total = len(self.audit_filtered())
+        self.audit_idx = max(0, min(self.audit_idx, max(0, total - 1)))
+
+    def audit_filtered(self) -> list[dict]:
+        wanted = audit_mod.FILTER_KINDS.get(self.audit_filter)
+        if wanted is None:
+            return list(self.audit_entries)
+        return [e for e in self.audit_entries if e.get("kind") in wanted]
+
+    def audit_selected(self) -> dict | None:
+        items = self.audit_filtered()
+        if not items:
+            return None
+        self.audit_idx = max(0, min(self.audit_idx, len(items) - 1))
+        return items[self.audit_idx]
+
+    def audit_step(self, delta: int) -> dict | None:
+        """delta=+1 看更早一条，-1 看较新一条；越界钳制不循环。"""
+        items = self.audit_filtered()
+        if not items:
+            return None
+        self.audit_idx = max(0, min(self.audit_idx + int(delta), len(items) - 1))
+        return items[self.audit_idx]
+
+    def audit_cycle_filter(self) -> str:
+        i = AUDIT_FILTERS.index(self.audit_filter) if self.audit_filter in AUDIT_FILTERS else 0
+        self.audit_filter = AUDIT_FILTERS[(i + 1) % len(AUDIT_FILTERS)]
+        self.audit_idx = 0
+        return self.audit_filter
+
+    def audit_select(self, idx: int) -> dict | None:
+        items = self.audit_filtered()
+        if 0 <= int(idx) < len(items):
+            self.audit_idx = int(idx)
+            return items[self.audit_idx]
+        return None
+
+    def audit_photo_file(self, entry: dict | None = None) -> Path | None:
+        entry = entry if entry is not None else self.audit_selected()
+        if not entry or not self.audit_path:
+            return None
+        return audit_mod.entry_photo_path(entry, self.audit_path)
+
+    def audit_row_rects(self) -> dict[str, tuple[int, int, int, int]]:
+        """右侧时间线当前可见 4 行的事件热区（每行 52px 高，≥44px）。"""
+        if self.page != "audit":
+            return {}
+        items = self.audit_filtered()
+        if not items:
+            return {}
+        w, h = (self.w or 640), (self.h or 480)
+        top = 58
+        content_bottom = (h - 98) - 40 - 8
+        _, right_x, right_w = self._recipe_columns(w, top, content_bottom)
+        rows = 4
+        start = (self.audit_idx // rows) * rows
+        y0 = top + 34
+        out: dict[str, tuple[int, int, int, int]] = {}
+        for slot, idx in enumerate(range(start, min(start + rows, len(items)))):
+            out[str(idx)] = (right_x + 6, y0 + slot * 56, right_w - 12, 52)
+        return out
+
     # ------------------------------------------------------------ 布局与点击
     def button_rects(self) -> dict[str, tuple[int, int, int, int]]:
         """按钮热区（640×480；顶栏 42px 高，底部热区 74px 高，均 ≥44px）。"""
@@ -398,12 +510,31 @@ class KitchenUI:
             "voice_btn": (w - 472, 4, 112, 44),
             "exit": (w - 96, 4, 80, 44),
         }
+        if self.audit_path:
+            # 有审计日志时顶栏三 Tab：巡检 / 菜谱 / 记录（各 54px，≥44px 热区）
+            rects.update({
+                "tab_patrol": (w - 332, 4, 54, 44),
+                "tab_recipe": (w - 274, 4, 54, 44),
+                "tab_audit": (w - 216, 4, 54, 44),
+            })
         if self.omni_state:
             # 实时问答模式：只保留结束按钮，避免误触巡检/切页/退出
             return {"omni_stop": (16, y, w - 32, 74)}
         if self.omni_available and not self.voice_state:
             # 顶栏右侧空档（换一道/菜谱 Tab 与退出之间），不挤占主 CTA
             rects["omni_btn"] = (w - 158, 4, 58, 44)
+        if self.page == "audit":
+            # 复盘页只读：无语音/问AI入口（避免误触发模式），底部三条翻页/筛选
+            rects.pop("voice_btn", None)
+            rects.pop("omni_btn", None)
+            if not self.voice_state:
+                bw = (w - 32 - 24) // 3
+                rects.update({
+                    "audit_prev": (16, y, bw, 74),
+                    "audit_filter": (16 + bw + 12, y, bw, 74),
+                    "audit_next": (16 + 2 * (bw + 12), y, bw, 74),
+                })
+            return rects
         if self.voice_state:
             # 语音输入中（主循环同步等待结果）：底部无按钮，只显示提示
             return rects
@@ -463,6 +594,9 @@ class KitchenUI:
         for name, (rx, ry, rw, rh) in self.pool_chip_rects().items():
             if rx <= x < rx + rw and ry <= y < ry + rh:
                 return f"pool_chip:{name}"
+        for idx_s, (rx, ry, rw, rh) in self.audit_row_rects().items():
+            if rx <= x < rx + rw and ry <= y < ry + rh:
+                return f"audit_row:{idx_s}"
         for name, (rx, ry, rw, rh) in self.button_rects().items():
             if rx <= x < rx + rw and ry <= y < ry + rh:
                 return name
@@ -550,8 +684,11 @@ class KitchenUI:
     def _draw_topbar(self, c, image, title: str):
         rects = self.button_rects()
         c.draw_string(16, 13, title, self._color(image, FG), scale=0.86)
-        for key, label, active in (("tab_patrol", "巡检", self.page == "patrol"),
-                                   ("tab_recipe", "菜谱", self.page == "recipe")):
+        tabs = [("tab_patrol", "巡检", self.page == "patrol"),
+                ("tab_recipe", "菜谱", self.page == "recipe")]
+        if "tab_audit" in rects:
+            tabs.append(("tab_audit", "记录", self.page == "audit"))
+        for key, label, active in tabs:
             rx, ry, rw, rh = rects[key]
             bg = ACCENT if active else CARD_LIGHT
             fg = BG if active else MUTED
@@ -568,17 +705,18 @@ class KitchenUI:
             c.draw_rect(ox, oy, ow, oh, self._color(image, obg), thickness=-1)
             c.draw_string(self._centered_x(ox, ow, "问AI", 0.62),
                           oy + 13, "问AI", self._color(image, ofg), scale=0.62)
-        vx, vy, vw, vh = rects["voice_btn"]
-        vlabel = "听…" if self.voice_state else "语音"
-        if self.voice_state:
-            vbg, vfg = ACCENT, BG
-        elif self.pressed == "voice_btn":
-            vbg, vfg = BLUE, BG
-        else:
-            vbg, vfg = CARD_LIGHT, BLUE
-        c.draw_rect(vx, vy, vw, vh, self._color(image, vbg), thickness=-1)
-        tx = self._centered_x(vx, vw, vlabel, 0.66)
-        c.draw_string(tx, vy + 12, vlabel, self._color(image, vfg), scale=0.66)
+        if "voice_btn" in rects:
+            vx, vy, vw, vh = rects["voice_btn"]
+            vlabel = "听…" if self.voice_state else "语音"
+            if self.voice_state:
+                vbg, vfg = ACCENT, BG
+            elif self.pressed == "voice_btn":
+                vbg, vfg = BLUE, BG
+            else:
+                vbg, vfg = CARD_LIGHT, BLUE
+            c.draw_rect(vx, vy, vw, vh, self._color(image, vbg), thickness=-1)
+            tx = self._centered_x(vx, vw, vlabel, 0.66)
+            c.draw_string(tx, vy + 12, vlabel, self._color(image, vfg), scale=0.66)
         ex, ey, ew, eh = rects["exit"]
         label = "确认退出" if self.exit_confirm else "退出"
         bg = WARN if self.exit_confirm else DANGER
@@ -588,6 +726,139 @@ class KitchenUI:
         c.draw_rect(ex, ey, ew, eh, self._color(image, bg), thickness=-1)
         tx = self._centered_x(ex, ew, label, 0.64)
         c.draw_string(tx, ey + 13, label, self._color(image, fg), scale=0.64)
+
+    # ------------------------------------------------------------ 复盘回看页
+    def _draw_audit_badge(self, c, image, x: int, y: int, label: str, rgb):
+        bw = max(88, len(label) * 16 + 34)
+        c.draw_rect(x + 8, y + 8, bw, 28, self._color(image, BG), thickness=-1)
+        c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, rgb), thickness=-1)
+        c.draw_string(x + 30, y + 12, label, self._color(image, rgb), scale=0.58)
+
+    def _render_audit(self, c, image, w, h):
+        """复盘回看：左侧实拍证据主图 + 右侧 4 行带缩略图时间线 + 底部翻页/筛选。
+
+        交互：顶栏「记录」进入；点右侧任一行跳选；底部「更早 / 较新」逐条翻，
+        「筛选」循环 全部→巡检→菜谱；照片缺失/哈希链断裂都如实显示，不伪造。
+        """
+        self._draw_topbar(c, image, "复盘回看")
+        top = 58
+        btn_y = h - 98
+        band_y = btn_y - 40
+        content_bottom = band_y - 8
+        rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
+        px, py, pw, ph = rect
+        items = self.audit_filtered()
+        sel = self.audit_selected()
+
+        # 左侧：选中事件的证据照片（4:3，368×276 主视图）
+        if sel:
+            photo = self.audit_photo_file(sel)
+            self._draw_preview(c, image, px, py, pw, ph,
+                               str(photo) if photo else None,
+                               "该事件没有照片证据")
+            kind = str(sel.get("kind") or "")
+            label = AUDIT_KIND_LABELS.get(kind, kind or "事件")
+            meta = sel.get("meta") if isinstance(sel.get("meta"), dict) else {}
+            if kind == "patrol":
+                risk = str(meta.get("risk") or "")
+                if risk in RISK_TEXT:
+                    label = f"{label} · {RISK_TEXT[risk][0]}"
+            self._draw_audit_badge(c, image, px, py, label,
+                                   AUDIT_KIND_COLORS.get(kind, BLUE))
+            ts_txt = time.strftime("%m-%d %H:%M:%S",
+                                   time.localtime(float(sel.get("ts") or 0)))
+            tw = self._text_width(ts_txt, 0.54)
+            c.draw_rect(px + pw - tw - 20, py + 8, tw + 14, 28,
+                        self._color(image, BG), thickness=-1)
+            c.draw_string(px + pw - tw - 14, py + 12, ts_txt,
+                          self._color(image, MUTED), scale=0.54)
+        else:
+            self._draw_preview(c, image, px, py, pw, ph, None, "还没有复盘记录")
+
+        # 右侧时间线卡片
+        c.draw_rect(right_x, top, right_w, content_bottom - top,
+                    self._color(image, CARD), thickness=-1)
+        flabel = AUDIT_FILTER_LABELS.get(self.audit_filter, "全部")
+        pos = f"{self.audit_idx + 1}/{len(items)}" if items else "0/0"
+        c.draw_string(right_x + 10, top + 8, f"{flabel} · {pos}",
+                      self._color(image, ACCENT), scale=0.62)
+        chain = self.audit_chain if isinstance(self.audit_chain, dict) else {}
+        chain_ok = bool(chain.get("ok", True)) and not chain.get("broken_at")
+        count = int(chain.get("count", len(self.audit_entries)) or 0)
+        chain_txt = f"链 OK·{count}" if chain_ok else f"链断@{chain.get('broken_at')}"
+        cw = self._text_width(chain_txt, 0.48)
+        c.draw_string(right_x + right_w - 8 - cw, top + 11, chain_txt,
+                      self._color(image, ACCENT if chain_ok else DANGER), scale=0.48)
+        if not items:
+            self._draw_text(c, image, right_x + 12, top + 52,
+                            "完成一次巡检或做菜后，这里会留下带照片的事件。",
+                            MUTED, scale=0.62, max_chars=13, max_lines=4, line_h=28)
+        else:
+            rows = self.audit_row_rects()
+            for idx_s, (rx, ry, rw, rh) in rows.items():
+                idx = int(idx_s)
+                if idx >= len(items):
+                    continue
+                entry = items[idx]
+                active = (idx == self.audit_idx)
+                bg = CARD_LIGHT if active else BG
+                if self.pressed == f"audit_row:{idx_s}":
+                    bg = _shade(bg, 0.72)
+                c.draw_rect(rx, ry, rw, rh, self._color(image, bg), thickness=-1)
+                c.draw_rect(rx, ry, rw, rh,
+                            self._color(image, ACCENT if active else CARD_LIGHT), thickness=1)
+                # 44×44 缩略图：一眼看出哪条有实拍证据
+                tx, ty = rx + 4, ry + 4
+                c.draw_rect(tx, ty, 44, 44, self._color(image, CARD), thickness=-1)
+                thumb = self.audit_photo_file(entry)
+                if thumb is not None and hasattr(image, "load"):
+                    try:
+                        img = image.load(str(thumb))
+                        if img is not None:
+                            c.draw_image(tx, ty, img.resize(44, 44))
+                    except Exception:  # noqa: BLE001 — 缩略图坏不崩 UI
+                        pass
+                kind = str(entry.get("kind") or "")
+                klabel = AUDIT_KIND_LABELS.get(kind, kind or "事件")
+                kcolor = AUDIT_KIND_COLORS.get(kind, BLUE)
+                ets = time.strftime("%H:%M:%S",
+                                    time.localtime(float(entry.get("ts") or 0)))
+                c.draw_string(tx + 50, ry + 5, ets, self._color(image, MUTED), scale=0.48)
+                kw = self._text_width(klabel, 0.48)
+                c.draw_string(rx + rw - 6 - kw, ry + 5, klabel,
+                              self._color(image, kcolor), scale=0.48)
+                title = str(entry.get("title") or entry.get("action") or "事件")
+                self._draw_text(c, image, tx + 50, ry + 25, title,
+                                FG if active else MUTED, scale=0.56,
+                                max_chars=11, max_lines=1, line_h=18)
+
+        # 选中事件摘要条（底部按钮上方）
+        if sel:
+            title = str(sel.get("title") or "").strip()
+            summary = str(sel.get("summary") or "").strip()
+            line = f"{title} · {summary}" if summary else title
+            if len(line) > 44:
+                line = line[:43] + "…"
+            c.draw_string(16, band_y + 5, line, self._color(image, FG), scale=0.62)
+        else:
+            c.draw_string(16, band_y + 5, "巡检/做菜事件会带照片存档，可回看也能出报告",
+                          self._color(image, MUTED), scale=0.62)
+
+        # 底部：更早 / 筛选 / 较新
+        rects = self.button_rects()
+        has_older = bool(items) and self.audit_idx < len(items) - 1
+        has_newer = bool(items) and self.audit_idx > 0
+        prev_label = "更早" if has_older else "已最早"
+        next_label = "较新" if has_newer else "已最新"
+        filter_label = f"筛选：{AUDIT_FILTER_LABELS.get(self.audit_filter, '全部')}"
+        self._draw_button(c, image, "audit_prev", rects["audit_prev"], prev_label,
+                          CARD_LIGHT if has_older else GREY,
+                          FG if has_older else MUTED, scale=0.78)
+        self._draw_button(c, image, "audit_filter", rects["audit_filter"], filter_label,
+                          CARD_LIGHT, BLUE, scale=0.74)
+        self._draw_button(c, image, "audit_next", rects["audit_next"], next_label,
+                          CARD_LIGHT if has_newer else GREY,
+                          FG if has_newer else MUTED, scale=0.78)
 
     # ------------------------------------------------------------ 渲染
     def render(self):
@@ -599,6 +870,8 @@ class KitchenUI:
         c.draw_rect(0, 0, w, h, self._color(image, BG), thickness=-1)
         if self.omni_state:
             self._render_omni(c, image, w, h)
+        elif self.page == "audit":
+            self._render_audit(c, image, w, h)
         elif self.page == "recipe":
             self._render_recipe(c, image, w, h)
         else:
@@ -1190,6 +1463,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     next_live = 0.0
     next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
+    # 复盘审计：与 events.jsonl 同目录的 audit.jsonl（照片归档到 audit_photos/）
+    audit = None
+    if log_path:
+        audit = audit_mod.AuditLog(Path(log_path).with_name("audit.jsonl"))
+        ui.set_audit_store(audit.path)
+    elif getattr(ui, "audit_path", None):
+        audit = audit_mod.AuditLog(ui.audit_path)
     exit_armed_until = 0.0
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
     # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
@@ -1233,6 +1513,63 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             voice_out_q.put(text)
 
     ui.voice_out = _speak
+
+    def _audit_live_photo(include_patrol: bool = True) -> str | None:
+        """当前可用于证据的照片：实时台面 > 菜谱帧（菜谱事件不拿旧巡检帧冒充）。"""
+        candidates = [getattr(ui, "live_frame", None),
+                      getattr(ui, "recipe_frame", None)]
+        if include_patrol:
+            candidates.append(getattr(ui, "frame_path", None))
+        for candidate in candidates:
+            try:
+                if candidate and Path(str(candidate)).is_file():
+                    return str(candidate)
+            except OSError:
+                pass
+        return None
+
+    def _audit_snapshot_photo() -> Path | None:
+        """无相机帧时用当前界面快照兜底（临时文件，审计归档后删除）。"""
+        try:
+            tmp = (Path(tempfile.gettempdir())
+                   / f"kitchen-audit-ui-{os.getpid()}-{time.time_ns()}.png")
+            if ui.snapshot(tmp) and tmp.is_file():
+                return tmp
+        except Exception:  # noqa: BLE001 — 快照失败不阻断主流程
+            pass
+        return None
+
+    def _record_audit(kind: str, action: str, *, title: str = "",
+                      summary: str = "", photo=None, meta: dict | None = None,
+                      recipe_photo: bool = False, ts: float | None = None):
+        """写一条复盘审计（带照片时归档副本，避免实时帧被下一帧覆盖）。"""
+        if audit is None:
+            return None
+        tmp: Path | None = None
+        target = photo
+        if target is None:
+            target = _audit_live_photo(include_patrol=(kind == "patrol"))
+            if target is None and recipe_photo:
+                tmp = _audit_snapshot_photo()
+                target = tmp
+        try:
+            rec = audit.record(kind, action, title=title, summary=summary,
+                               photo=target, meta=meta, ts=ts)
+        except Exception as e:  # noqa: BLE001 — 审计失败不能让 UI 崩
+            print(f"[kitchen] 审计写入失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+            return None
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        try:
+            ui.reload_audit()
+        except Exception:  # noqa: BLE001
+            pass
+        return rec
 
     def _flush_voice_queue() -> None:
         """丢弃常驻语音队列里的旧文本（进入/退出实时问答边界，避免旧口令延迟生效）。"""
@@ -1425,6 +1762,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.recipe_status = f"相机看到 {len(ing)} 样 · 核对后点「确认看推荐」"
             _append_ui_event(ui_log, "camera_recognized", count=len(ing),
                              ingredients=ing, added=len(added), source="camera")
+            _record_audit("pool", "add", title=f"相机识别 · {len(ing)} 样",
+                          summary="、".join(ing[:8]), photo=frame or None,
+                          meta={"source": "camera", "ingredients": ing,
+                                "added": added,
+                                "active": ui.pool.active_names()})
         else:
             ui.camera_message = "没看到食材——换个角度或换样食材"
             if not ui.pool.all_names():
@@ -1454,6 +1796,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              layout=LAYOUT_VERSION)
         _append_ui_event(ui_log, "voice_mode_switch", text=text, target=target,
                          source=source, from_page=old_page, changed=changed)
+        _record_audit("patrol" if target == "patrol" else "select", "mode_switch",
+                      title=f"切到{'巡检' if target == 'patrol' else '菜谱'}",
+                      summary=str(text or "")[:60],
+                      meta={"source": source, "from_page": old_page,
+                            "target": target, "changed": changed},
+                      recipe_photo=(target == "recipe"))
         ui.voice_prompt = ""
         if target == "patrol":
             ui.set_status(f"语音切到巡检：{text[:12]}" if changed
@@ -1490,11 +1838,30 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
         """菜谱页语音输入（双向）：做菜口令 > 口述食材；输出由 _speak 播报。"""
         if ui.cook is not None and ui.cook_step:
+            before_idx, before_done = ui.cook.idx, bool(ui.cook.done)
             res = ui.cook.handle(text)
             _sync_cook_ui(res)
             _append_ui_event(ui_log, "voice_cook_cmd", text=text, source=source,
                              idx=ui.cook.idx, done=bool(ui.cook.done),
                              deduped=bool(res.get("deduped")))
+            if ui.cook.idx != before_idx or bool(ui.cook.done) != before_done:
+                dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
+                dname = str(dish.get("name", "") if isinstance(dish, dict) else "") or "这道菜"
+                if ui.cook.done and not before_done:
+                    _record_audit("cook", "done", title=f"做好了 · {dname}",
+                                  summary=ui.cook_step,
+                                  meta={"dish": dname, "idx": ui.cook_idx,
+                                        "total": ui.cook_total, "via": "voice",
+                                        "text": text},
+                                  recipe_photo=True)
+                else:
+                    _record_audit("cook", "step",
+                                  title=f"{dname} · 第{ui.cook_idx}/{ui.cook_total}步",
+                                  summary=ui.cook_step,
+                                  meta={"dish": dname, "idx": ui.cook_idx,
+                                        "total": ui.cook_total, "via": "voice",
+                                        "text": text},
+                                  recipe_photo=True)
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
@@ -1512,6 +1879,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _append_ui_event(ui_log, "voice_added", text=text,
                              ingredients=items, added=len(added),
                              source=source if source == "ambient" else "voice")
+            _record_audit("pool", "add", title=f"口述入池 · {len(items)} 样",
+                          summary="、".join(items),
+                          meta={"source": source if source == "ambient" else "voice",
+                                "text": text, "ingredients": items,
+                                "added": added, "active": ui.pool.active_names()},
+                          recipe_photo=True)
             _speak(f"已加入{'、'.join(items)}。核对后点确认看推荐。")
             ui.render()
             if snapshot_path:
@@ -1674,6 +2047,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             err = job["error"]
             if err:
                 _append_ui_event(ui_log, "patrol_failed", error=str(err)[:120])
+                _record_audit("patrol", "failed", title="巡检失败",
+                              summary=str(err)[:160],
+                              photo=cap.frame or _audit_live_photo(),
+                              meta={"error": str(err)[:240]})
                 ui.set_status(f"巡检失败：{str(err).split(':')[0]}")
                 done += 1
             else:
@@ -1692,6 +2069,26 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if job["alerts"]:
                     ui.alert_sink(job["alerts"][-1])
                 ui.set_status("待机")
+                risk = str(report.get("risk") or "unknown")
+                risk_label = RISK_TEXT.get(risk, ("待判定",))[0]
+                details = []
+                for item in (report.get("detail") or [])[:6]:
+                    if not isinstance(item, dict):
+                        continue
+                    details.append({
+                        "target": item.get("target_label") or item.get("target_id") or "",
+                        "normal": bool(item.get("normal")),
+                        "summary": str(item.get("summary") or "")[:120],
+                        "hazards": item.get("hazards", []),
+                    })
+                _record_audit("patrol", "round",
+                              title=f"巡检 · {risk_label}",
+                              summary=str(report.get("summary") or ""),
+                              photo=cap.frame or _audit_live_photo(),
+                              meta={"risk": risk,
+                                    "abnormal": report.get("abnormal", []),
+                                    "points": report.get("points"),
+                                    "detail": details, "mode": job.get("spawn_mode")})
                 done += 1
             job.update({"result": None, "error": None, "alerts": []})
             ui.render()
@@ -1776,10 +2173,55 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 continue
             exit_armed_until = 0.0
             ui.exit_confirm = False
+            if act == "tab_audit":
+                if ui.page != "audit":
+                    ui.page = "audit"
+                    ui.reload_audit()
+                    _append_ui_event(ui_log, "page_view", page="audit", source="tab",
+                                     layout=LAYOUT_VERSION)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                continue
+            if act in ("audit_prev", "audit_next"):
+                delta = 1 if act == "audit_prev" else -1
+                ui.audit_step(delta)
+                _append_ui_event(ui_log, "audit_step", direction=act, idx=ui.audit_idx)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                continue
+            if act == "audit_filter":
+                flt = ui.audit_cycle_filter()
+                _append_ui_event(ui_log, "audit_filter", filter=flt)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                continue
+            if act.startswith("audit_row:"):
+                try:
+                    row_idx = int(act.split(":", 1)[1])
+                except (ValueError, IndexError):
+                    continue
+                picked = ui.audit_select(row_idx)
+                if picked is not None:
+                    _append_ui_event(ui_log, "audit_select", idx=row_idx,
+                                     kind=picked.get("kind", ""))
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                continue
             if act.startswith("pool_chip:"):
                 name = act.split(":", 1)[1]
                 res = ui.toggle_pool_item(name)
                 _append_ui_event(ui_log, "pool_item_toggle", name=name, active=res)
+                _record_audit("pool", "toggle",
+                              title=f"{'恢复' if res else '去掉'} {name}",
+                              summary=f"当前 {len(ui.pool.active_names())} 样",
+                              meta={"name": name, "active": bool(res),
+                                    "excluded": ui.pool.excluded_names(),
+                                    "active_list": ui.pool.active_names()},
+                              recipe_photo=True)
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
@@ -1884,6 +2326,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.mode = mode
                 ui.set_status(f"已切到{MODE_TEXT[mode]}")
                 _append_ui_event(ui_log, "mode_toggle", mode=mode)
+                _record_audit("patrol", "mode_toggle",
+                              title=f"切到{MODE_TEXT[mode]}",
+                              summary="手动切换在家/离家",
+                              meta={"mode": mode}, recipe_photo=True)
                 ui.render()
             elif act == "ack":
                 state = acknowledge(state, time.time())
@@ -1891,11 +2337,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     on_state(state)
                 ui.set_status("已确认：我在这里（90s 内降级）")
                 _append_ui_event(ui_log, "ack")
+                _record_audit("patrol", "ack", title="我在这里",
+                              summary="用户确认在场，90 秒内降级",
+                              meta={"mode": state.mode}, recipe_photo=True)
                 ui.render()
             elif act == "recipe_edit_pool":
                 ui.begin_pool_edit()
                 next_live = 0.0
                 _append_ui_event(ui_log, "pool_edit", items=len(ui.pool.all_names()))
+                _record_audit("pool", "edit", title="改食材",
+                              summary=f"回到核对 · {len(ui.pool.all_names())} 样",
+                              meta={"ingredients": ui.pool.all_names(),
+                                    "excluded": ui.pool.excluded_names()},
+                              recipe_photo=True)
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
@@ -1931,12 +2385,33 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                      sources=ui.pool.snapshot()["items"],
                                      dishes=len(dishes),
                                      ms=int((time.time() - t0) * 1000))
+                    dish_names = [str(d.get("name", "")) for d in dishes
+                                  if isinstance(d, dict) and str(d.get("name", "")).strip()]
+                    _record_audit("pool", "confirm",
+                                  title=f"确认食材池 · {len(names)} 样",
+                                  summary="、".join(names),
+                                  meta={"ingredients": names,
+                                        "sources": ui.pool.snapshot()["items"]},
+                                  recipe_photo=True)
+                    _record_audit("select", "recommend",
+                                  title=(f"推荐 {len(dishes)} 道菜" if dishes
+                                         else "没找到能做的菜"),
+                                  summary="、".join(dish_names[:4]) or msg or ui.recipe_status,
+                                  meta={"ingredients": names, "dishes": dish_names[:6],
+                                        "message": msg},
+                                  recipe_photo=True)
                 except Exception as e:  # noqa: BLE001 — 推荐失败如实显示，不崩 UI
                     ui.recipe_busy = False
                     ui.pool_confirm = True
                     ui.recipe_confirmed = False
                     ui.recipe_status = f"推荐失败：{type(e).__name__}——可改食材或补图重试"
                     _append_ui_event(ui_log, "pool_confirm_failed", error=type(e).__name__)
+                    _record_audit("select", "recommend_failed",
+                                  title="推荐失败",
+                                  summary=f"{type(e).__name__}: {e}"[:160],
+                                  meta={"ingredients": names,
+                                        "error": type(e).__name__},
+                                  recipe_photo=True)
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
@@ -2004,6 +2479,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             _append_ui_event(ui_log, "upload_merged", sources=sources,
                                              added=len(added), failed=failed,
                                              recognized=recognized, source="phone")
+                            _record_audit("pool", "add",
+                                          title=f"手机补图 · {len(recognized)} 样",
+                                          summary="、".join(recognized[:8]),
+                                          meta={"source": "phone", "sources": sources,
+                                                "ingredients": recognized,
+                                                "added": added, "failed": failed,
+                                                "active": ui.pool.active_names()},
+                                          recipe_photo=True)
                         else:
                             ui.upload_waiting = True
                             ui.recipe_status = (f"补拍图没看清（{failed} 张）——再拍一张，"
@@ -2025,28 +2508,65 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 was_cook = ui.cook is not None and bool(ui.cook_step)
                 was_done = bool(ui.cook and ui.cook.done)
                 ui.cook_next()
+                dname = (str(ui.dishes[ui.dish_idx].get("name", ""))
+                         if ui.dishes and isinstance(ui.dishes[ui.dish_idx], dict)
+                         else "这道菜")
                 if not ui.dishes:
                     _append_ui_event(ui_log, "recipe_step_blocked", reason="no_dishes")
                 elif not was_cook:
-                    _append_ui_event(ui_log, "recipe_start", dish=ui.dishes[ui.dish_idx].get("name", ""))
+                    _append_ui_event(ui_log, "recipe_start", dish=dname)
+                    _record_audit("cook", "start", title=f"开始做 · {dname}",
+                                  summary=ui.cook_step,
+                                  meta={"dish": dname, "idx": ui.cook_idx,
+                                        "total": ui.cook_total, "via": "button"},
+                                  recipe_photo=True)
                 elif was_done:
                     _append_ui_event(ui_log, "recipe_restart", idx=ui.cook_idx)
+                    _record_audit("cook", "restart", title=f"再做一遍 · {dname}",
+                                  summary=ui.cook_step,
+                                  meta={"dish": dname, "idx": ui.cook_idx,
+                                        "total": ui.cook_total, "via": "button"},
+                                  recipe_photo=True)
                 else:
                     _append_ui_event(ui_log, "recipe_next", idx=ui.cook_idx,
                                      total=ui.cook_total, done=bool(ui.cook and ui.cook.done))
+                    done_now = bool(ui.cook and ui.cook.done)
+                    _record_audit("cook", "done" if done_now else "step",
+                                  title=(f"做好了 · {dname}" if done_now else
+                                         f"{dname} · 第{ui.cook_idx}/{ui.cook_total}步"),
+                                  summary=ui.cook_step,
+                                  meta={"dish": dname, "idx": ui.cook_idx,
+                                        "total": ui.cook_total, "via": "button",
+                                        "done": done_now},
+                                  recipe_photo=True)
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
             elif act == "recipe_repeat":
                 ui.repeat_step()
                 _append_ui_event(ui_log, "recipe_repeat", idx=ui.cook_idx)
+                dname = (str(ui.dishes[ui.dish_idx].get("name", ""))
+                         if ui.dishes and isinstance(ui.dishes[ui.dish_idx], dict)
+                         else "这道菜")
+                _record_audit("cook", "repeat", title=f"重做当前步骤 · {dname}",
+                              summary=ui.cook_step,
+                              meta={"dish": dname, "idx": ui.cook_idx,
+                                    "total": ui.cook_total, "via": "button"},
+                              recipe_photo=True)
                 ui.render()
             elif act == "recipe_next_dish":
                 ui.next_dish()
                 if ui.dishes:
                     _speak(f"换到{ui.dishes[ui.dish_idx].get('name', '这道菜')}。")
+                dname = (str(ui.dishes[ui.dish_idx].get("name", "")) if ui.dishes else "")
                 _append_ui_event(ui_log, "recipe_switch_dish", idx=ui.dish_idx,
-                                 dish=(ui.dishes[ui.dish_idx].get("name", "") if ui.dishes else ""))
+                                 dish=dname)
+                _record_audit("select", "switch_dish",
+                              title=f"换一道 · {dname}" if dname else "换一道",
+                              summary=ui.recipe_status,
+                              meta={"dish": dname, "idx": ui.dish_idx,
+                                    "total": len(ui.dishes)},
+                              recipe_photo=True)
                 ui.render()
         if ui.omni_state and time.time() >= next_omni_render:
             ui.render()

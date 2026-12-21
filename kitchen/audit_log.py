@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""巡检 / 菜谱（食材池 · 选菜 · 做菜）统一复盘审计日志。
+
+每条记录 = 时间 + 类型 + 标题/摘要 + 实拍/界面快照 + 元数据 + 哈希链：
+- 图片先按内容 sha256 去重归档到同目录 ``audit_photos/``，记录里存相对路径；
+- 事件正文按上一条 hash 串链（flock 串行追加），可用 ``verify_audit_chain``
+  复核是否被改/截断；照片也可按 ``photo_sha256`` 复核；
+- 落盘位置由调用方决定（板端 UI 默认与 events.jsonl 同目录的 audit.jsonl）。
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜"}
+FILTER_KINDS = {
+    "all": None,
+    "patrol": frozenset({"patrol"}),
+    "recipe": frozenset({"pool", "select", "cook"}),
+}
+VALID_PHOTO_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _canonical(entry: dict) -> str:
+    body = {k: v for k, v in entry.items() if k not in ("prev_hash", "hash")}
+    return json.dumps(body, ensure_ascii=False, sort_keys=True)
+
+
+def _sha_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def entry_photo_path(entry: dict, audit_path: str | Path) -> Path | None:
+    """返回记录关联照片的绝对/可读路径；无照片或文件不存在返回 None。"""
+    if not isinstance(entry, dict):
+        return None
+    rel = str(entry.get("photo") or "").strip()
+    if not rel:
+        return None
+    p = Path(rel)
+    if not p.is_absolute():
+        p = Path(audit_path).parent / p
+    return p if p.is_file() else None
+
+
+def append_audit(path: str | Path, entry: dict) -> dict:
+    """线程/进程安全追加一条记录并串哈希链，返回写盘后的记录（含 hash）。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rec = dict(entry)
+    rec.pop("prev_hash", None)
+    rec.pop("hash", None)
+    with open(p, "a+b") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            f.seek(0)
+            raw = f.read()
+            lines = [ln for ln in raw.splitlines() if ln.strip()]
+            prev = ""
+            if lines:
+                try:
+                    last = json.loads(lines[-1].decode("utf-8"))
+                    val = last.get("hash", "") if isinstance(last, dict) else ""
+                    prev = val if isinstance(val, str) else ""
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    prev = ""
+            if raw and not raw.endswith(b"\n"):
+                f.write(b"\n")
+            rec["prev_hash"] = prev
+            rec["hash"] = hashlib.sha256((prev + _canonical(rec)).encode("utf-8")).hexdigest()
+            f.write((json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+            f.flush()
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    return rec
+
+
+def read_audit(path: str | Path) -> list[dict]:
+    """按写盘顺序读全部记录；坏行跳过（断点由 verify_audit_chain 报告）。"""
+    p = Path(path)
+    if not p.exists():
+        return []
+    out: list[dict] = []
+    for bline in p.read_bytes().splitlines():
+        if not bline.strip():
+            continue
+        try:
+            obj = json.loads(bline.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def verify_audit_chain(path: str | Path) -> dict:
+    """复核审计链：返回 {ok, count, broken_at, reason}。"""
+    p = Path(path)
+    if not p.exists():
+        return {"ok": True, "count": 0, "broken_at": None, "reason": ""}
+    raw_lines = [ln for ln in p.read_bytes().splitlines() if ln.strip()]
+    events: list[tuple[int, dict]] = []
+    for i, bline in enumerate(raw_lines, 1):
+        try:
+            obj = json.loads(bline.decode("utf-8"))
+        except UnicodeDecodeError:
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_utf8"}
+        except json.JSONDecodeError:
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_json"}
+        if not isinstance(obj, dict):
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "bad_entry"}
+        events.append((i, obj))
+    prev = ""
+    for i, e in events:
+        claimed = e.get("hash", "")
+        expect = hashlib.sha256((prev + _canonical(e)).encode("utf-8")).hexdigest()
+        if not isinstance(claimed, str) or claimed != expect or e.get("prev_hash", "") != prev:
+            return {"ok": False, "count": len(events), "broken_at": i,
+                    "reason": "hash_mismatch"}
+        prev = claimed
+    return {"ok": True, "count": len(events), "broken_at": None, "reason": ""}
+
+
+def verify_photos(path: str | Path, entries: list[dict] | None = None) -> dict:
+    """逐条复核照片文件与 photo_sha256；返回 {ok, total, ok_count, missing, mismatch}。"""
+    entries = read_audit(path) if entries is None else entries
+    total = ok_count = missing = mismatch = 0
+    issues: list[dict] = []
+    for i, e in enumerate(entries, 1):
+        declared = str(e.get("photo_sha256") or "")
+        rel = str(e.get("photo") or "")
+        if not declared and not rel:
+            continue
+        total += 1
+        p = entry_photo_path(e, path)
+        if p is None:
+            missing += 1
+            issues.append({"line": i, "kind": e.get("kind"), "reason": "missing"})
+            continue
+        try:
+            actual = _sha_bytes(p.read_bytes())
+        except OSError:
+            missing += 1
+            issues.append({"line": i, "kind": e.get("kind"), "reason": "unreadable"})
+            continue
+        if declared and actual != declared:
+            mismatch += 1
+            issues.append({"line": i, "kind": e.get("kind"), "reason": "hash_mismatch"})
+        else:
+            ok_count += 1
+    return {"ok": missing == 0 and mismatch == 0, "total": total,
+            "ok_count": ok_count, "missing": missing, "mismatch": mismatch,
+            "issues": issues}
+
+
+def summarize(entries: list[dict]) -> dict:
+    counts = {k: 0 for k in KIND_LABELS}
+    for e in entries:
+        k = str(e.get("kind") or "")
+        if k in counts:
+            counts[k] += 1
+    return {"total": len(entries), "counts": counts}
+
+
+class AuditLog:
+    """审计日志写入器：图片归档 + 哈希链追加（线程安全）。"""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.photo_dir = self.path.parent / "audit_photos"
+        self._lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.photo_dir.mkdir(parents=True, exist_ok=True)
+
+    def archive_photo(self, src: str | Path | None) -> tuple[str, str]:
+        """把照片按内容 sha256 归档到 audit_photos/，返回 (相对路径, sha256)。"""
+        if not src:
+            return "", ""
+        try:
+            p = Path(str(src))
+            if not p.is_file():
+                return "", ""
+            data = p.read_bytes()
+            if not data:
+                return "", ""
+            digest = _sha_bytes(data)
+            suffix = p.suffix.lower()
+            if suffix not in VALID_PHOTO_SUFFIX:
+                suffix = ".jpg"
+            dest = self.photo_dir / f"{digest[:16]}{suffix}"
+            if not dest.exists():
+                tmp = dest.with_name(
+                    dest.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
+                try:
+                    tmp.write_bytes(data)
+                    os.replace(tmp, dest)
+                finally:
+                    if tmp.exists():
+                        tmp.unlink(missing_ok=True)
+            return f"audit_photos/{dest.name}", digest
+        except OSError:
+            return "", ""
+
+    def record(self, kind: str, action: str, *, title: str = "",
+               summary: str = "", photo: str | Path | None = None,
+               meta: dict | None = None, ts: float | None = None) -> dict:
+        kind = str(kind or "patrol")
+        if kind not in KIND_LABELS:
+            kind = "patrol"
+        rel, digest = self.archive_photo(photo)
+        entry = {
+            "ts": round(float(time.time() if ts is None else ts), 3),
+            "kind": kind,
+            "action": str(action or ""),
+            "title": str(title or "")[:120],
+            "summary": str(summary or "")[:400],
+            "photo": rel,
+            "photo_sha256": digest,
+            "meta": dict(meta) if isinstance(meta, dict) else {},
+        }
+        with self._lock:
+            return append_audit(self.path, entry)
+
+    def entries(self, *, kind: str | None = None, limit: int | None = None,
+                newest_first: bool = False) -> list[dict]:
+        rows = read_audit(self.path)
+        if kind == "patrol":
+            rows = [e for e in rows if e.get("kind") == "patrol"]
+        elif kind == "recipe":
+            rows = [e for e in rows if e.get("kind") in FILTER_KINDS["recipe"]]
+        elif kind:
+            rows = [e for e in rows if e.get("kind") == kind]
+        if newest_first:
+            rows = rows[::-1]
+        if limit is not None and int(limit) > 0:
+            rows = rows[:int(limit)]
+        return rows
+
+    def verify(self) -> dict:
+        return verify_audit_chain(self.path)
