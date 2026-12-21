@@ -45,10 +45,10 @@ qa 走官方 MAP 时：`MAP_API_BASE=https://api.modelbest.cn/v1`（或完整 `/
 ## 部署到实机（qa）
 
 ```bash
-./scripts/deploy_qa.sh            # dry-run；自动 USB(10.8.161.1) → WiFi(192.168.1.43) 选路
+./scripts/deploy_qa.sh            # dry-run；自动 USB(10.8.161.1) → WiFi JM301(maixcam2-943c.local/192.168.31.186) 选路
 ./scripts/deploy_qa.sh --apply    # rsync + 远端 compileall
 # 也可显式指定：PINECAM_SSH=root@<设备IP> ./scripts/deploy_qa.sh --apply
-# SSH 别名：ssh camai（USB 优先，拔掉自动 WiFi）
+# SSH 别名：ssh camai（USB 优先，拔掉自动 WiFi JM301）
 ```
 
 前置纪律见 `docs/DEPLOY.md`：凭证绑定 → NTP 同步 → 退出占用摄像头的应用 → 再跑第一条判定。
