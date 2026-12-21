@@ -121,14 +121,39 @@ def make_capture_fn(out_dir: str | Path,
 
 
 # ---------------------------------------------------------------- 屏幕
+_NO_LINE_START = set("，。、；：！？）】》」』…—·,.!?;:)]}%‰℃”’")
+_NO_LINE_END = set("（【《「『([{“‘")
+
+
 def _wrap_text(text: str, width: int) -> list[str]:
-    """按显示宽度折行（CJK 字符按 1 计，简单贪心；不截断单词也行——中文场景）。"""
+    """按显示宽度折行（CJK 字符按 1 计），遵守中文避头尾禁则：
+    - 行首不出现 ，。、；：！？）】》」』 等标点/闭括号；
+    - 行尾不出现 （【《「『 等开括号；
+    - 尽量不拆开连续的英文/数字串（如 300g）。
+    宁可一行少 1~2 个字，也不让标点孤零零掉到下一行（2.4" 屏上很刺眼）。"""
     width = max(4, int(width))
     lines: list[str] = []
     for raw in str(text or "").splitlines() or [""]:
         while len(raw) > width:
-            lines.append(raw[:width])
-            raw = raw[width:]
+            cut = width
+            guard = 0
+            while cut > 1 and guard < width:
+                guard += 1
+                nxt = raw[cut] if cut < len(raw) else ""
+                prev = raw[cut - 1]
+                if nxt in _NO_LINE_START or prev in _NO_LINE_END:
+                    cut -= 1
+                    continue
+                # 不把 ascii 字母数字串拆两半（单位/克数/时间）
+                if (nxt.isascii() and nxt.isalnum()
+                        and prev.isascii() and prev.isalnum()):
+                    cut -= 1
+                    continue
+                break
+            if cut <= 1:
+                cut = width
+            lines.append(raw[:cut])
+            raw = raw[cut:]
         lines.append(raw)
     return lines
 

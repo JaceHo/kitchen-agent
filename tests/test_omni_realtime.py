@@ -599,7 +599,11 @@ def test_ui_omni_button_and_active_layout():
     assert rects2["omni_stop"][3] >= 74
     ui.render()
     texts = [t[2] for t in ui._disp.last.texts]
-    assert "MiniCPM-o 实时问答" in texts and "结束实时问答" in texts
+    # 用户语言标题，不暴露内部模型名；底部是操作提示而不是重复状态
+    assert "边做边问" in texts and "结束实时问答" in texts
+    assert "AI 回答" in texts
+    assert not any("MiniCPM" in t for t in texts)
+    assert any("直接说话" in t for t in texts)
     assert any("先热锅" in t for t in texts)
 
 

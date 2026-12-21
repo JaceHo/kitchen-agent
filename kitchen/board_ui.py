@@ -27,7 +27,7 @@ from typing import Callable
 from . import board
 from . import camera as camera_mod
 from .cooking import CookSession
-from .ingredient_pool import IngredientPool, parse_spoken_ingredients
+from .ingredient_pool import SOURCE_LABELS, IngredientPool, parse_spoken_ingredients
 from .patrol import KITCHEN_TARGETS, patrol
 from .state import KitchenState, acknowledge
 from .voice_flow import classify_mode_command
@@ -51,7 +51,7 @@ RISK_TEXT = {
     "unknown": ("待判定", MUTED),
 }
 MODE_TEXT = {"home": "在家", "away": "离家"}
-LAYOUT_VERSION = "edge-camera-first-v2"
+LAYOUT_VERSION = "edge-camera-first-v3"
 
 
 def fit_reading_layout(text, width: float, height: float, *,
@@ -281,7 +281,8 @@ class KitchenUI:
             self.recipe_message = ""
         self.recipe_busy = False
         if added:
-            self.recipe_status = (f"新增 {len(added)} 样（{source}）"
+            label = SOURCE_LABELS.get(source, source)
+            self.recipe_status = (f"新增 {len(added)} 样（{label}）"
                                   " · 核对后点「确认看推荐」")
         else:
             self.recipe_status = "食材池已更新 · 核对后点「确认看推荐」"
@@ -561,18 +562,23 @@ class KitchenUI:
             c.draw_string(tx, ry + 11, label, self._color(image, fg), scale=0.68)
         if "omni_btn" in rects:
             ox, oy, ow, oh = rects["omni_btn"]
-            obg = ACCENT if self.pressed == "omni_btn" else BLUE
+            # 顶栏次级入口默认深底亮字，不与底部主 CTA / 选中 Tab 抢注意力
+            obg = BLUE if self.pressed == "omni_btn" else CARD_LIGHT
+            ofg = BG if self.pressed == "omni_btn" else BLUE
             c.draw_rect(ox, oy, ow, oh, self._color(image, obg), thickness=-1)
             c.draw_string(self._centered_x(ox, ow, "问AI", 0.62),
-                          oy + 13, "问AI", self._color(image, BG), scale=0.62)
+                          oy + 13, "问AI", self._color(image, ofg), scale=0.62)
         vx, vy, vw, vh = rects["voice_btn"]
         vlabel = "听…" if self.voice_state else "语音"
-        vbg = ACCENT if self.voice_state else BLUE
-        if self.pressed == "voice_btn":
-            vbg = _shade(vbg, 0.7)
+        if self.voice_state:
+            vbg, vfg = ACCENT, BG
+        elif self.pressed == "voice_btn":
+            vbg, vfg = BLUE, BG
+        else:
+            vbg, vfg = CARD_LIGHT, BLUE
         c.draw_rect(vx, vy, vw, vh, self._color(image, vbg), thickness=-1)
         tx = self._centered_x(vx, vw, vlabel, 0.66)
-        c.draw_string(tx, vy + 12, vlabel, self._color(image, BG), scale=0.66)
+        c.draw_string(tx, vy + 12, vlabel, self._color(image, vfg), scale=0.66)
         ex, ey, ew, eh = rects["exit"]
         label = "确认退出" if self.exit_confirm else "退出"
         bg = WARN if self.exit_confirm else DANGER
@@ -602,9 +608,10 @@ class KitchenUI:
     def _render_omni(self, c, image, w, h):
         """MiniCPM-o 实时问答态：与菜谱/巡检共用主从几何（左侧 368×276 实时台面，
         右侧 228px 窄栏显示对话），底部整宽「结束实时问答」防误触。"""
-        c.draw_string(16, 12, "MiniCPM-o 实时问答", self._color(image, FG), scale=0.78)
+        c.draw_string(16, 12, "边做边问", self._color(image, FG), scale=0.86)
         status = self.omni_status or ("连接中…" if self.omni_state == "connecting" else "正在听你说…")
-        c.draw_string(w - 238, 16, status[:18], self._color(image, ACCENT), scale=0.55)
+        sw = self._text_width(status[:14], 0.56)
+        c.draw_string(w - 16 - sw, 16, status[:14], self._color(image, ACCENT), scale=0.56)
         top = 58
         btn_y = h - 98
         band_y = btn_y - 40
@@ -621,7 +628,7 @@ class KitchenUI:
 
         card_h = max(120, content_bottom - top)
         c.draw_rect(right_x, top, right_w, card_h, self._color(image, CARD), thickness=-1)
-        c.draw_string(right_x + 12, top + 8, "实时对话", self._color(image, ACCENT), scale=0.68)
+        c.draw_string(right_x + 12, top + 8, "AI 回答", self._color(image, ACCENT), scale=0.68)
         reply = str(self.omni_reply or "").strip()
         if reply:
             body_y = top + 40
@@ -633,7 +640,7 @@ class KitchenUI:
         else:
             hint = ("直接说话，可随时打断；\n可问：这一步怎么做？火候怎么判断？"
                     if self.omni_state == "active"
-                    else "正在连接 MAP 并等待模型就绪…")
+                    else "正在连接 AI，稍等几秒…")
             body_y = top + 38
             sc, mc, lh, ml = fit_reading_layout(
                 hint, right_w - 24, content_bottom - body_y,
@@ -641,7 +648,10 @@ class KitchenUI:
             self._draw_text(c, image, right_x + 12, body_y, hint, MUTED,
                             scale=sc, max_chars=mc, max_lines=ml, line_h=lh)
 
-        c.draw_string(16, band_y + 5, status[:46], self._color(image, MUTED), scale=0.62)
+        tip = ("正在连接 AI，准备好后直接说话即可"
+               if self.omni_state == "connecting"
+               else "直接说话，可随时打断 · 例：火候怎么判断？")
+        c.draw_string(16, band_y + 5, tip, self._color(image, MUTED), scale=0.64)
         rects = self.button_rects()
         self._draw_button(c, image, "omni_stop", rects["omni_stop"],
                           "结束实时问答", DANGER, FG, scale=0.95)
@@ -681,18 +691,19 @@ class KitchenUI:
         for d in self.detail[:3]:
             label = d.get("target_label") or d.get("target_id") or "目标"
             s = str(d.get("summary") or d.get("scene") or "")
-            flag = "OK" if d.get("normal") else "!"
-            lines.append(f"[{flag}] {label}：{s}")
+            normal = bool(d.get("normal"))
+            flag = "OK" if normal else "!"
+            lines.append((f"[{flag}] {label}：{s}", MUTED if normal else DANGER))
         if not lines:
-            lines = ["尚无判定结果"]
+            lines = [("尚无判定结果", MUTED)]
         y = det_y + 10
         det_chars = max(10, int((right_w - 24) / (21 * 0.58)))
-        for line in lines[:3]:
+        for line, line_rgb in lines[:3]:
             wrapped = board._wrap_text(line, det_chars)[:2]
             need_h = len(wrapped) * 22
             if y + need_h > content_bottom - 4:
                 break
-            self._draw_text(c, image, right_x + 12, y, line, MUTED,
+            self._draw_text(c, image, right_x + 12, y, line, line_rgb,
                             scale=0.58, max_chars=det_chars, max_lines=2, line_h=22)
             y += need_h + 2
 
@@ -721,12 +732,19 @@ class KitchenUI:
         self._draw_button(c, image, "ack", rects["ack"], "我在这里", GREY, FG)
 
     def _render_recipe(self, c, image, w, h):
-        self._draw_topbar(c, image, "今晚吃什么")
         top = 58
         btn_y = h - 98
         band_y = btn_y - 40
         content_bottom = band_y - 8
         cooked = self.cook is not None and bool(self.cook_step)
+        in_pool = self.pool_confirm and bool(self.pool.all_names())
+        if cooked:
+            title = "跟着做"
+        elif in_pool:
+            title = "核对食材"
+        else:
+            title = "今晚吃什么"
+        self._draw_topbar(c, image, title)
 
         if self.voice_state:
             self._render_voice(c, image, top, content_bottom, page="recipe")
@@ -768,17 +786,17 @@ class KitchenUI:
                               BG if has_active else FG, scale=0.8)
             up_label = "收补图" if self.upload_waiting else "手机补图"
             self._draw_button(c, image, "recipe_upload_btn", rects["recipe_upload_btn"],
-                              up_label, BLUE, BG, scale=0.82)
+                              up_label, GREY, FG, scale=0.82)
             self._draw_button(c, image, "recipe_voice_btn", rects["recipe_voice_btn"],
-                              "随口说", BLUE, BG, scale=0.84)
+                              "随口说", GREY, FG, scale=0.84)
         elif self.ingredients:
             self._draw_button(c, image, "recipe_edit_pool", rects["recipe_edit_pool"],
                               "改食材", ACCENT, BG, scale=0.84)
             up_label = "收补图" if self.upload_waiting else "手机补图"
             self._draw_button(c, image, "recipe_upload_btn", rects["recipe_upload_btn"],
-                              up_label, BLUE, BG, scale=0.82)
+                              up_label, GREY, FG, scale=0.82)
             self._draw_button(c, image, "recipe_voice_btn", rects["recipe_voice_btn"],
-                              "随口说", BLUE, BG, scale=0.84)
+                              "随口说", GREY, FG, scale=0.84)
         else:
             up_label = "收补图" if self.upload_waiting else "手机补图"
             self._draw_button(c, image, "recipe_upload_btn", rects["recipe_upload_btn"],
@@ -962,6 +980,11 @@ class KitchenUI:
             meta = f"推荐 {self.dish_idx + 1}/{len(self.dishes)} · 约{mins}分钟"
             y = self._draw_text(c, image, right_x + 12, y + 2, meta, MUTED,
                                 scale=0.58, max_chars=15, max_lines=1, line_h=24)
+            tags = cur.get("tags") or []
+            if tags:
+                y = self._draw_text(c, image, right_x + 12, y + 1,
+                                    " · ".join(map(str, tags[:2])), MUTED,
+                                    scale=0.54, max_chars=17, max_lines=1, line_h=22)
             c.draw_rect(right_x + 12, y + 2, right_w - 24, 1,
                         self._color(image, CARD_LIGHT), thickness=-1)
             y += 9
@@ -993,6 +1016,11 @@ class KitchenUI:
                 self._draw_text(c, image, right_x + 12, content_bottom - 24,
                                 self.recipe_message, MUTED,
                                 scale=0.50, max_chars=16, max_lines=1)
+            else:
+                # 价值锚点：利用窄栏底部留白，强化「在家做更省」决策理由
+                c.draw_string(right_x + 12, content_bottom - 28,
+                              "预计比外卖省 15～25 元",
+                              self._color(image, ACCENT), scale=0.54)
         else:
             card_h = max(120, content_bottom - top)
             c.draw_rect(right_x, top, right_w, card_h, self._color(image, CARD), thickness=-1)
@@ -1282,8 +1310,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     handoff_req["app"] = str(app)
                     _append_ui_event(ui_log, "omni_fallback_handoff",
                                      reason=err[:120], app=str(app))
-                    ui.omni_status = "进程内未接通，正在切 MiniCPM-o…"
-                    _omni_hint("正在切到 MiniCPM-o 实时应用…")
+                    ui.omni_status = "正在切换到实时对话…"
+                    _omni_hint("正在切换到实时对话…")
             elif kind == "stopped":
                 if ui.omni_state:
                     ui.omni_state = ""
@@ -1809,7 +1837,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.omni_mode = str(res.get("mode") or "inline")
                     already = bool(res.get("already"))
                     ui.omni_state = "active" if already else "connecting"
-                    ui.omni_status = "正在听你说…" if already else "连接 MiniCPM-o…"
+                    ui.omni_status = "正在听你说…" if already else "正在连接 AI…"
                     ui.omni_reply = ""
                     _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode)
                     ui.render()
@@ -1822,8 +1850,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     handoff_req["app"] = app
                     _append_ui_event(ui_log, "omni_fallback_handoff",
                                      reason=reason[:120], app=app)
-                    ui.omni_status = "正在切到 MiniCPM-o 实时应用…"
-                    _omni_hint("正在切到 MiniCPM-o 实时应用…")
+                    ui.omni_status = "正在切换到实时对话…"
+                    _omni_hint("正在切换到实时对话…")
                     ui.render()
                     if snapshot_path:
                         ui.snapshot(snapshot_path)

@@ -1015,3 +1015,96 @@ def test_edge_cro_pool_chips_enlarged_and_zero_active_confirm_disabled_look(tmp_
     ui.render()
     texts2 = [t[2] for t in ui._canvas.texts]
     assert "至少留1样" in texts2 and "确认看推荐" not in texts2
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 边端 CRO v3（edge-camera-first-v3）：中文禁则换行 / 顶栏降噪 / 任务化标题 /
+# 单一主 CTA / 用户语言状态 / 价值锚点
+# ══════════════════════════════════════════════════════════════════════
+
+def test_wrap_text_kinsoku_avoids_leading_punctuation_and_split_units():
+    """2.4" 屏折行不得让标点/闭括号掉到行首，也不拆开 300g 这类数字单位。"""
+    step = ("将雪梨和枇杷平均的分别放在两个炖盅中，加入冰糖和水"
+            "（水每个盅放约300g），冰糖喜甜的可以每个放30g，不喜甜的放25g，"
+            "20g都可以，按照自己喜好来！")
+    lines = board_ui.board._wrap_text(step, 12)
+    assert "".join(lines) == step
+    for ln in lines:
+        assert ln[0] not in "，。、；：！？）】》」』", lines
+        assert ln[-1] not in "（【《「『", lines
+    assert any("300g）" in ln for ln in lines), lines
+    for ln in lines:
+        assert len(ln) <= 12, (ln, len(ln))
+
+
+def test_edge_cro_v3_recipe_rail_tags_value_and_user_language_status(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["西红柿"], "phone")
+    assert "手机" in ui.recipe_status and "phone" not in ui.recipe_status
+    ui.set_recipe(["西红柿"], [{
+        "name": "西红柿炒鸡蛋", "mins": 10, "tags": ["家常", "快手"],
+        "needs": ["西红柿", "鸡蛋"], "missing": ["鸡蛋"], "steps": ["切", "炒"],
+    }], "")
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert any("家常 · 快手" in t for t in texts), texts
+    assert any("预计比外卖省 15～25 元" in t for t in texts), texts
+    # 单一主 CTA：开始教学是绿底，换一道/改食材不再同时高饱和
+    rects = ui.button_rects()
+    by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
+    assert by_pos[rects["recipe_step"]] == board_ui.ACCENT
+    assert by_pos[rects["recipe_next_dish"]] == board_ui.BLUE
+
+
+def test_edge_cro_v3_contextual_title_and_quiet_topbar(tmp_path):
+    """顶栏标题跟随任务；非激活的语音/问AI按钮深底亮字，不与主 CTA 抢眼。"""
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.render()
+    assert "今晚吃什么" in [t[2] for t in ui._canvas.texts]
+    rects = ui.button_rects()
+    by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
+    assert by_pos[rects["voice_btn"]] == board_ui.CARD_LIGHT
+    voice_text = next(t for t in ui._canvas.texts
+                      if t[2] == "语音" and t[1] == rects["voice_btn"][1] + 12)
+    assert voice_text[3] == board_ui.BLUE
+
+    ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+    ui.render()
+    assert "核对食材" in [t[2] for t in ui._canvas.texts]
+    # 确认页：确认是唯一主 CTA，手机补图/随口说降为灰色次级
+    rects = ui.button_rects()
+    by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
+    assert by_pos[rects["recipe_confirm"]] == board_ui.ACCENT
+    assert by_pos[rects["recipe_upload_btn"]] == board_ui.GREY
+    assert by_pos[rects["recipe_voice_btn"]] == board_ui.GREY
+
+    ui.set_dishes([{"name": "西红柿炒鸡蛋", "mins": 10, "needs": ["西红柿", "鸡蛋"],
+                    "missing": [], "steps": ["切西红柿", "炒鸡蛋"]}], "")
+    ui.cook_next()
+    ui.render()
+    assert "跟着做" in [t[2] for t in ui._canvas.texts]
+
+    # 语音监听中：顶栏语音按钮才亮起绿色反馈
+    ui.voice_state = "listening"
+    ui.render()
+    rects = ui.button_rects()
+    by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
+    assert by_pos[rects["voice_btn"]] == board_ui.ACCENT
+
+
+def test_edge_cro_v3_patrol_abnormal_detail_uses_danger_color(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.set_report({
+        "risk": "danger", "summary": "灶台明火离人",
+        "detail": [
+            {"target_label": "灶台", "summary": "明火", "normal": False},
+            {"target_label": "水槽", "summary": "已关", "normal": True},
+        ],
+    })
+    ui.render()
+    abnormal = next(t for t in ui._canvas.texts if t[2].startswith("[!] 灶台"))
+    normal = next(t for t in ui._canvas.texts if t[2].startswith("[OK] 水槽"))
+    assert abnormal[3] == board_ui.DANGER
+    assert normal[3] == board_ui.MUTED
