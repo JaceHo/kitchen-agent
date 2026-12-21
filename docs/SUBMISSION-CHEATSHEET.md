@@ -1,6 +1,6 @@
 # 提交速查一页纸（R6 · 申请问卷可直接粘贴）
 
-> 2026-12-20 版；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 158 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
+> 2026-12-21 版；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 158 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
 
 ## 项目名称
 **松果厨房助手 KitchenAgent —— 一个身体，多种技能的厨房助手**
@@ -23,7 +23,7 @@
 
 ## 三个硬数字
 - 全量 pytest 1129 例（`pytest --collect-only -q` 实数）全绿（感知/状态机/料理/管线守门/数据回归/旅程，见 `tests/` 与 `pytest --collect-only -q` 实数）；**158 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道；
-- **4–12s/帧** 本机 llama.cpp 单帧推理（≤800px；板上 MAP 数字待回填 `EVAL.md`），据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
+- **4–12s/帧** 本机 llama.cpp 单帧推理（≤800px）；板上 MAP 实测 p50 1.29s / max 1.62s（3/3）；局域网本地 MiniCPM-V 单样本 8.48s；据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
 
 ## 撞车结论（2026-12-18 终扫）
 「厨房/灶台监控」在 B站/小红书/GitHub/公开网页 **0 命中**；Discord `#showcase` 为盲区待人工复核（`COLLISION-SCAN-2026-12-18.md`）。与最强竞品差异见 `COMPETITION.md`。
@@ -38,3 +38,11 @@ python3 scripts/review_packet.py --live --strict   # 硬闸 + PENDING 清零（�
 
 ## 隐私口径（精确版）
 本地状态机闭环；视觉语义理解仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅限：① 推理帧 ② 结构化事件（类型/时间/SHA-256 哈希）；**非连续录像、只在判定时刻抓单帧**。
+
+## 投稿提交后（GitHub 开公开）
+- 当前 GitHub 镜像 `JaceHo/kitchen-agent` 为 **private**（提交前保护）；
+- 投稿问卷/作品正式提交完成后改为 public：
+```bash
+gh repo edit JaceHo/kitchen-agent --visibility public --accept-visibility-change-consequences
+```
+- 改公开后用无 Cookie 请求核验 `https://github.com/JaceHo/kitchen-agent` 与 `raw.githubusercontent.com` README/LICENSE 可匿名访问。

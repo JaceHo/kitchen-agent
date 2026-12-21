@@ -2,7 +2,7 @@
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
 > 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / kitchen-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
-> 公开镜像：<https://github.com/JaceHo/kitchen-agent>（Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
+> 镜像：<https://github.com/JaceHo/kitchen-agent>（**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.6**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 
