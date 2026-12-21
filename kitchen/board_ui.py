@@ -69,7 +69,7 @@ RISK_TEXT = {
     "unknown": ("待判定", MUTED),
 }
 MODE_TEXT = {"home": "在家", "away": "离家"}
-LAYOUT_VERSION = "edge-camera-first-v4"
+LAYOUT_VERSION = "edge-camera-first-v5"
 
 
 def fit_reading_layout(text, width: float, height: float, *,
@@ -1079,19 +1079,19 @@ class KitchenUI:
         urgent = ((self.risk in ("danger", "warn") or bool(self.alert))
                   and not self.acknowledged)
         # 单一主 CTA 随状态切换：异常时「我在这里」优先（用户先确认安全），
-        # 正常时「立即巡检」优先；切模式始终蓝底次级。
+        # 正常时「立即巡检」优先；切模式始终深底亮蓝字次级，不再抢主 CTA。
         if urgent:
             self._draw_button(c, image, "patrol", rects["patrol"], "立即巡检",
                               CARD_LIGHT, FG)
             self._draw_button(c, image, "toggle_mode", rects["toggle_mode"],
-                              toggle_txt, BLUE, BG)
+                              toggle_txt, CARD_LIGHT, BLUE)
             self._draw_button(c, image, "ack", rects["ack"], "我在这里",
                               ACCENT, BG)
         else:
             self._draw_button(c, image, "patrol", rects["patrol"], "立即巡检",
                               ACCENT, BG)
             self._draw_button(c, image, "toggle_mode", rects["toggle_mode"],
-                              toggle_txt, BLUE, BG)
+                              toggle_txt, CARD_LIGHT, BLUE)
             self._draw_button(c, image, "ack", rects["ack"], "我在这里",
                               GREY, FG)
 
@@ -1139,7 +1139,8 @@ class KitchenUI:
             self._draw_button(c, image, "recipe_step", rects["recipe_step"],
                               "开始教学", ACCENT, BG)
             self._draw_button(c, image, "recipe_next_dish", rects["recipe_next_dish"],
-                              f"换一道 {self.dish_idx + 1}/{len(self.dishes)}", BLUE, BG, scale=0.72)
+                              f"换一道 {self.dish_idx + 1}/{len(self.dishes)}",
+                              CARD_LIGHT, BLUE, scale=0.72)
             self._draw_button(c, image, "recipe_edit_pool", rects["recipe_edit_pool"],
                               "改食材", GREY, FG, scale=0.84)
         elif self.pool_confirm and self.pool.all_names():
@@ -1434,7 +1435,7 @@ class KitchenUI:
                 c.draw_string(right_x + 12, top + 12, "还没看到食材",
                               self._color(image, ACCENT), scale=0.84)
                 self._draw_text(c, image, right_x + 12, top + 52,
-                                "把食材放到镜头下，自动识别。\n也可：\n· 手机补图\n· 随口说「还有西红柿」",
+                                "把食材放到镜头下，自动识别。\n识别后先由你核对，\n再点「确认看推荐」。",
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
                 if self.camera_message:

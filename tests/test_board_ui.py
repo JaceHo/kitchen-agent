@@ -1050,11 +1050,12 @@ def test_edge_cro_v3_recipe_rail_tags_value_and_user_language_status(tmp_path):
     texts = [t[2] for t in ui._canvas.texts]
     assert any("家常 · 快手" in t for t in texts), texts
     assert any("预计比外卖省 15～25 元" in t for t in texts), texts
-    # 单一主 CTA：开始教学是绿底，换一道/改食材不再同时高饱和
+    # 单一主 CTA：开始教学是绿底；换一道/改食材降为深底/灰底，不再同时高饱和
     rects = ui.button_rects()
     by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
     assert by_pos[rects["recipe_step"]] == board_ui.ACCENT
-    assert by_pos[rects["recipe_next_dish"]] == board_ui.BLUE
+    assert by_pos[rects["recipe_next_dish"]] == board_ui.CARD_LIGHT
+    assert by_pos[rects["recipe_edit_pool"]] == board_ui.GREY
 
 
 def test_edge_cro_v3_contextual_title_and_quiet_topbar(tmp_path):
