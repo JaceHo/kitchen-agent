@@ -129,6 +129,73 @@ def classify_intent(text: str) -> str:
     return "unknown"
 
 
+# ---------------------------------------------------------------- v2a 模式语音切换
+# 板端 UI 只有两页（巡检 / 菜谱）。模式口令独立于 classify_intent：后者管「今晚吃什么」
+# 会话编排，这里只回答「要不要切页」；两者共用一套 ASR 口径，互不吞话。
+_MODE_PATROL_WORDS = ("巡检", "寻检", "训检", "巡护", "巡视", "看护",
+                      "巡一下", "检查厨房", "厨房看护")
+_MODE_RECIPE_WORDS = ("菜谱", "菜普", "菜铺", "菜埔", "菜单", "做菜", "做饭",
+                      "吃什么", "吃啥", "吃点什么", "想吃什么", "做啥吃", "推荐菜",
+                      "做什么菜", "今晚吃", "今天吃")
+_MODE_EXIT_WORDS = ("结束", "退出", "关闭", "停止", "取消", "关掉", "停掉", "离开")
+_MODE_SWITCH_RE = re.compile(
+    r"(?:切到|切换到|换到|换成|回到|转到|改成|转为|进入|打开|开始)"
+    r"(巡检|寻检|训检|看护|菜谱|菜普|菜铺|做饭|做菜)")
+_MODE_NEG_RE = re.compile(r"^(?:先?别|不要|不用|不想|不)(?:再|接着)?(?:切换?|进入?|打开?|开始|去|做|吃)?")
+
+
+def classify_mode_command(text: str) -> str | None:
+    """把一句 ASR 文本判成页面切换口令：``patrol`` / ``recipe`` / ``None``。
+
+    覆盖用户点名的六种说法及口语变体：巡检、菜谱、开始巡检、菜谱模式、今天吃什么、
+    结束菜谱模式；显式「结束/退出/切到」优先于普通关键词（否则「结束菜谱模式」
+    会被「菜谱」子串误判成进入菜谱）。也容忍板载 ASR 把「菜谱模式」转成
+    「爱股模式 / 爱虎模式」这类只剩「模式」后缀的噪声（有「模式」且无巡检词
+    → 菜谱），但**不**对无关闲聊猜模式，判不出返回 None。
+    """
+    raw = str(text or "")
+    if not re.sub(r"[\s，。！？!?、,.]", "", raw):
+        return None
+    t = _normalize(raw) or re.sub(r"[\s，。！？!?、,.]", "", raw)
+    if not t:
+        return None
+    if t in ("不做了", "不做菜", "不做饭", "不做菜了", "不做饭了", "不吃了"):
+        return "patrol"
+    if _MODE_NEG_RE.match(t) and any(
+            w in t for w in _MODE_PATROL_WORDS + _MODE_RECIPE_WORDS + ("模式",)):
+        return None
+
+    has_patrol = any(w in t for w in _MODE_PATROL_WORDS)
+    has_recipe = any(w in t for w in _MODE_RECIPE_WORDS)
+    has_pattern = "模式" in t
+    has_exit = any(w in t for w in _MODE_EXIT_WORDS)
+
+    # 显式「切到/返回 X」给出目的地，优先于其它子串。
+    m = _MODE_SWITCH_RE.search(t)
+    if m:
+        return "patrol" if any(k in m.group(1) for k in ("巡", "寻", "训", "看护")) else "recipe"
+
+    if has_exit:
+        if has_patrol and not has_recipe:
+            return "recipe"          # 结束巡检 → 回菜谱
+        if has_recipe or has_pattern or any(k in t for k in ("菜", "饭", "吃")):
+            return "patrol"          # 结束菜谱模式 / 退出做菜 / 结束模式 → 回巡检
+        return None
+
+    if has_patrol and not has_recipe:
+        return "patrol"
+    if has_recipe and not has_patrol:
+        return "recipe"
+    if has_patrol and has_recipe:
+        # 两者都出现且无「切到」：按最后提到的模式为准。
+        lp = max(t.rfind(w) for w in _MODE_PATROL_WORDS if w in t)
+        lr = max(t.rfind(w) for w in _MODE_RECIPE_WORDS if w in t)
+        return "patrol" if lp > lr else "recipe"
+    if has_pattern:
+        return "recipe"              # 容忍「菜谱模式」被 ASR 听成「爱股模式」
+    return None
+
+
 class VoiceFlow:
     """idle → choosing → cooking 的语音会话编排。
 

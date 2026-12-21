@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -139,21 +140,8 @@ def main(argv=None) -> int:
     log_path = args.log or resolve_log()
     state = load_state(args.state_file or None, args.mode)
     cam_lock = threading.Lock()
-    # UI 常驻模式用单相机实时流：同一相机供预览 + 巡检快照，避免每帧重开相机。
     realtime_cam = None
     base_camera = board.BoardCamera()
-    if args.ui and args.live_interval > 0:
-        realtime_cam = board.RealtimeCamera(
-            out_dir=args.out_dir,
-            save_interval=max(0.05, args.live_interval),
-        ).start()
-        base_camera = realtime_cam
-    _base_capture = board.make_capture_fn(args.out_dir, base_camera)
-
-    def capture_fn(target):
-        with cam_lock:
-            return _base_capture(target)
-
     analyze_fn = vision.analyze_image
     sinks = make_sinks(args)
 
@@ -163,6 +151,37 @@ def main(argv=None) -> int:
         _, _, _, app_mod = ui._modules()
         need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
         state = load_state(args.state_file or None, args.mode)
+        voice_input = None
+        voice_queue: queue.Queue = queue.Queue()
+        if not args.no_voice_input:
+            # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
+            # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
+            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds, preload=False)
+            try:
+                ui.set_status("语音准备中…（首次约 12 秒）")
+                ui.render()
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
+                      file=sys.stderr)
+            if voice_input.warmup_sync():
+                print("[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）", flush=True)
+            else:
+                print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
+        if args.live_interval > 0:
+            # 主线程预开相机（与常驻 ASR 共存时先 320×240 小口再 640×480）。
+            realtime_cam = board.RealtimeCamera(
+                out_dir=args.out_dir,
+                save_interval=max(0.05, args.live_interval),
+                preopen=True,
+                warm_small_first=bool(voice_input is not None and voice_input.ready),
+            ).start()
+            base_camera = realtime_cam
+        _base_capture = board.make_capture_fn(args.out_dir, base_camera)
+
+        def capture_fn(target):
+            with cam_lock:
+                return _base_capture(target)
+
         # 统一食材池注入：手机补图（收件箱）+ 随口说（板载 ASR）+ 实时台面抓帧
         upload_kwargs: dict = {}
         if args.photo_inbox:
@@ -184,21 +203,15 @@ def main(argv=None) -> int:
                 "request_upload_fn": _request,
                 "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
             })
-        if not args.no_voice_input:
-            # 实时相机占用 AX 资源时不在启动期并发加载 ASR；点「随口说」时
-            # 先 pause 让相机 close，再加载/识别，finally 恢复实时预览。
-            voice_input = board.BoardVoiceInput(seconds=args.voice_seconds,
-                                                preload=(realtime_cam is None))
-            if realtime_cam is None:
-                upload_kwargs["listen_fn"] = voice_input.listen
-            else:
-                def _listen(on_tick=None):
-                    realtime_cam.pause()
-                    try:
-                        return voice_input.listen(on_tick)
-                    finally:
-                        realtime_cam.resume()
-                upload_kwargs["listen_fn"] = _listen
+        if voice_input is not None:
+            upload_kwargs["listen_fn"] = voice_input.listen
+            if voice_input.ready:
+                started = voice_input.start_watch(voice_queue.put, seconds=3.5)
+                print(f"[kitchen] 常驻模式语音监听 {'已启动' if started else '未启动'}",
+                      flush=True)
+            upload_kwargs["voice_queue"] = voice_queue
+            upload_kwargs["watch_pause_fn"] = voice_input.pause_watch
+            upload_kwargs["watch_resume_fn"] = voice_input.resume_watch
         if realtime_cam is not None:
             upload_kwargs.update({
                 "live_interval": args.live_interval,
@@ -218,9 +231,20 @@ def main(argv=None) -> int:
                     **upload_kwargs,
                 )
         finally:
+            # 先停相机（释放 VI/VO/ISP 资源），再关语音（恢复 npu/ai_isp 并停常驻线程），
+            # 与启动顺序相反，避免相机仍打开时恢复 AI ISP 导致退出卡死/资源告警。
             if realtime_cam is not None:
                 realtime_cam.stop()
+            if voice_input is not None:
+                voice_input.close()
         return 0
+
+    _base_capture = board.make_capture_fn(args.out_dir, base_camera)
+
+    def capture_fn(target):
+        with cam_lock:
+            return _base_capture(target)
+
 
     with board.busy_lock(args.lock or None):
         done = 0

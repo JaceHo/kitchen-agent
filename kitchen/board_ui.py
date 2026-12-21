@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import time
 from dataclasses import replace
@@ -29,6 +30,7 @@ from .cooking import CookSession
 from .ingredient_pool import IngredientPool, parse_spoken_ingredients
 from .patrol import KITCHEN_TARGETS, patrol
 from .state import KitchenState, acknowledge
+from .voice_flow import classify_mode_command
 
 # 配色
 BG = (13, 18, 29)
@@ -99,6 +101,8 @@ class KitchenUI:
         self.upload_waiting = False     # 已发出手机补图请求，等用户点「收补图」
         self.voice_state = ""           # "" | listening | recognizing
         self.voice_prompt = ""
+        # 菜谱页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
+        self.voice_out: Callable[[str], None] | None = None
         self.cook: CookSession | None = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -330,7 +334,8 @@ class KitchenUI:
             return
         dish = self.dishes[self.dish_idx]
         if self.cook is None or self.cook.done:
-            self.cook = CookSession(dish, {})
+            cook_sinks = {"voice": self.voice_out} if callable(self.voice_out) else {}
+            self.cook = CookSession(dish, cook_sinks)
             self.cook.start()
         res = self.cook.next()
         if res.get("done"):
@@ -357,8 +362,12 @@ class KitchenUI:
         rects = {
             "tab_patrol": (w - 336, 4, 84, 44),
             "tab_recipe": (w - 246, 4, 84, 44),
+            "voice_btn": (w - 472, 4, 112, 44),
             "exit": (w - 96, 4, 80, 44),
         }
+        if self.voice_state:
+            # 语音输入中（主循环同步等待结果）：底部无按钮，只显示提示
+            return rects
         if self.page == "patrol":
             bw = (w - 32 - 24) // 3
             rects.update({
@@ -367,9 +376,6 @@ class KitchenUI:
                 "ack": (16 + 2 * (bw + 12), y, bw, 74),
             })
         else:
-            if self.voice_state:
-                # 语音输入中（主循环同步等待结果）：底部无按钮，只显示提示
-                return rects
             if self.cook is not None and self.cook_step:
                 # 做菜模式：下一步主导（332px），重做 + 换一道辅按钮
                 rects.update({
@@ -499,6 +505,14 @@ class KitchenUI:
             c.draw_rect(rx, ry, rw, rh, self._color(image, bg), thickness=-1)
             tx = rx + (rw - int(len(label) * 21 * 0.66)) // 2
             c.draw_string(tx, ry + 11, label, self._color(image, fg), scale=0.66)
+        vx, vy, vw, vh = rects["voice_btn"]
+        vlabel = "听…" if self.voice_state else "语音"
+        vbg = ACCENT if self.voice_state else BLUE
+        if self.pressed == "voice_btn":
+            vbg = _shade(vbg, 0.7)
+        c.draw_rect(vx, vy, vw, vh, self._color(image, vbg), thickness=-1)
+        tx = vx + (vw - int(len(vlabel) * 21 * 0.62)) // 2
+        c.draw_string(tx, vy + 13, vlabel, self._color(image, BG), scale=0.62)
         ex, ey, ew, eh = rects["exit"]
         label = "确认退出" if self.exit_confirm else "退出"
         bg = WARN if self.exit_confirm else DANGER
@@ -529,6 +543,9 @@ class KitchenUI:
         btn_y = h - 98
         band_y = btn_y - 40
         content_bottom = band_y - 8
+        if self.voice_state:
+            self._render_voice(c, image, top, content_bottom, page="patrol")
+            return
         left_x = 16
         left_w = int((w - 48) * 0.52)
         left_h = int(left_w * 3 / 4)
@@ -597,7 +614,7 @@ class KitchenUI:
         cooked = self.cook is not None and bool(self.cook_step)
 
         if self.voice_state:
-            self._render_voice(c, image, top, content_bottom)
+            self._render_voice(c, image, top, content_bottom, page="recipe")
         elif cooked:
             self._render_cooking(c, image, w, h, top, content_bottom)
         elif self.pool_confirm and self.pool.all_names():
@@ -651,18 +668,27 @@ class KitchenUI:
             self._draw_button(c, image, "recipe_voice_btn", rects["recipe_voice_btn"],
                               "随口说", BLUE, BG, scale=0.95)
 
-    def _render_voice(self, c, image, top, content_bottom):
-        """随口说输入态：明确提示「请说还有…」，给例子，不假装听懂闲聊。"""
+    def _render_voice(self, c, image, top, content_bottom, page: str = "recipe"):
+        """语音输入态（两页共用）：巡检页说模式口令切页；菜谱页还可说「还有…」入池。"""
         card_h = max(140, content_bottom - top)
         c.draw_rect(16, top, 608, card_h, self._color(image, CARD), thickness=-1)
         listening = self.voice_state == "listening"
         title = "正在听你说…" if listening else "正在识别语音…"
         c.draw_string(34, top + 16, title, self._color(image, ACCENT), scale=1.05)
-        self._draw_text(c, image, 34, top + 62,
-                        "请说：还有…（例如：还有西红柿、鸡蛋）",
-                        FG, scale=0.82, max_chars=24, max_lines=2, line_h=38)
-        hint = ("说完自动识别 → 并入食材池（来源：口述）→ 等你确认"
-                if listening else "识别中，稍等…")
+        if page == "patrol":
+            prompt = self.voice_prompt or "请说：菜谱 / 开始巡检 / 今天吃什么"
+            hint = ("说完自动识别并切页（巡检 ⇄ 菜谱）"
+                    if listening else "识别中，稍等…")
+        else:
+            prompt = self.voice_prompt or "请说：还有西红柿、鸡蛋；也可说「巡检」"
+            hint = ("说完自动识别：模式口令切页；食材并入食材池"
+                    if listening else "识别中，稍等…")
+        self._draw_text(c, image, 34, top + 62, prompt,
+                        FG, scale=0.78, max_chars=24, max_lines=2, line_h=36)
+        tick = str(self.recipe_status or "") if listening else ""
+        if tick and tick not in ("正在听…", "请说：还有…（例：还有西红柿、鸡蛋）"):
+            c.draw_string(34, top + card_h - 86, tick[:30],
+                          self._color(image, ACCENT), scale=0.62)
         self._draw_text(c, image, 34, top + card_h - 58, hint,
                         MUTED, scale=0.62, max_chars=30, max_lines=2, line_h=24)
 
@@ -936,7 +962,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 listen_fn: Callable[..., object] | None = None,
                 live_interval: float = 0.0,
                 live_frame_fn: Callable[[], str] | None = None,
-                frame_diff_threshold: float = 8.0) -> dict:
+                frame_diff_threshold: float = 8.0,
+                voice_queue: "queue.Queue | None" = None,
+                watch_pause_fn: Callable[[], None] | None = None,
+                watch_resume_fn: Callable[[], None] | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -946,9 +975,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     - request_upload_fn(reason, dishes) / collect_upload_fn(active_ingredients)：
       点「手机补图」先发请求，按钮变「收补图」；再点收件箱新图识别，并入来源 phone；
       collect 返回 {ingredients, recognized, added, sources, failed}；
-    - listen_fn(on_tick=...) -> str | {"text": ...}：点「随口说」同步录音/识别
-      （板端接 SenseVoice；dev 可注入 fake），parse_spoken_ingredients 解析后并入
-      来源 voice；
+    - listen_fn(on_tick=...) -> str | {"text": ...}：点「随口说 / 语音」同步录音/识别
+      （板端接 SenseVoice；dev 可注入 fake）；先判 classify_mode_command 切页，
+      不是模式口令时在菜谱页 parse_spoken_ingredients 并入来源 voice；
+    - voice_queue：板端常驻语音监听线程把识别文本投队列；主循环逐条消费。
+      巡检页只处理模式口令（巡检是 only-output，闲聊只记 voice_heard 不执行/不发声）；
+      菜谱页处理模式口令 + 口述食材并入池 + 做菜口令（下一步/重复/换第N步/做到哪了），
+      并在菜谱模式下用 voice_callout 播报回答/步骤（输入输出双向）；每次切页写
+      voice_mode_switch + page_view(source=voice) 到 ui_events.jsonl；
     - 食材池非空即进入确认页（点 chip 可去掉/恢复），用户点「确认看推荐」才调
       recommend_fn；推荐后「改食材」可回确认页调整。
     所有来源按标准名去重、保留来源；事件写 log_path 同目录 ui_events.jsonl。
@@ -966,6 +1000,48 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     next_live = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
     exit_armed_until = 0.0
+    # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
+    # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
+    _voice_sink = (sinks or {}).get("voice_callout")
+    voice_callout = _voice_sink if callable(_voice_sink) else None
+    voice_out_q: queue.Queue = queue.Queue()
+    voice_out_thread: threading.Thread | None = None
+    if voice_callout is not None:
+        def _voice_out_loop() -> None:
+            while True:
+                msg = voice_out_q.get()
+                if msg is None:
+                    return
+                # 播报期间暂停常驻监听：否则麦克风会把板子自己的 TTS 当成用户语音
+                # （实测会转出「请还有哪些食材？」并盖住用户下一句口令）。
+                if callable(watch_pause_fn):
+                    try:
+                        watch_pause_fn()
+                    except Exception:
+                        pass
+                try:
+                    voice_callout(msg)
+                except Exception as e:  # noqa: BLE001 — 播报失败不中断 UI/对讲
+                    print(f"[kitchen] 语音播报失败：{type(e).__name__}: {e}",
+                          file=__import__("sys").stderr)
+                finally:
+                    time.sleep(0.35)   # 留出扬声器尾音/混响衰减，再恢复监听
+                    if callable(watch_resume_fn):
+                        try:
+                            watch_resume_fn()
+                        except Exception:
+                            pass
+        voice_out_thread = threading.Thread(target=_voice_out_loop,
+                                            name="kitchen-voice-out", daemon=True)
+        voice_out_thread.start()
+    prev_voice_out = getattr(ui, "voice_out", None)
+
+    def _speak(msg: str) -> None:
+        text = str(msg or "").strip()
+        if callable(voice_callout) and text:
+            voice_out_q.put(text)
+
+    ui.voice_out = _speak
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None}
     last_cam_sig: dict = {"sig": None, "frame": None}
@@ -1082,6 +1158,198 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     if snapshot_path:
         ui.snapshot(snapshot_path)
 
+    def _apply_voice_mode(text: str, target: str, source: str) -> None:
+        nonlocal next_live
+        old_page = ui.page
+        changed = old_page != target
+        if changed:
+            ui.page = target
+            if target == "recipe":
+                last_cam_sig["sig"] = None
+                last_cam_sig["frame"] = None
+                next_live = 0.0
+            _append_ui_event(ui_log, "page_view", page=target, source="voice")
+        _append_ui_event(ui_log, "voice_mode_switch", text=text, target=target,
+                         source=source, from_page=old_page, changed=changed)
+        ui.voice_prompt = ""
+        if target == "patrol":
+            ui.set_status(f"语音切到巡检：{text[:12]}" if changed
+                          else f"已在巡检（{text[:10]}）")
+            _speak("好的，回到巡检。")
+        else:
+            ui.recipe_status = (f"语音切到菜谱：{text[:12]}" if changed
+                                else f"已在菜谱（{text[:10]}）")
+            _speak("好的，进入菜谱模式。请说还有哪些食材，或点确认看推荐。"
+                   if changed else "已经在菜谱模式，请说还有哪些食材。")
+        ui.voice_state = ""
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+
+    def _sync_cook_ui(res: dict | None = None) -> None:
+        """把 CookSession 的结果同步到 UI（语音指令/按钮共用同一状态）。"""
+        cook = ui.cook
+        if cook is None:
+            return
+        dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
+        name = str(dish.get("name", "") if isinstance(dish, dict) else "") or "这道菜"
+        if cook.done or (isinstance(res, dict) and res.get("done")):
+            ui.cook_step = f"{name} 做好了，趁热吃。"
+            ui.cook_idx = ui.cook_total = len(cook.steps)
+            ui.recipe_status = "完成"
+        else:
+            ui.cook_total = len(cook.steps)
+            ui.cook_idx = cook.idx
+            ui.cook_step = (cook.steps[cook.idx - 1]
+                            if 1 <= cook.idx <= len(cook.steps) else "")
+            ui.recipe_status = f"{name} · 第{ui.cook_idx}/{ui.cook_total}步"
+
+    def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
+        """菜谱页语音输入（双向）：做菜口令 > 口述食材；输出由 _speak 播报。"""
+        if ui.cook is not None and ui.cook_step:
+            res = ui.cook.handle(text)
+            _sync_cook_ui(res)
+            _append_ui_event(ui_log, "voice_cook_cmd", text=text, source=source,
+                             idx=ui.cook.idx, done=bool(ui.cook.done),
+                             deduped=bool(res.get("deduped")))
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "cook"
+        # 常驻监听在已确认推荐/做菜中不静默改池，避免厨房闲聊打断当前菜；
+        # 手动点「随口说/语音」是用户明确操作，仍允许改池并回到确认页。
+        if not manual and (ui.recipe_confirmed or ui.cook is not None):
+            _append_ui_event(ui_log, "voice_heard", text=text, source=source)
+            return "ignored"
+        items = parse_spoken_ingredients(text)
+        if items:
+            added = ui.add_ingredients(items, "voice")
+            ui.recipe_status = (f"口述加入：{'、'.join(items)}"
+                                " · 核对后点「确认看推荐」")
+            _append_ui_event(ui_log, "voice_added", text=text,
+                             ingredients=items, added=len(added),
+                             source=source if source == "ambient" else "voice")
+            _speak(f"已加入{'、'.join(items)}。核对后点确认看推荐。")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "added"
+        if manual:
+            if text:
+                ui.recipe_status = f"没听出食材：{text[:14]}——再说一次「还有西红柿、鸡蛋」"
+                _append_ui_event(ui_log, "voice_empty", text=text, source=source)
+                _speak("没听出食材。请说还有西红柿、鸡蛋。")
+            else:
+                ui.recipe_status = "没听清——再说一次「还有西红柿、鸡蛋」"
+                _append_ui_event(ui_log, "voice_empty", text="", source=source)
+                _speak("没听清，请再说一次还有哪些食材。")
+        else:
+            _append_ui_event(ui_log, "voice_heard", text=text, source=source)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return "empty"
+
+    def _handle_manual_text(raw, source: str) -> str:
+        text = raw.get("text", "") if isinstance(raw, dict) else str(raw or "")
+        text = str(text or "").strip()
+        target = classify_mode_command(text)
+        if target:
+            _apply_voice_mode(text, target, source)
+            return "mode"
+        if ui.page == "recipe":
+            return _handle_recipe_voice(text, source, manual=True)
+        # 巡检页 only-output：除模式切换外，手动语音不执行任何操作、不播报
+        if text:
+            ui.set_status(f"没听出模式：{text[:12]}——说「巡检/菜谱/今天吃什么」")
+            _append_ui_event(ui_log, "voice_empty", text=text, source=source)
+        else:
+            ui.set_status("没听清——说「巡检/菜谱/今天吃什么」")
+            _append_ui_event(ui_log, "voice_empty", text="", source=source)
+        return "empty"
+
+    def _drain_voice_queue() -> None:
+        if voice_queue is None:
+            return
+        while True:
+            try:
+                raw = voice_queue.get_nowait()
+            except queue.Empty:
+                break
+            except Exception:  # noqa: BLE001 — 队列异常不崩 UI
+                break
+            text = str(raw or "").strip()
+            if not text or not text.strip("。.，,！!？? "):
+                continue
+            target = classify_mode_command(text)
+            if target:
+                _apply_voice_mode(text, target, "ambient")
+                continue
+            if ui.page == "recipe" and not ui.voice_state:
+                # 菜谱页：常驻监听可继续口述食材/做菜口令（输入输出双向）
+                _handle_recipe_voice(text, "ambient", manual=False)
+            else:
+                # 巡检页 only-output：常驻监听里的非模式口令只记日志，不执行、不播报
+                _append_ui_event(ui_log, "voice_heard", text=text, source="ambient")
+
+    def _voice_capture(source: str) -> None:
+        if listen_fn is None:
+            if ui.page == "recipe":
+                ui.recipe_status = "随口说未配置：没有可用语音输入"
+            else:
+                ui.set_status("语音未配置：没有可用语音输入")
+            _append_ui_event(ui_log, "voice_unavailable")
+            ui.render()
+            return
+        if voice_queue is not None:
+            while True:
+                try:
+                    voice_queue.get_nowait()
+                except Exception:  # noqa: BLE001
+                    break
+        ui.voice_state = "listening"
+        ui.recipe_busy = True
+        if ui.page == "patrol":
+            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天吃什么 / 结束菜谱模式"
+            ui.set_status("正在听模式口令…")
+            ui.recipe_status = "正在听…"
+        else:
+            ui.voice_prompt = "请说：还有西红柿、鸡蛋；也可说「巡检」"
+            ui.recipe_status = "请说：还有…（例：还有西红柿、鸡蛋）"
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        t0 = time.time()
+
+        def _tick(msg):
+            ui.recipe_status = str(msg)[:44]
+            if ui.page == "patrol":
+                ui.set_status(str(msg)[:44])
+            ui.render()
+
+        try:
+            raw = listen_fn(on_tick=_tick)
+            ui.voice_state = "recognizing"
+            ui.recipe_status = "正在识别语音…"
+            if ui.page == "patrol":
+                ui.set_status("正在识别语音…")
+            ui.render()
+            _handle_manual_text(raw, source)
+        except Exception as e:  # noqa: BLE001 — 语音失败不崩 UI
+            ui.voice_state = ""
+            if ui.page == "recipe":
+                ui.recipe_status = f"语音识别失败：{type(e).__name__}——可用手机补图"
+            else:
+                ui.set_status(f"语音识别失败：{type(e).__name__}——可用手机补图")
+            _append_ui_event(ui_log, "voice_failed", error=type(e).__name__)
+        ui.voice_state = ""
+        ui.recipe_busy = False
+        _append_ui_event(ui_log, "voice_input", ms=int((time.time() - t0) * 1000),
+                         source=source)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+
     while not need_exit() and (rounds == 0 or done < rounds):
         if exit_armed_until and time.time() > exit_armed_until:
             exit_armed_until = 0.0
@@ -1090,6 +1358,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.set_status("待机")
                 ui.render()
         _poll_cam_result()
+        _drain_voice_queue()
         # 巡检完成回收（主线程统一改 state / UI；worker 只做取帧+MVP 判定）
         job = patrol_job
         just_finished = False
@@ -1208,7 +1477,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
                 continue
-            if act in ("tab_patrol", "tab_recipe"):
+            if act == "voice_btn":
+                _voice_capture("voice_btn")
+            elif act in ("tab_patrol", "tab_recipe"):
                 page = "patrol" if act == "tab_patrol" else "recipe"
                 if ui.page != page:
                     ui.page = page
@@ -1263,6 +1534,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         ui.recipe_confirmed = False
                         ui.recipe_message = msg
                         ui.recipe_status = "没找到能做的菜——点掉不对的食材，或手机补图/随口说"
+                        _speak(msg or ui.recipe_status)
+                    else:
+                        dish_names = "、".join(
+                            str(d.get("name", "")) for d in dishes[:3]
+                            if isinstance(d, dict) and str(d.get("name", "")).strip())
+                        _speak(f"可以做{dish_names}。点开始教学。"
+                               if dish_names else "找到可以做的菜了，点开始教学。")
                     _append_ui_event(ui_log, "pool_confirmed", ingredients=names,
                                      sources=ui.pool.snapshot()["items"],
                                      dishes=len(dishes),
@@ -1356,53 +1634,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if snapshot_path:
                         ui.snapshot(snapshot_path)
             elif act == "recipe_voice_btn":
-                if listen_fn is None:
-                    ui.recipe_status = "随口说未配置：没有可用语音输入"
-                    _append_ui_event(ui_log, "voice_unavailable")
-                    ui.render()
-                    continue
-                ui.voice_state = "listening"
-                ui.recipe_busy = True
-                ui.recipe_status = "请说：还有…（例：还有西红柿、鸡蛋）"
-                ui.render()
-                if snapshot_path:
-                    ui.snapshot(snapshot_path)
-                t0 = time.time()
-
-                def _tick(msg):
-                    ui.recipe_status = str(msg)[:44]
-                    ui.render()
-
-                try:
-                    raw = listen_fn(on_tick=_tick)
-                    text = raw.get("text", "") if isinstance(raw, dict) else str(raw or "")
-                    ui.voice_state = "recognizing"
-                    ui.recipe_status = "正在识别语音…"
-                    ui.render()
-                    items = parse_spoken_ingredients(text)
-                    if items:
-                        added = ui.add_ingredients(items, "voice")
-                        ui.recipe_status = (f"口述加入：{'、'.join(items)}"
-                                            " · 核对后点「确认看推荐」")
-                        _append_ui_event(ui_log, "voice_added", text=text,
-                                         ingredients=items, added=len(added),
-                                         source="voice")
-                    elif text.strip():
-                        ui.recipe_status = f"没听出食材：{text[:14]}——再说一次「还有西红柿、鸡蛋」"
-                        _append_ui_event(ui_log, "voice_empty", text=text)
-                    else:
-                        ui.recipe_status = "没听清——再说一次「还有西红柿、鸡蛋」"
-                        _append_ui_event(ui_log, "voice_empty", text="")
-                except Exception as e:  # noqa: BLE001 — 语音失败不崩 UI
-                    ui.voice_state = ""
-                    ui.recipe_status = f"语音识别失败：{type(e).__name__}——可用手机补图"
-                    _append_ui_event(ui_log, "voice_failed", error=type(e).__name__)
-                ui.voice_state = ""
-                ui.recipe_busy = False
-                _append_ui_event(ui_log, "voice_input", ms=int((time.time() - t0) * 1000))
-                ui.render()
-                if snapshot_path:
-                    ui.snapshot(snapshot_path)
+                _voice_capture("recipe_voice_btn")
             elif act == "recipe_step":
                 was_cook = ui.cook is not None and bool(ui.cook_step)
                 was_done = bool(ui.cook and ui.cook.done)
@@ -1425,8 +1657,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.render()
             elif act == "recipe_next_dish":
                 ui.next_dish()
+                if ui.dishes:
+                    _speak(f"换到{ui.dishes[ui.dish_idx].get('name', '这道菜')}。")
                 _append_ui_event(ui_log, "recipe_switch_dish", idx=ui.dish_idx,
                                  dish=(ui.dishes[ui.dish_idx].get("name", "") if ui.dishes else ""))
                 ui.render()
         time.sleep(0.05)
+    ui.voice_out = prev_voice_out
+    if voice_out_thread is not None:
+        voice_out_q.put(None)
     return last_report

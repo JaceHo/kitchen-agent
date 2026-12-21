@@ -337,15 +337,17 @@ def warm_wake_check() -> None:
 
 # ---------------------------------------------------------------- 随口说（板载 ASR）
 class BoardVoiceInput:
-    """松果CAM 板载「随口说」：SenseVoice 本地识别（不把语音传云端）。
+    """松果CAM 板载「随口说」+ v2a 模式切换监听：SenseVoice 本地识别（不上云）。
 
-    实测（2026-12-21 真机）：
+    真机实测约束（2026-12-21，MaixCAM2）：
     - 模型 `/root/models/sensevoice-maixcam2/model.mud`（预装），stream=False
-      首次加载约 12s、占约 50MB 可用内存；所以构造后后台预热，不阻塞 UI；
-    - 加载前需临时关 NPU AI ISP（`app.set_sys_config_kv('npu','ai_isp','0')`），
-      模型就绪后立刻恢复原值；恢复成 1 后 refer 推理仍正常（已真机验证）；
-    - 录音 16k 单声道 4 秒 → `asr.refer(audio_data=pcm)` 约 0.8–1.2s 出文本。
-    失败如实抛错，不伪造识别结果；warmup 失败后 listen 会报错让 UI 降级到手机补图。
+      首次加载约 12s；`Sensevoice.start()` 必须在**主线程**调用（后台线程会抛
+      `ValueError: signal only works in main thread of the main interpreter`）；
+    - 加载前把 `npu/ai_isp` 置 0，并且**保持 0**（直到 close() 才恢复）：ASR 持有时
+      把 ai_isp 改回 1 会让相机 `engine init failed`；保持 0 时相机可正常打开，
+      但 RealtimeCamera 必须先用 320×240 小口开一次，再开 640×480（见 preopen）；
+    - 相机线程持续 read() 与录音、`asr.refer()` 互不打架（已真机并发验证）；
+    - 录音 16k 单声道 → `asr.refer(audio_data=pcm)` 约 1.2s 出文本；失败如实抛错。
     """
 
     def __init__(self, model_path: str = "/root/models/sensevoice-maixcam2/model.mud",
@@ -356,21 +358,49 @@ class BoardVoiceInput:
         self._error = ""
         self._loading = False
         self._lock = threading.Lock()
+        self._mic_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
+        self._ai_isp_prev: str | None = None
+        self._ai_isp_changed = False
+        self._watch_thread: threading.Thread | None = None
+        self._watch_rec_thread: threading.Thread | None = None
+        self._watch_stop = threading.Event()
+        self._watch_pause = threading.Event()
+        self._watch_error = ""
+        self._watch_ring = bytearray()
+        self._ring_lock = threading.Lock()
+        self._watch_window_bytes = 112000   # 3.5s @16k/16bit 单声道
         if preload:
-            self.warmup_async()
+            self.warmup_sync()
 
-    def warmup_async(self) -> None:
+    @property
+    def ready(self) -> bool:
+        return self._asr is not None
+
+    @property
+    def error(self) -> str:
+        return self._error
+
+    def warmup_sync(self) -> bool:
+        """主线程同步加载模型（约 12s）；成功返回 True，失败记 error 返回 False。"""
         with self._lock:
-            if self._asr is not None or self._loading:
-                return
+            if self._asr is not None:
+                return True
+            if self._loading:
+                return False
             self._loading = True
-        threading.Thread(target=self._load, name="kitchen-asr-warmup",
-                         daemon=True).start()
+        try:
+            self._load()
+        finally:
+            with self._lock:
+                self._loading = False
+        return self._asr is not None
 
     def _load(self) -> None:
         maix_app = None
         prev = None
         changed = False
+        self._error = ""
         try:
             from maix import app as maix_app  # type: ignore
             try:
@@ -400,48 +430,200 @@ class BoardVoiceInput:
                     pass
                 raise RuntimeError("语音模型加载超时")
             self._asr = asr
+            # 成功：保持 ai_isp=0 让相机能与 ASR 共存；close() 时恢复。
+            self._ai_isp_prev = prev
+            self._ai_isp_changed = changed
         except Exception as e:  # noqa: BLE001 — 失败如实记下，listen 时上报
             self._error = f"{type(e).__name__}: {e}"
-        finally:
             if changed and maix_app is not None:
                 try:
                     maix_app.set_sys_config_kv(
                         "npu", "ai_isp", str(prev if prev is not None else "1"))
                 except Exception:  # noqa: BLE001
                     pass
-            with self._lock:
-                self._loading = False
+            self._ai_isp_changed = False
 
-    def listen(self, on_tick: Callable[[str], None] | None = None) -> str:
-        """录一句「还有…」并返回文本；模型未就绪时短暂等待并回报进度。"""
-        if self._asr is None and not self._loading:
-            self.warmup_async()
-        t0 = time.time()
-        while self._asr is None:
-            if self._error:
-                raise RuntimeError(f"语音识别不可用：{self._error}")
-            if time.time() - t0 > 40.0:
-                raise RuntimeError("语音模型准备超时")
-            if on_tick:
-                on_tick("语音准备中…（首次约 10–15 秒）")
-            time.sleep(0.25)
+    def _record(self, seconds: float, on_tick: Callable[[str], None] | None = None,
+                abort_events: tuple[threading.Event, ...] = ()) -> bytes:
         from maix import audio  # type: ignore
         rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
         rec.volume(100)
         pcm = b""
-        rec_t0 = time.time()
-        while time.time() - rec_t0 < self.seconds:
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            if any(ev.is_set() for ev in abort_events):
+                return pcm
             chunk = rec.record(-1)
             if chunk:
                 pcm += chunk
-            rem = max(0, int(self.seconds - (time.time() - rec_t0) + 0.999))
+            rem = max(0, int(seconds - (time.time() - t0) + 0.999))
             if on_tick:
-                on_tick(f"正在听… 请说「还有…」（剩 {rem}s）")
+                on_tick(f"正在听…（剩 {rem}s）")
             time.sleep(0.02)
+        return pcm
+
+    def transcribe(self, pcm: bytes) -> str:
         if len(pcm) < 3200:
             return ""
-        return str(self._asr.refer(audio_data=pcm) or "").strip()
+        with self._infer_lock:
+            if self._asr is None:
+                raise RuntimeError(f"语音识别不可用：{self._error or '未加载'}")
+            return str(self._asr.refer(audio_data=pcm) or "").strip()
 
+    def listen(self, on_tick: Callable[[str], None] | None = None) -> str:
+        """按钮触发的「随口说 / 语音」：录一句并返回文本（与常驻监听互斥）。"""
+        if self._asr is None:
+            if self._error:
+                raise RuntimeError(f"语音识别不可用：{self._error}")
+            if on_tick:
+                on_tick("语音准备中…（首次约 10–15 秒）")
+            if not self.warmup_sync():
+                raise RuntimeError(f"语音识别不可用：{self._error or '加载失败'}")
+        self._watch_pause.set()
+        try:
+            with self._ring_lock:
+                self._watch_ring.clear()
+            # 等常驻监听让出麦克风（它会在 20ms 内看到 pause 并退出当前窗口）
+            with self._mic_lock:
+                pcm = self._record(self.seconds, on_tick=on_tick)
+        finally:
+            self._watch_pause.clear()
+        return self.transcribe(pcm)
+
+    # ------------------------------------------------------------ v2a 常驻模式监听
+    def watch_active(self) -> bool:
+        return bool(self._watch_thread and self._watch_thread.is_alive())
+
+    def start_watch(self, on_text: Callable[[str], None], *,
+                    seconds: float = 3.5) -> bool:
+        """启动常驻模式口令监听（只在 ASR 已加载时可用）。
+
+        双线程避免死区：录音线程持续写环形缓冲（不因 ASR 推理停录），识别线程
+        每 ~seconds/2 秒取最近一段 ~seconds 窗口做重叠识别（一句话不会被窗口
+        边界切断，也不会掉进「识别那 1.2s」之后的空窗）。非空文本交 `on_text`
+        （线程回调，只做入队列，不要直接改 UI）。与相机实时预览并存。
+        """
+        if self._asr is None:
+            return False
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            return True
+        self._watch_stop.clear()
+        sec = max(2.0, float(seconds))
+        self._watch_window_bytes = int(sec * 32000)
+        step = max(1.0, sec / 2.0)
+        self._watch_rec_thread = threading.Thread(
+            target=self._watch_record_loop, name="kitchen-voice-rec", daemon=True)
+        self._watch_thread = threading.Thread(
+            target=self._watch_loop, args=(on_text, step),
+            name="kitchen-voice-watch", daemon=True)
+        self._watch_rec_thread.start()
+        self._watch_thread.start()
+        return True
+
+    def _watch_record_loop(self) -> None:
+        """连续录音线程：只负责录音写环，不调用 ASR（避免推理期丢音）。"""
+        while not self._watch_stop.is_set():
+            if self._watch_pause.is_set():
+                with self._ring_lock:
+                    self._watch_ring.clear()
+                time.sleep(0.03)
+                continue
+            try:
+                from maix import audio  # type: ignore
+                with self._mic_lock:
+                    if self._watch_stop.is_set() or self._watch_pause.is_set():
+                        continue
+                    rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
+                    rec.volume(100)
+                    while (not self._watch_stop.is_set()
+                           and not self._watch_pause.is_set()):
+                        chunk = rec.record(-1)
+                        if chunk:
+                            with self._ring_lock:
+                                self._watch_ring.extend(chunk)
+                                limit = self._watch_window_bytes * 3
+                                if len(self._watch_ring) > limit:
+                                    del self._watch_ring[:len(self._watch_ring) - limit]
+                        time.sleep(0.02)
+            except Exception as e:  # noqa: BLE001 — 单轮失败继续录
+                self._watch_error = f"{type(e).__name__}: {e}"
+                time.sleep(0.5)
+
+    def _watch_loop(self, on_text: Callable[[str], None], step: float) -> None:
+        """重叠窗口识别线程：每 step 秒取最后 window 做一次本地 ASR。"""
+        last_text = ""
+        last_ts = 0.0
+        while not self._watch_stop.is_set():
+            if self._watch_pause.is_set():
+                time.sleep(0.05)
+                continue
+            with self._ring_lock:
+                if len(self._watch_ring) < self._watch_window_bytes:
+                    pcm = b""
+                else:
+                    pcm = bytes(self._watch_ring[-self._watch_window_bytes:])
+            if not pcm:
+                time.sleep(0.05)
+                continue
+            t0 = time.time()
+            try:
+                txt = self.transcribe(pcm)
+            except Exception as e:  # noqa: BLE001 — 单轮失败继续听
+                self._watch_error = f"{type(e).__name__}: {e}"
+                time.sleep(0.5)
+                continue
+            if txt and not self._watch_pause.is_set() and not self._watch_stop.is_set():
+                now = time.time()
+                # 重叠窗口会重复同一句：同文本短时间去重；用户重复同一口令也不影响
+                # （页面已经切过去，重复同目标本就不需要再动作）。
+                if not (txt == last_text and now - last_ts < max(2.5, step * 1.4)):
+                    last_text, last_ts = txt, now
+                    try:
+                        on_text(txt)
+                    except Exception as e:  # noqa: BLE001 — 回调异常不能杀监听
+                        print(f"[kitchen] 语音回调失败：{type(e).__name__}: {e}",
+                              file=sys.stderr)
+            wait = max(0.05, step - (time.time() - t0))
+            time.sleep(wait)
+
+    def pause_watch(self) -> None:
+        """暂停常驻监听（播报 TTS 时用，避免麦克风听到自己的声音形成回环）。"""
+        self._watch_pause.set()
+        with self._ring_lock:
+            self._watch_ring.clear()
+
+    def resume_watch(self) -> None:
+        """恢复常驻监听（调用方已等完播报尾音，空环重新开始采集）。"""
+        with self._ring_lock:
+            self._watch_ring.clear()
+        self._watch_pause.clear()
+
+    def stop_watch(self, timeout: float = 1.5) -> None:
+        self._watch_stop.set()
+        self._watch_pause.clear()
+        for t in (self._watch_thread, self._watch_rec_thread):
+            if t is not None and t.is_alive() and t is not threading.current_thread():
+                t.join(timeout)
+        self._watch_thread = None
+        self._watch_rec_thread = None
+
+    def close(self) -> None:
+        """停止监听并释放 ASR；恢复进入前的 ai_isp 配置。"""
+        self.stop_watch(timeout=4.0)
+        asr, self._asr = self._asr, None
+        if asr is not None:
+            try:
+                asr.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        if self._ai_isp_changed:
+            try:
+                from maix import app as maix_app  # type: ignore
+                maix_app.set_sys_config_kv(
+                    "npu", "ai_isp", str(self._ai_isp_prev if self._ai_isp_prev is not None else "1"))
+            except Exception:  # noqa: BLE001
+                pass
+            self._ai_isp_changed = False
 
 class LiveFrameGrabber:
     """后台实时抓帧器：抓帧/预热在独立线程，主 UI 触摸循环不被 1.8s 预热卡住。
@@ -521,7 +703,10 @@ class RealtimeCamera:
                  jpeg_quality: int = 80, *, warmup_sec: float = 1.8,
                  save_interval: float = 0.33, frame_sleep: float = 0.02,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
-                 should_run: Callable[[], bool] | None = None, _maix=None):
+                 should_run: Callable[[], bool] | None = None, preopen: bool = False,
+                 warm_small_first: bool = False, _maix=None):
+        self.preopen = bool(preopen)
+        self.warm_small_first = bool(warm_small_first)
         self.width = int(width)
         self.height = int(height)
         self.jpeg_quality = int(jpeg_quality)
@@ -566,6 +751,21 @@ class RealtimeCamera:
         if self._thread is not None and self._thread.is_alive():
             return self
         self._stop_ev.clear()
+        if self.preopen and not self._pause_ev.is_set() and self._want():
+            # 与常驻 ASR 共存时相机必须在主线程初始化：先 320×240 开一次小口
+            # （释放/配置 AX_POOL），再开目标分辨率；后台线程里首次开相机会
+            # engine init failed 甚至进程退出（2026-12-21 真机实测）。
+            try:
+                if self.warm_small_first:
+                    self._warm_small_camera()
+                self._cam = self._open_cam()
+                self._cam.read(True)
+                self._opened_at = time.time()
+                self._next_save = self._opened_at + self.warmup_sec
+                self._error = ""
+            except Exception as e:  # noqa: BLE001
+                self._error = f"{type(e).__name__}: {e}"
+                self._close_cam()
         self._thread = threading.Thread(target=self._loop, name="kitchen-realtime-cam",
                                         daemon=True)
         self._thread.start()
@@ -586,10 +786,37 @@ class RealtimeCamera:
 
     def resume(self) -> None:
         self._pause_ev.clear()
+        if self.preopen and self._cam is None and not self._stop_ev.is_set():
+            # 主线程恢复（保持与 start 相同的线程约束）
+            try:
+                if self.warm_small_first:
+                    self._warm_small_camera()
+                self._cam = self._open_cam()
+                self._cam.read(True)
+                self._opened_at = time.time()
+                self._next_save = self._opened_at + self.warmup_sec
+                self._error = ""
+            except Exception as e:  # noqa: BLE001
+                self._error = f"{type(e).__name__}: {e}"
+                self._close_cam()
 
-    def _open_cam(self):
+    def _open_cam(self, width: int | None = None, height: int | None = None):
         camera, image = self._modules()
-        return camera.Camera(self.width, self.height, image.Format.FMT_RGB888)
+        return camera.Camera(int(width or self.width), int(height or self.height),
+                             image.Format.FMT_RGB888)
+
+    def _warm_small_camera(self) -> None:
+        """ASR 常驻时先开一次 320×240 小口并关闭，之后 640×480 才能正常 VI init。"""
+        w = min(self.width, 320)
+        h = min(self.height, 240)
+        cam = self._open_cam(w, h)
+        try:
+            cam.read(True)
+        finally:
+            try:
+                cam.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _close_cam(self) -> None:
         cam, self._cam = self._cam, None
@@ -629,6 +856,10 @@ class RealtimeCamera:
                 self._idle_ev.clear()
                 try:
                     if self._cam is None:
+                        if self.preopen:
+                            # 预开失败/关闭后不在后台线程重开（会和 ASR 打架）
+                            time.sleep(0.2)
+                            continue
                         self._cam = self._open_cam()
                         self._opened_at = time.time()
                         self._next_save = self._opened_at + self.warmup_sec

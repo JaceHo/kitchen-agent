@@ -142,7 +142,8 @@ def test_ui_renders_status_and_buttons(tmp_path):
     assert "立即巡检" in texts and "我在这里" in texts
     assert "切到离家" in texts and "模式：在家" in texts
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "patrol", "toggle_mode", "ack"}
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn",
+                          "patrol", "toggle_mode", "ack"}
     assert ui.hit((rects["tab_recipe"][0] + 5, rects["tab_recipe"][1] + 5)) == "tab_recipe"
     assert ui.hit((rects["patrol"][0] + 5, rects["patrol"][1] + 5)) == "patrol"
     assert ui.hit((rects["exit"][0] + 5, rects["exit"][1] + 5)) == "exit"
@@ -313,7 +314,7 @@ def test_recipe_page_empty_has_upload_and_voice_ctas(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "tab_patrol", "tab_recipe",
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn",
                           "recipe_upload_btn", "recipe_voice_btn"}
     assert rects["recipe_upload_btn"][3] >= 74      # 空状态两个大按钮
     assert rects["recipe_voice_btn"][3] >= 74
@@ -366,7 +367,7 @@ def test_recipe_page_dishes_and_cooking_mode(tmp_path):
     ]
     ui.set_recipe(["西红柿", "鸡蛋"], dishes, frame=str(frame))
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "tab_patrol", "tab_recipe",
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn",
                           "recipe_step", "recipe_next_dish", "recipe_edit_pool"}
     ui.render()
     c = ui._disp.last
@@ -380,7 +381,7 @@ def test_recipe_page_dishes_and_cooking_mode(tmp_path):
 
     ui.cook_next()                       # 开始教学 → 第 1 步（做菜模式）
     rects = ui.button_rects()
-    assert set(rects) == {"exit", "tab_patrol", "tab_recipe",
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn",
                           "recipe_step", "recipe_repeat", "recipe_next_dish"}
     ui.render()
     texts = [t[2] for t in ui._disp.last.texts]
@@ -601,3 +602,286 @@ def test_recipe_layout_preview_is_main_view_and_text_rail_narrow(tmp_path):
     assert ui._canvas.images[0][2].resized == (368, 276)
     texts = [t[2] for t in ui._canvas.texts]
     assert "实时台面" in texts and any("西红柿切块" in t for t in texts)
+
+
+def test_voice_btn_switches_between_patrol_and_recipe_with_log(tmp_path):
+    """v2a：巡检/菜谱两页都能用语音口令切换；每次写 voice_mode_switch + page_view。"""
+    import json
+    ui, _ = _make_ui(tmp_path)
+    vb = ui.button_rects()["voice_btn"]
+    vpt = (vb[0] + 2, vb[1] + 2)
+    xp = ui.button_rects()["exit"]
+    expt = (xp[0] + 2, xp[1] + 2)
+
+    def press(pt):
+        return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
+
+    answers = iter(["菜谱模式", "开始巡检", "今天吃什么", "结束菜谱模式"])
+    ui._touch.events = sum((press(vpt) for _ in range(4)), []) + press(expt) + press(expt)
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"log_only": lambda m: None},
+        listen_fn=lambda on_tick=None: next(answers),
+    )
+    assert ui.page == "patrol"
+    assert ui.pool.all_names() == [], "模式口令不能被误当成食材"
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    switches = [e for e in ev if e["event"] == "voice_mode_switch"]
+    assert [(e["text"], e["target"]) for e in switches] == [
+        ("菜谱模式", "recipe"), ("开始巡检", "patrol"),
+        ("今天吃什么", "recipe"), ("结束菜谱模式", "patrol")]
+    page_views = [e for e in ev if e["event"] == "page_view" and e.get("source") == "voice"]
+    assert [e["page"] for e in page_views] == ["recipe", "patrol", "recipe", "patrol"]
+
+
+def test_ambient_voice_queue_consumes_commands_and_ignores_chatter(tmp_path):
+    """常驻监听线程 → voice_queue → 主循环切页；非口令只记 voice_heard 不切页。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    q = queue.Queue()
+    q.put("菜谱模式")
+    q.put("今天天气不错")       # 闲聊：不切页
+    q.put("今天吃什么")         # 已在菜谱：记录 changed=False
+    q.put("开始巡检")
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(),
+    )
+    assert ui.page == "patrol"
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    switches = [e for e in ev if e["event"] == "voice_mode_switch"]
+    assert [(e["text"], e["target"], e["changed"], e["source"]) for e in switches] == [
+        ("菜谱模式", "recipe", True, "ambient"),
+        ("今天吃什么", "recipe", False, "ambient"),
+        ("开始巡检", "patrol", True, "ambient"),
+    ]
+    assert any(e["event"] == "voice_heard" and e["text"] == "今天天气不错" for e in ev)
+
+
+def test_patrol_voice_overlay_shows_mode_prompt_and_hides_bottom_ctas(tmp_path):
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "patrol"
+    ui.voice_state = "listening"
+    ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天吃什么 / 结束菜谱模式"
+    rects = ui.button_rects()
+    assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn"}
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert "正在听你说…" in texts
+    assert any("开始巡检" in t and "今天吃什么" in t for t in texts)
+
+
+def _wait_spoken(pred, timeout=1.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return pred()
+
+
+def test_patrol_ambient_voice_is_only_output_and_mode_switch_speaks(tmp_path):
+    """巡检页 only-output：背景闲聊/安全词不动作不播报；模式口令可切菜谱并播报。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "patrol"
+    spoken = []
+    q = queue.Queue()
+    q.put("今天天气不错")
+    q.put("我出门了")           # 安全唤醒词也不能被 UI 语音队列当指令执行
+    q.put("菜谱模式")
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(), live_interval=0,
+    )
+    assert ui.page == "recipe"
+    assert ui.pool.all_names() == [] and ui.cook is None
+    assert _wait_spoken(lambda: any("进入菜谱模式" in s for s in spoken)), spoken
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    heard = [e["text"] for e in ev if e["event"] == "voice_heard"]
+    assert "今天天气不错" in heard and "我出门了" in heard
+    assert not any(e["event"] in ("voice_added", "voice_cook_cmd", "voice_empty")
+                   for e in ev)
+    assert ui.voice_out is None
+    # 巡检页手动语音按钮：非模式口令也不改页、不产生播报
+    ui2, fake2 = _make_ui(tmp_path / "b")
+    (tmp_path / "b").mkdir(exist_ok=True)
+    ui2.page = "patrol"
+    vb = ui2.button_rects()["voice_btn"]
+    ex = ui2.button_rects()["exit"]
+    vpt = (vb[0] + 2, vb[1] + 2)
+    expt = (ex[0] + 2, ex[1] + 2)
+
+    def press(pt):
+        return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
+
+    spoken2 = []
+    fake2.touch.events = press(vpt) + press(expt) + press(expt)
+    board_ui.run_ui_loop(
+        ui2, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "b" / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken2.append, "log_only": lambda m: None},
+        listen_fn=lambda on_tick=None: "今天天气不错",
+        live_interval=0,
+    )
+    assert ui2.page == "patrol" and ui2.pool.all_names() == []
+    time.sleep(0.05)
+    assert spoken2 == [], "巡检页聊天不得触发任何播报"
+
+
+def test_voice_callout_pauses_ambient_watch_around_tts(tmp_path):
+    """播报期间必须暂停常驻监听，播完留尾音再恢复（防麦克风听到板子自己的 TTS）。"""
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "patrol"
+    q = queue.Queue()
+    q.put("菜谱模式")
+    calls = []
+    spoken = []
+
+    def callout(m):
+        calls.append("speak")
+        spoken.append(m)
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": callout, "log_only": lambda m: None},
+        voice_queue=q,
+        watch_pause_fn=lambda: calls.append("pause"),
+        watch_resume_fn=lambda: calls.append("resume"),
+        need_exit=lambda: q.empty() and bool(spoken), live_interval=0,
+    )
+    time.sleep(0.6)
+    assert spoken, "切到菜谱页应播报"
+    assert calls[0] == "pause" and calls[-1] == "resume", calls
+    assert calls.index("pause") < calls.index("speak") < calls.index("resume")
+
+
+def test_recipe_ambient_voice_adds_ingredients_and_speaks(tmp_path):
+    """菜谱页 ambient 口述食材入池（输入）并用 voice_callout 播报（输出）。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    spoken = []
+    q = queue.Queue()
+    q.put("还有西红柿和鸡蛋")
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(), live_interval=0,
+    )
+    assert ui.pool.sources_of("西红柿") == ["voice"]
+    assert ui.pool.sources_of("鸡蛋") == ["voice"]
+    assert _wait_spoken(lambda: any("西红柿" in s and "鸡蛋" in s for s in spoken)), spoken
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    added = [e for e in ev if e["event"] == "voice_added"]
+    assert len(added) == 1 and added[0]["source"] == "ambient"
+    assert ui.voice_out is None
+
+
+def test_recipe_ambient_voice_cook_commands_advance_and_speak(tmp_path):
+    """菜谱做菜中 ambient 语音命令「下一步/重复」推进步骤并有语音输出。"""
+    import json
+    import queue
+    ui, fake = _make_ui(tmp_path)
+    ui.page = "recipe"
+    dish = {"name": "西红柿炒鸡蛋", "mins": 10,
+            "needs": ["西红柿", "鸡蛋"], "missing": [],
+            "steps": ["切西红柿", "炒鸡蛋", "装盘"]}
+    ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+    ui.set_dishes([dish], "")
+    ui.recipe_confirmed = True
+    step_rect = ui.button_rects()["recipe_step"]
+    spt = (step_rect[0] + 2, step_rect[1] + 2)
+    fake.touch.events = [(spt[0], spt[1], True), (spt[0], spt[1], False)]
+    spoken = []
+    q = queue.Queue()
+    pushed = {"next": False, "repeat": False}
+
+    def live():
+        if ui.cook is not None and ui.cook_step and not pushed["next"]:
+            q.put("下一步")
+            pushed["next"] = True
+        elif pushed["next"] and not pushed["repeat"] and q.empty():
+            q.put("重复")
+            pushed["repeat"] = True
+        return None
+
+    def done():
+        return (pushed["repeat"] and q.empty()
+                and ui.cook is not None and ui.cook_idx >= 2)
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=done, live_interval=0.01,
+        live_frame_fn=live,
+    )
+    assert ui.cook is not None and ui.cook_idx == 2
+    assert ui.cook_step == "炒鸡蛋"
+    assert _wait_spoken(lambda: any("第1步" in s for s in spoken)
+                        and any("第2步" in s for s in spoken)
+                        and any("重复一遍" in s for s in spoken)), spoken
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    cmds = [e for e in ev if e["event"] == "voice_cook_cmd"]
+    assert [(e["text"], e["source"]) for e in cmds] == [
+        ("下一步", "ambient"), ("重复", "ambient")]
+
+
+def test_recipe_confirmed_ambient_chatter_does_not_touch_pool(tmp_path):
+    """已确认推荐后，ambient 食材闲聊不得静默改池打断当前菜（手动语音仍可改）。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+    ui.set_dishes([{"name": "西红柿炒鸡蛋", "steps": ["切", "炒"]}], "")
+    q = queue.Queue()
+    q.put("还有青菜")
+    spoken = []
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(), live_interval=0,
+    )
+    assert ui.pool.sources_of("青菜") == []
+    assert ui.dishes and ui.recipe_confirmed
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    assert any(e["event"] == "voice_heard" and e["text"] == "还有青菜" for e in ev)
+    assert not any(e["event"] == "voice_added" for e in ev)
+    time.sleep(0.05)
+    assert spoken == []

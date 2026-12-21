@@ -5,7 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kitchen.cooking import load_recipes  # noqa: E402
-from kitchen.voice_flow import VoiceFlow, classify_intent  # noqa: E402
+from kitchen.voice_flow import (  # noqa: E402
+    VoiceFlow, classify_intent, classify_mode_command)
 
 
 def _sinks():
@@ -168,3 +169,20 @@ def test_make_live_inventory_helper_wires_capture_to_recognize(monkeypatch):
     r = flow.handle("今天吃什么")
     assert calls == {"capture": 1, "recognize": 1}, calls
     assert r["inventory"]["live"] is True and "酸辣土豆丝" in r["voice"], r
+
+
+def test_classify_mode_command_user_examples_and_variants():
+    for text in ("巡检", "开始巡检", "巡检模式", "巡检一下", "这巡检。", "切换到巡检"):
+        assert classify_mode_command(text) == "patrol", (text, classify_mode_command(text))
+    for text in ("菜谱", "菜谱模式", "开始菜谱", "今天吃什么", "今晚吃什么",
+                 "想吃点什么", "打开菜谱", "爱股模式"):
+        assert classify_mode_command(text) == "recipe", (text, classify_mode_command(text))
+    # 显式结束/退出优先于子串：「结束菜谱模式」必须回巡检，不能被「菜谱」抢走
+    for text in ("结束菜谱模式", "退出菜谱", "退出菜谱模式", "关闭做菜", "不做了",
+                 "结束模式", "从菜谱切到巡检"):
+        assert classify_mode_command(text) == "patrol", (text, classify_mode_command(text))
+    assert classify_mode_command("结束巡检模式") == "recipe"
+    assert classify_mode_command("从巡检切到菜谱") == "recipe"
+    # 否定/无关闲聊/空不猜
+    for text in ("不要切菜谱", "别巡检", "今天天气不错", "我出门了", "", "   "):
+        assert classify_mode_command(text) is None, (text, classify_mode_command(text))
