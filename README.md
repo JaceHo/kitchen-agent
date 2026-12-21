@@ -86,7 +86,7 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 当前收集 1131 例（含真模型 e2e，需 :8081）
+pytest tests/ -q                                      # 当前收集 1176 例（含真模型 e2e，需 :8081）
 ./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
 python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md
@@ -120,7 +120,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 
 ## 已知限制（诚实清单）
 
-- 识别样本小（3 张公开图 + 真板帧），**真实厨房双灶机位准确率/unknown 率待装到厨房后复测**（当前真机帧是桌面/屏幕场景）；
+- 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`），**双灶开火/空烧三态与 unknown 率尚未完整实测**；
 - 菜谱库 158 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；

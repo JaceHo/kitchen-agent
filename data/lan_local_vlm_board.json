@@ -1,35 +1,50 @@
 {
-  "ts": 1797832028.0031676,
+  "ts": 1797862602.4130461,
   "points": 2,
   "abnormal": [
-    "灶台"
+    "灶台",
+    "人在场"
   ],
-  "summary": "巡检发现 1 处需要留意：判定存疑（无具体条目，见事件链）。",
+  "summary": "巡检发现 2 处需要留意：灶台电线杂乱导致安全隐患。",
   "detail": [
     {
-      "name": "none",
-      "state": "unknown",
-      "scene": "",
+      "scene": "杂乱的工作台面或办公桌面，电线缠绕堆积",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "none",
+          "state": "unknown",
+          "confidence": ""
+        }
+      ],
+      "hazards": [
+        {
+          "item": "电线杂乱导致安全隐患",
+          "confidence": "高",
+          "evidence": "可见缠绕的电线",
+          "score": 0.9
+        },
+        {
+          "item": "环境凌乱影响使用",
+          "confidence": "中",
+          "evidence": "可见杂物和电线",
+          "score": 0.6
+        }
+      ],
       "normal": false,
       "summary": "",
-      "hazards": [],
-      "appliances": [],
       "target_label": "灶台",
       "target_id": "stove",
       "position": "kitchen"
     },
     {
-      "scene": "屏幕显示应用界面，含CAPTCHA和图标栏，无明显危险",
-      "person_present": false,
-      "applices": [
-        {
-          "name": "none",
-          "state": "unknown"
-        }
-      ],
-      "hazards": [],
-      "normal": true,
+      "item": "电线缠绕",
+      "confidence": "高",
+      "evidence": "可见大量缠绕的白色和黑色电线",
+      "scene": "",
+      "normal": false,
       "summary": "",
+      "hazards": [],
       "appliances": [],
       "local_cv": {
         "available": true,
@@ -40,7 +55,8 @@
         "model": "yolo11s_pose.mud",
         "error": ""
       },
-      "person_present_source": "vlm",
+      "person_present": false,
+      "person_present_source": "local_yolo",
       "target_label": "人在场",
       "target_id": "person",
       "position": "kitchen"

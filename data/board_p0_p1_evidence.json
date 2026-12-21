@@ -1,44 +1,87 @@
 {
-  "captured_at": "2026-12-21T13:45:00+08:00",
+  "captured_at": "2026-12-21T22:18:00+08:00",
   "hostkind": "board",
   "board": "maixcam2-943c (qa profile, WiFi JM301 192.168.31.186)",
-  "lan_local_vlm": {
-    "model": "MiniCPM-V-4_6-Q4_K_M.gguf",
-    "server": "Mac mini M4 Pro llama.cpp @127.0.0.1:8081 via scripts/lan_local_vlm.py bridge 192.168.31.105:18081",
-    "evidence": "板端真实相机帧 → 局域网本地 MiniCPM-V → 结构化判定 → 状态机/哈希链",
+  "location": "真实厨房机位（灶台/水槽视角 + 灶台旁线缆/置物架视角）",
+  "kitchen_real_map": {
+    "condition": "真实厨房灶台视角，MAP MiniCPM-V-4.7-1B，home 模式 1 轮 3 目标（stove/sink/person），阈值 6.0",
     "report": {
-      "ts": 1797832028.0031676,
-      "points": 2,
+      "ts": 1797862430.1481912,
+      "points": 3,
       "abnormal": [
-        "灶台"
+        "水槽"
       ],
-      "summary": "巡检发现 1 处需要留意：判定存疑（无具体条目，见事件链）。",
+      "summary": "巡检发现 1 处需要留意：水槽置物架上的瓶罐。",
       "detail": [
         {
-          "name": "none",
-          "state": "unknown",
-          "scene": "",
-          "normal": false,
-          "summary": "",
+          "scene": "厨房操作台区域",
+          "person_present": false,
+          "appliances": [
+            {
+              "name": "燃气灶|电炉盘",
+              "state": "off",
+              "evidence": "灶台上有锅具但未燃烧，无火焰或加热迹象",
+              "confidence": "高",
+              "score": 0.9
+            }
+          ],
           "hazards": [],
-          "appliances": [],
+          "normal": true,
+          "summary": "厨房操作台场景，灶台区域无烹饪活动，整体状态正常。",
           "target_label": "灶台",
           "target_id": "stove",
           "position": "kitchen"
         },
         {
-          "scene": "屏幕显示应用界面，含CAPTCHA和图标栏，无明显危险",
+          "scene": "厨房",
           "person_present": false,
-          "applices": [
+          "appliances": [
             {
-              "name": "none",
-              "state": "unknown"
+              "name": "燃气灶|电炉盘|电磁炉",
+              "state": "off",
+              "evidence": "灶台表面无火焰，无加热迹象，仅放置锅具",
+              "confidence": "高",
+              "score": 0.9
             }
           ],
-          "hazards": [],
+          "hazards": [
+            {
+              "item": "置物架上的瓶罐",
+              "confidence": "中",
+              "evidence": "摆放密集，可能倾倒风险",
+              "action": "检查瓶罐稳定性，避免倾倒",
+              "score": 0.6
+            }
+          ],
+          "normal": false,
+          "summary": "厨房灶台区域处于关闭状态，未见加热活动。",
+          "target_label": "水槽",
+          "target_id": "sink",
+          "position": "kitchen"
+        },
+        {
+          "scene": "厨房操作台区域",
+          "person_present": false,
+          "appliances": [
+            {
+              "name": "燃气灶|电炉盘|电磁炉",
+              "state": "off",
+              "evidence": "灶台上有锅具但未燃烧，无火焰或加热迹象",
+              "confidence": "高",
+              "score": 0.9
+            }
+          ],
+          "hazards": [
+            {
+              "item": "置物架上的瓶罐",
+              "confidence": "中",
+              "evidence": "摆放密集，可能倾倒风险",
+              "action": "检查瓶罐稳定性，避免倾倒",
+              "score": 0.6
+            }
+          ],
           "normal": true,
-          "summary": "",
-          "appliances": [],
+          "summary": "厨房操作台区域，灶台处于关闭状态，无正在烹饪的迹象。",
           "local_cv": {
             "available": true,
             "person_present": false,
@@ -49,6 +92,109 @@
             "error": ""
           },
           "person_present_source": "vlm",
+          "target_label": "人在场",
+          "target_id": "person",
+          "position": "kitchen"
+        }
+      ],
+      "risk": "safe",
+      "prefilter": {
+        "enabled": true,
+        "threshold": 6.0,
+        "total": 3,
+        "analyzed": 3,
+        "skipped": 0,
+        "save_pct": 0.0,
+        "skipped_dynamic": 0
+      },
+      "fused": {
+        "states": {
+          "燃气灶|电炉盘": {
+            "state": "off",
+            "evidence": "灶台上有锅具但未燃烧，无火焰或加热迹象",
+            "confidence": "高"
+          }
+        },
+        "heard": [],
+        "hot": 0.0,
+        "cooking": false,
+        "confidence": "低"
+      },
+      "state": {
+        "mode": "home",
+        "stove_hot": 0.0,
+        "person_present": false
+      }
+    },
+    "chain": {
+      "ok": true,
+      "count": 3
+    },
+    "note": "灶台判定 off 高置信；水槽目标误报置物架瓶罐（中置信，触发 screen_alert+manual_confirm）；无人在场；整体 risk=safe（状态机只按灶热/人在场）"
+  },
+  "lan_local_vlm": {
+    "model": "MiniCPM-V-4_6-Q4_K_M.gguf",
+    "server": "Mac mini M4 Pro llama.cpp @127.0.0.1:8081 via scripts/lan_local_vlm.py bridge 192.168.31.105:18081",
+    "evidence": "真实厨房相机帧（线缆/置物架视角）→ 局域网本地 MiniCPM-V → 结构化判定 → 动作/哈希链",
+    "report": {
+      "ts": 1797862602.4130461,
+      "points": 2,
+      "abnormal": [
+        "灶台",
+        "人在场"
+      ],
+      "summary": "巡检发现 2 处需要留意：灶台电线杂乱导致安全隐患。",
+      "detail": [
+        {
+          "scene": "杂乱的工作台面或办公桌面，电线缠绕堆积",
+          "person_present": false,
+          "appliances": [
+            {
+              "name": "none",
+              "state": "unknown",
+              "confidence": ""
+            }
+          ],
+          "hazards": [
+            {
+              "item": "电线杂乱导致安全隐患",
+              "confidence": "高",
+              "evidence": "可见缠绕的电线",
+              "score": 0.9
+            },
+            {
+              "item": "环境凌乱影响使用",
+              "confidence": "中",
+              "evidence": "可见杂物和电线",
+              "score": 0.6
+            }
+          ],
+          "normal": false,
+          "summary": "",
+          "target_label": "灶台",
+          "target_id": "stove",
+          "position": "kitchen"
+        },
+        {
+          "item": "电线缠绕",
+          "confidence": "高",
+          "evidence": "可见大量缠绕的白色和黑色电线",
+          "scene": "",
+          "normal": false,
+          "summary": "",
+          "hazards": [],
+          "appliances": [],
+          "local_cv": {
+            "available": true,
+            "person_present": false,
+            "person_count": 0,
+            "max_person_score": 0.0,
+            "source": "local_yolo",
+            "model": "yolo11s_pose.mud",
+            "error": ""
+          },
+          "person_present": false,
+          "person_present_source": "local_yolo",
           "target_label": "人在场",
           "target_id": "person",
           "position": "kitchen"
@@ -77,31 +223,47 @@
         "person_present": false
       }
     },
-    "chain_ok": true,
-    "chain_count": 2,
+    "chain": {
+      "ok": true,
+      "count": 2
+    },
     "single_request_latency_sec": 8.48,
-    "note": "单次 640×480 帧延迟为单个样本；本地 VLM 偶发结构化漂移（灶台目标一次只返回设备条目），如实记录"
+    "note": "结构化漂移：person 返回顶层 item/hazards 错位；stove 报电线杂乱高置信（真实线缆画面），触发 screen_alert+voice_callout；appliance state=unknown；risk=safe（无灶热证据）"
   },
   "prefilter_bench": {
-    "condition": "真板静态机位（屏幕画面），3 轮 × 2 目标（stove/person），阈值 6.0，interval 2s，本地 MiniCPM-V",
+    "condition": "真实厨房静态机位（线缆/置物架视角），4 轮 × 3 目标（stove/sink/person），阈值 6.0，interval 2s，MAP",
     "result": {
       "enabled": true,
       "threshold": 6.0,
-      "total": 6,
-      "analyzed": 2,
-      "skipped": 4,
-      "save_pct": 66.7,
-      "skipped_dynamic": 4
+      "total": 12,
+      "analyzed": 5,
+      "skipped": 7,
+      "save_pct": 58.3,
+      "skipped_dynamic": 7
     },
-    "round1_analyzed": 2,
-    "round2_skipped": 2,
-    "round3_skipped": 2,
-    "note": "动态场景/真实厨房触发率未测"
+    "diffs_last_round": [
+      {
+        "reused": true,
+        "diff": 5.238,
+        "threshold": 6.0
+      },
+      {
+        "reused": true,
+        "diff": 5.656,
+        "threshold": 6.0
+      },
+      {
+        "reused": true,
+        "diff": 5.508,
+        "threshold": 6.0
+      }
+    ],
+    "note": "同日另一次真实厨房灶台视角 4 轮×3 目标（data/kitchen_real_prefilter_stove_view.json）为 12→3，save 75.0%，diff 0.23–0.27"
   },
   "offline_failure": {
-    "condition": "真板，MAP_API_BASE 指向不可达 127.0.0.1:9，away 模式，2 目标",
+    "condition": "真实厨房机位，MAP_API_BASE 指向不可达 127.0.0.1:9，away 模式，2 目标（stove/person）",
     "report": {
-      "ts": 1797832187.411891,
+      "ts": 1797862450.103697,
       "points": 2,
       "abnormal": [
         "灶台",
@@ -141,7 +303,7 @@
           "position": "kitchen"
         }
       ],
-      "risk": "safe",
+      "risk": "unknown",
       "prefilter": {
         "enabled": true,
         "threshold": 6.0,
@@ -164,6 +326,10 @@
         "person_present": false
       }
     },
-    "result": "VLM URLError → 两目标 normal=false / 判定失败（URLError）转人工；person 由 local_yolo 补 person_present=false；事件哈希链 ok、2 条"
+    "chain": {
+      "ok": true,
+      "count": 2
+    },
+    "note": "risk=unknown（不假报 safe）；两目标判定失败转人工；事件动作 screen_alert+manual_confirm；local_yolo 补 person_present=false；链 2 条 ok"
   }
 }

@@ -1,5 +1,5 @@
 {
-  "ts": 1797832187.411891,
+  "ts": 1797862450.103697,
   "points": 2,
   "abnormal": [
     "灶台",
@@ -39,7 +39,7 @@
       "position": "kitchen"
     }
   ],
-  "risk": "safe",
+  "risk": "unknown",
   "prefilter": {
     "enabled": true,
     "threshold": 6.0,

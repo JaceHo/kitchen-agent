@@ -1,0 +1,136 @@
+{
+  "ts": 1797862565.886807,
+  "points": 3,
+  "abnormal": [
+    "灶台",
+    "人在场"
+  ],
+  "summary": "巡检发现 2 处需要留意：灶台电线杂乱、人在场tangled wires。",
+  "detail": [
+    {
+      "scene": "电子桌面/工作台",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "电脑主机/散热器",
+          "state": "off",
+          "evidence": "灰色箱体、通风格栅，无运行迹象",
+          "confidence": "高",
+          "score": 0.9
+        }
+      ],
+      "hazards": [
+        {
+          "item": "电线杂乱",
+          "confidence": "中",
+          "evidence": "多根白色与黑色电线缠绕在桌面上",
+          "action": "建议整理电线，防止触电或干扰",
+          "score": 0.6
+        }
+      ],
+      "normal": false,
+      "summary": "桌面电线杂乱，设备处于关闭状态",
+      "target_label": "灶台",
+      "target_id": "stove",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 5.238,
+        "threshold": 6.0
+      }
+    },
+    {
+      "scene": "室内桌面/工作台区域",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "无",
+          "state": "unknown",
+          "evidence": "仅可见电线、电源插座及设备外壳，无加热器具特征",
+          "confidence": "",
+          "score": 0.0
+        }
+      ],
+      "hazards": [],
+      "normal": true,
+      "summary": "画面为杂乱电线与设备，无明确加热器具，状态未知",
+      "target_label": "水槽",
+      "target_id": "sink",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 5.656,
+        "threshold": 6.0
+      }
+    },
+    {
+      "scene": "cluttered desk with tangled wires",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "none",
+          "state": "unknown",
+          "evidence": "no specific appliance visible with running/heat indicators",
+          "confidence": "低"
+        }
+      ],
+      "hazards": [
+        {
+          "item": "tangled wires",
+          "confidence": "高",
+          "evidence": "multiple black and white cables are loosely coiled and extending",
+          "action": "organize cables to prevent tripping or short circuits",
+          "score": 0.9
+        }
+      ],
+      "normal": false,
+      "summary": "A cluttered desk with tangled wires and no clear appliance in active state.",
+      "local_cv": {
+        "available": true,
+        "person_present": false,
+        "person_count": 0,
+        "max_person_score": 0.0,
+        "source": "local_yolo",
+        "model": "yolo11s_pose.mud",
+        "error": ""
+      },
+      "person_present_source": "vlm",
+      "target_label": "人在场",
+      "target_id": "person",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 5.508,
+        "threshold": 6.0
+      }
+    }
+  ],
+  "risk": "safe",
+  "prefilter": {
+    "enabled": true,
+    "threshold": 6.0,
+    "total": 12,
+    "analyzed": 5,
+    "skipped": 7,
+    "save_pct": 58.3,
+    "skipped_dynamic": 7
+  },
+  "fused": {
+    "states": {
+      "电脑主机/散热器": {
+        "state": "off",
+        "evidence": "灰色箱体、通风格栅，无运行迹象",
+        "confidence": "高"
+      }
+    },
+    "heard": [],
+    "hot": 0.0,
+    "cooking": false,
+    "confidence": "低"
+  },
+  "state": {
+    "mode": "home",
+    "stove_hot": 0.0,
+    "person_present": false
+  }
+}

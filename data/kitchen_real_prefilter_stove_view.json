@@ -1,0 +1,134 @@
+{
+  "ts": 1797861908.556427,
+  "points": 3,
+  "abnormal": [],
+  "summary": "今天家里一切正常。",
+  "detail": [
+    {
+      "scene": "厨房操作台区域",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "燃气灶|电炉盘|电磁炉",
+          "state": "off",
+          "evidence": "灶台表面无火焰，无加热元件亮起，仅有一个锅具静置",
+          "confidence": "高",
+          "score": 0.9
+        }
+      ],
+      "hazards": [
+        {
+          "item": "置物架上的瓶罐",
+          "confidence": "中",
+          "evidence": "墙上的置物架摆放了多瓶调味品",
+          "action": "无需处置",
+          "score": 0.6
+        }
+      ],
+      "normal": true,
+      "summary": "厨房操作台区域，灶台处于关闭状态，无正在烹饪的迹象。",
+      "target_label": "灶台",
+      "target_id": "stove",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 0.23,
+        "threshold": 6.0
+      }
+    },
+    {
+      "scene": "厨房操作台区域",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "燃气灶|电炉盘|电磁炉",
+          "state": "off",
+          "evidence": "灶台无火焰，无加热迹象，锅具放置于灶台但未运行",
+          "confidence": "高",
+          "score": 0.9
+        }
+      ],
+      "hazards": [
+        {
+          "item": "置物架上的瓶罐",
+          "confidence": "中",
+          "evidence": "摆放密集，可能倾倒风险",
+          "action": "检查瓶罐稳定性，避免倾倒",
+          "score": 0.6
+        }
+      ],
+      "normal": true,
+      "summary": "厨房操作台静置，无正在使用的烹饪活动。",
+      "target_label": "水槽",
+      "target_id": "sink",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 0.234,
+        "threshold": 6.0
+      }
+    },
+    {
+      "scene": "厨房操作台区域",
+      "person_present": false,
+      "appliances": [
+        {
+          "name": "燃气灶|电炉盘|电磁炉",
+          "state": "off",
+          "evidence": "灶台无火焰，无加热迹象，仅可见灶具轮廓",
+          "confidence": "高",
+          "score": 0.9
+        }
+      ],
+      "hazards": [],
+      "normal": true,
+      "summary": "厨房操作台区域，灶台及周围无正在使用的加热设备，整体处于静止状态。",
+      "local_cv": {
+        "available": true,
+        "person_present": false,
+        "person_count": 0,
+        "max_person_score": 0.0,
+        "source": "local_yolo",
+        "model": "yolo11s_pose.mud",
+        "error": ""
+      },
+      "person_present_source": "vlm",
+      "target_label": "人在场",
+      "target_id": "person",
+      "position": "kitchen",
+      "_prefilter": {
+        "reused": true,
+        "diff": 0.266,
+        "threshold": 6.0
+      }
+    }
+  ],
+  "risk": "safe",
+  "prefilter": {
+    "enabled": true,
+    "threshold": 6.0,
+    "total": 12,
+    "analyzed": 3,
+    "skipped": 9,
+    "save_pct": 75.0,
+    "skipped_dynamic": 9
+  },
+  "fused": {
+    "states": {
+      "燃气灶|电炉盘|电磁炉": {
+        "state": "off",
+        "evidence": "灶台表面无火焰，无加热元件亮起，仅有一个锅具静置",
+        "confidence": "高"
+      }
+    },
+    "heard": [],
+    "hot": 0.0,
+    "cooking": false,
+    "confidence": "低"
+  },
+  "state": {
+    "mode": "home",
+    "stove_hot": 0.0,
+    "person_present": false
+  }
+}

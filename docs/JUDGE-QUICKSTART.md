@@ -38,12 +38,12 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 
 | 主张 | 证据文件/命令 |
 |---|---|
-| 硬件真参与 | `data/board_evidence.json`（hostkind=board）、真机 UI 渲染截图、`scripts/board_preflight.py` |
+| 硬件真参与 | `data/board_evidence.json`（hostkind=board）、`data/kitchen_real_map.json`（真实厨房灶台视角）、真机 UI 渲染截图、`scripts/board_preflight.py` |
 | 板上 MAP 延迟 | `data/map_latency.json`：3/3，p50 1.29s，max 1.62s |
 | 本地 MiniCPM 贡献 | `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json`、`docs/LOCAL-MODEL.md` |
-| 预筛降本 | `data/board_prefilter_bench.json`：静态 3 轮×2 目标 → 6→2 次，save 66.7% |
-| 断网失败路径 | `data/board_offline_failure.json`：URLError → 判定失败转人工 + local_yolo 补字段 + chain ok |
-| 全量测试 | `pytest tests/ -q`（当前收集 1131 例） |
+| 预筛降本 | `data/board_prefilter_bench.json`：真实厨房静态 4轮×3 目标 → 12→5（58.3%）；`kitchen_real_prefilter_stove_view.json`：12→3（75.0%） |
+| 断网失败路径 | `data/board_offline_failure.json`：真实厨房 URLError → risk=unknown + `screen_alert+manual_confirm` + local_yolo 补字段 + chain ok |
+| 全量测试 | `pytest tests/ -q`（当前收集 1176 例） |
 | 口径守卫 | `scripts/claims_lint.py` + `docs/REVIEW-PACKET.md` |
 | 演示脚本 | `docs/DEMO-SCRIPT.md`（唯一 3 分钟版；手机远程确认标为规划中） |
 

@@ -8,9 +8,9 @@
 |---|---|---|
 | dev 食材识别 | 本机 llama.cpp `MiniCPM-V-4_6-Q4_K_M.gguf` @ :8081，3 张公开图库夹具 | 覆盖 3/3（个别重试），单图 4–12s；详见 §2 |
 | qa 板上视觉判定（默认） | 松果CAM → 官方 MAP `MiniCPM-V-4.7-1B`，3 张夹具帧 ≤800px | 成功 3/3，**p50 1.29s / max 1.62s**，覆盖 0.67（英文漂移 1/3 如实记）；原始 `data/map_latency.json` |
-| qa 板上视觉判定（**LAN 本地 MiniCPM-V**） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 单帧 `vision.analyze_image` **8.48s**；`board_run` 1 轮 2 目标：person 返回结构判定 `normal=true`，stove 一次返回非完整 verdict（结构化漂移如实记录）；事件链 `ok=2`；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
-| 降本预筛 | 16×16 帧差 `PrefilterState`，阈值 6.0，interval 2s，板端静态屏幕场景 3 轮×2 目标（stove/person） | `total=6, analyzed=2, skipped=4, save_pct=66.7`；动态厨房场景**未测**（当前板在桌面/屏幕机位）；原始 `data/board_prefilter_bench.json` |
-| 断网/不可达降级 | 板端 `MAP_API_BASE=http://127.0.0.1:9/v1`，away 模式 2 目标 | 两目标 `normal=false`、`判定失败（URLError）`；`local_cv.available=true`、`person_present_source=local_yolo`；事件链 `ok=2`；原始 `data/board_offline_failure.json` |
+| qa 板上视觉判定（**LAN 本地 MiniCPM-V**） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 真实厨房 1 轮 2 目标：stove 报「电线杂乱」高置信（触发 screen_alert+voice_callout），appliance state=unknown；person 返回顶层 `item/hazards` 错位结构（结构化漂移如实记录）；事件链 `ok=2`。单帧 `vision.analyze_image` 早前实测 **8.48s**（单样本）；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
+| 降本预筛 | 16×16 帧差 `PrefilterState`，阈值 6.0，interval 2s，真实厨房静态机位 4 轮×3 目标（stove/sink/person） | 线缆/置物架视角 `total=12, analyzed=5, skipped=7, save_pct=58.3`（末轮 diff 5.2–5.6，接近阈值）；同日灶台视角 `12→3, save_pct=75.0`（diff 0.23–0.27）；真动态帧**未测**；原始 `data/board_prefilter_bench.json`、`data/kitchen_real_prefilter_stove_view.json` |
+| 断网/不可达降级 | 真实厨房机位，板端 `MAP_API_BASE=http://127.0.0.1:9/v1`，away 模式 2 目标 | 两目标 `normal=false`、`判定失败（URLError）`；整体 **`risk=unknown`（不假报 safe）**；事件动作 `screen_alert+manual_confirm`；`local_cv.available=true`、`person_present_source=local_yolo`；事件链 `ok=2`；原始 `data/board_offline_failure.json` |
 | qa 板端实时问答 Omni | MAP `MiniCPM-o-4.5-Realtime`，板端真实相机帧 + AudioIO | ready 1.3s（UI 同跑 1.79s）；首文本约 4.2s（含 1.5s 播报）；30 分片 ≈3.0s；UI 闭环通过；回声/打断/真人触控**未测**；详见 §4 |
 | dev 本地 Omni | 本机 `MiniCPM-o 4.5 GGUF` + `llama.cpp-omni` :19080 `/backend` WebSocket；音频 WAV 回放/虚拟设备 | 主链路已接（`OmniMode` local `/backend` + 夹具帧 + `FileOmniAudio` WAV 回放）；实测 ready 4.09s（空闲 1.47s）、首文本 16.44s（空闲 6.81s）、首音频 20.06s、10 片/48000 B；详见 §4.1；真实 Mac 声卡双工**未测** |
 
@@ -34,12 +34,14 @@
 
 原始文件均在 `data/`：
 
-- `board_prefilter_bench.json`：3 轮 × 2 目标、阈值 6.0、静态屏幕场景 → round1 分析 2，round2/3 全复用；
-  `total=6, analyzed=2, skipped=4, save_pct=66.7`。边界：仅静态场景；厨房动态帧跳过率未测。
-- `lan_local_vlm_board.json`：板端真帧 → LAN 本地 MiniCPM-V 4.6，单帧 8.48s；结构化漂移 1 次（stove）；
-  事件链 2 条 ok。边界：单样本，不是均值；不代表板上直接跑模型（板 447MB/avail 210MB/swap0）。
-- `board_offline_failure.json`：MAP 不可达 → 不假报 safe，`判定失败（URLError）`，local_yolo 补人在场字段，链 ok。
-- `board_p0_p1_evidence.json`：以上三项汇总与复现命令。
+- `kitchen_real_map.json`：真实厨房灶台视角 1 轮 3 目标（MAP）：灶台 `off` 高置信（锅具无火焰），人在场由本地 YOLO 旁证 `false`；水槽目标误报「置物架上的瓶罐」中置信（触发 `screen_alert+manual_confirm`）；事件链 3 条 ok。小样本真实误报，不藏。
+- `board_prefilter_bench.json`（真实厨房线缆/置物架视角，4 轮 × 3 目标，阈值 6.0，interval 2s）：
+  `total=12, analyzed=5, skipped=7, save_pct=58.3`，末轮帧差 5.2–5.6 接近阈值。
+- `kitchen_real_prefilter_stove_view.json`（同日真实厨房灶台视角，4 轮 × 3 目标）：`total=12, analyzed=3, skipped=9, save_pct=75.0`，帧差 0.23–0.27。
+  边界：都只是静态机位小样本；真实动态帧（人走动/明火/蒸汽/光照变化）跳过率未测。
+- `lan_local_vlm_board.json`：真实厨房帧 → LAN 本地 MiniCPM-V 4.6（线缆/置物架视角，2 目标）：`stove` 报电线杂乱高置信（`screen_alert+voice_callout`），`appliance state=unknown`；`person` 返回顶层 `item/hazards` 错位结构（结构化漂移）；事件链 2 条 ok。单帧 8.48s 为早前单样本，不是均值；不代表板上直接跑模型（板 447MB/avail 210MB/swap0）；因此默认 qa 仍用 MAP。
+- `board_offline_failure.json`：真实厨房 MAP 不可达 → `risk=unknown`（不假报 safe），两目标「判定失败转人工」（`未知`）执行 `screen_alert+manual_confirm`，local_yolo 补 `person_present=false`，链 2 条 ok。
+- `board_p0_p1_evidence.json`：以上真实厨房证据汇总与链校验（ok）。
 
 ## 4. MiniCPM-o 板端实测（qa profile，2026-12-21）
 
@@ -77,11 +79,12 @@
 
 | 指标 | 条件 | 状态 / 原因 |
 |---|---|---|
-| 真实厨房双灶三态（开火/关火/空烧）unknown 率 | 自家厨房机位、≥3 张/态 | **未测**（当前真机机位为桌面/屏幕场景，板待装入厨房后复测） |
-| 动态厨房帧预筛跳过率 | 真实灶台动态帧、帧差预筛 vs 完整推理 | **未测**（只有静态屏幕场景 66.7% 数据） |
+| 真实厨房双灶三态（开火/关火/空烧）unknown 率 | 自家厨房机位、≥3 张/态 | **部分实测/未完成**：关火态已测（灶台视角 MAP 判 `off` 高置信，锅具无火焰）；开火/空烧未在无人值守下开启真实明火，unknown 率样本不足未统计；另一次采集机位指向灶台旁线缆/置物架视角 |
+| 动态厨房帧预筛跳过率 | 真实灶台动态帧、帧差预筛 vs 完整推理 | **部分实测/未完成**：真实厨房静态小样本 12→5（58.3%）与 12→3（75.0%）；真正动态帧跳过率**未测** |
 | 并行语音负载时帧率 / 最大帧间隔 | o5 通话中跑巡检 | **未测**（未做并发压测） |
 | 小时 token / 费用 | 1 小时真实使用 | **未测**（按 MAP 计费页核对后回填） |
-| 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（只有单样本 8.48s 与 1 次结构化漂移） |
+| 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（已有真实厨房 2 目标单轮 + 早前屏幕帧样本；观察到结构化漂移与高置信线缆告警；样本不足统计均值/unknown 率） |
+| 真实厨房 MAP 误报/unknown 率 | 真实厨房小样本 | **未统计**（灶台视角 1 轮 3 目标中水槽目标误报置物架瓶罐 1 次；仅小样本观察） |
 | 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环已在真板修复并验证（AEC locked/adapted、4s 静默无自触发）；**真人插话打断听感与真实厨房噪声仍未测** |
 
 ## 6. 复现入口

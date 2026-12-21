@@ -31,10 +31,10 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 结果（原始记录 `data/board_p0_p1_evidence.json` / `data/lan_local_vlm_board.json`）：
 
 - 板端真实 640×480 相机帧经局域网发给 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf`，HTTP 200；
-- 返回结构化判定：`person` 目标 `scene="屏幕显示应用界面，含CAPTCHA和图标栏，无明显危险"`, `normal=true`；
+- 真实厨房相机帧（线缆/置物架视角）2 目标一轮：`stove` 返回「电线杂乱导致安全隐患」高置信（触发 `screen_alert+voice_callout`），`appliance state=unknown`；`person` 返回顶层 `item/hazards` 错位结构（结构化漂移如实记录）；
 - 事件哈希链 `verify_chain`：`ok=True, count=2`；
-- 单次 640×480 请求实测约 **8.48s**（单个样本，不是统计均值；MAP 板上 p50 1.29s）；
-- 诚实边界：本地 MiniCPM-V 偶发结构化漂移（同一轮 stove 目标一次只返回 appliance 条目，不能稳定给全字段），
+- 单次 640×480 请求早前实测约 **8.48s**（单个样本，不是统计均值；MAP 板上 p50 1.29s）；本轮 CLI 整轮含相机预热在 90s 超时内完成；
+- 诚实边界：本地 MiniCPM-V 偶发结构化漂移且会出现高置信「电线杂乱」告警（真实线缆画面，但是否算安全隐患需人工判断），
   因此默认 qa 仍用 MAP MiniCPM-V；本地模式用于“本地模型贡献/隐私优先/云端不可用”的演示与兜底。
 
 ## MiniCPM-o 4.5 本机全双工（dev）
