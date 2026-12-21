@@ -62,8 +62,12 @@ class VoiceServiceState:
     def health(self) -> dict:
         asr = self.worker("asr")
         tts = self.worker("tts")
+        # ok：两个模型都 ready（历史口径）；accepting：ASR 已就绪且无模型报错，
+        # 服务可立即对外接单（TTS 仍在后台加载时 TTS 请求会等待 worker 就绪）。
+        no_error = (asr.get("state") != "error" and tts.get("state") != "error")
         return {
             "ok": bool(asr.get("ready") and tts.get("ready")),
+            "accepting": bool(asr.get("ready") and no_error),
             "service": SERVICE_NAME,
             "pid": os.getpid(),
             "profile": settings.profile(),

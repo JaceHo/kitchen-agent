@@ -339,6 +339,9 @@ def _wait_health(url: str, proc: subprocess.Popen | None,
             last_health = health
             if health.get("ok"):
                 return True, health, ""
+            if health.get("accepting"):
+                # ASR 已就绪、TTS 还在后台加载：服务可立即使用，start 不再干等 TTS
+                return True, health, ""
             for kind in ("asr", "tts"):
                 info = health.get(kind) or {}
                 if info.get("state") == "error":
@@ -404,7 +407,7 @@ def cmd_start(_args) -> int:
         url = _state_url(state)
         try:
             health = _http_json(f"{url}/health", timeout=2.0)
-            if health.get("ok"):
+            if health.get("ok") or health.get("accepting"):
                 print(f"[start] 已在运行 pid={old_pid} url={url}", flush=True)
                 return 0
             print(f"[start] 进程已存在 pid={old_pid}，等待就绪 …", flush=True)
@@ -466,9 +469,14 @@ def cmd_start(_args) -> int:
         return 1
     asr = health.get("asr", {})
     tts = health.get("tts", {})
-    print(f"[start] 就绪 pid={proc.pid} url={url} "
-          f"(ASR load={asr.get('load_sec')}s pid={asr.get('pid')}; "
-          f"TTS load={tts.get('load_sec')}s pid={tts.get('pid')})", flush=True)
+    if health.get("ok"):
+        print(f"[start] 就绪 pid={proc.pid} url={url} "
+              f"(ASR load={asr.get('load_sec')}s pid={asr.get('pid')}; "
+              f"TTS load={tts.get('load_sec')}s pid={tts.get('pid')})", flush=True)
+    else:
+        print(f"[start] 就绪 pid={proc.pid} url={url} "
+              f"(ASR load={asr.get('load_sec')}s pid={asr.get('pid')}; "
+              f"TTS {tts.get('state', 'loading')} 后台加载中)", flush=True)
     return 0
 
 
@@ -535,7 +543,7 @@ def cmd_status(_args) -> int:
         health = _http_json(f"{url}/health", timeout=2.0)
         out = {"running": True, "pid": pid, "url": url, "health": health}
         print(json.dumps(out, ensure_ascii=False, indent=2))
-        return 0 if health.get("ok") else 1
+        return 0 if (health.get("ok") or health.get("accepting")) else 1
     except Exception as e:  # noqa: BLE001
         print(json.dumps({
             "running": True, "pid": pid, "url": url,

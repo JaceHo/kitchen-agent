@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Mac mini dev mimic 一键就绪：确保本机 MiniCPM-V llama.cpp 在跑 → 环境验证 →（可选）全量测试与演示。
+# Mac mini dev mimic 一键就绪：自动拉起本机 dev 模型服务 → 环境验证 →（可选）全量测试与演示；
+# 退出时自动释放本次拉起的服务（释放内存与端口；已在运行的外部服务只复用不接管）。
 #
 # 用法：
-#   ./scripts/dev_setup.sh          # 起/复用本地模型 + verify_env.py all
+#   ./scripts/dev_setup.sh          # 自动拉起本机服务 + verify_env.py all
 #   ./scripts/dev_setup.sh --full   # 再跑 全量 pytest + 旅程演示 + 六角度演示
+#
+# 服务默认 vlm + voice（MiniCPM-V :8081 + SenseVoice/VoxCPM2 :8095）；
+# 可用 KITCHEN_DEV_SETUP_SERVICES="vlm" 或 "vlm voice omni" 覆盖（omni 约 8.3G，注意内存）。
+# 排障想保留服务：KITCHEN_DEV_KEEP_SERVICES=1 ./scripts/dev_setup.sh
+# 禁用自动启停：KITCHEN_DEV_AUTOSTART=0 ./scripts/dev_setup.sh（则需自行先起服务）
 #
 # 说明：
 # - dev 默认用本地 llama.cpp :8081 + 夹具帧 + console sinks，不花 MAP 配额；
@@ -16,12 +22,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-LLAMA_BIN="${LLAMA_SERVER_BIN:-/opt/homebrew/opt/llama.cpp/bin/llama-server}"
-MODEL="${LLAMA_MODEL:-$HOME/code/ai/minicpm-v-4.6/models/MiniCPM-V-4_6-Q4_K_M.gguf}"
-MMPROJ="${LLAMA_MMPROJ:-$HOME/code/ai/minicpm-v-4.6/models/mmproj-model-f16.gguf}"
-LOG_DIR="${LLAMA_LOG_DIR:-$HOME/code/ai/minicpm-v-4.6/logs}"
-LOG="$LOG_DIR/server.log"
-PORT="${LLAMA_PORT:-8081}"
+# 外层由 misc_service/dev.sh run 持租约：自动拉起缺失服务，脚本退出（含失败）时自动 stop。
+if [ "${KITCHEN_DEV_LEASE_ACTIVE:-}" != "1" ] && [ "${KITCHEN_DEV_AUTOSTART:-1}" != "0" ]; then
+  SVCS="${KITCHEN_DEV_SETUP_SERVICES:-vlm voice}"
+  exec "$ROOT/misc_service/dev.sh" run $SVCS -- "$0" "$@"
+fi
+
+PORT="${KITCHEN_VLM_PORT:-8081}"
 BASE="http://127.0.0.1:$PORT"
 PY="${KITCHEN_PYTHON:-/opt/homebrew/opt/python@3.12/bin/python3.12}"
 [ -x "$PY" ] || PY="$(command -v python3)"
@@ -31,42 +38,11 @@ PYTEST="${KITCHEN_PYTEST:-/opt/homebrew/bin/pytest}"
 FULL=0
 [ "${1:-}" = "--full" ] && FULL=1
 
-alive() {
-  curl -fsS --max-time 2 "$BASE/v1/models" >/dev/null 2>&1
-}
-
-if alive; then
-  echo "[dev_setup] llama.cpp 已在运行：${BASE}"
-else
-  if [ ! -x "${LLAMA_BIN}" ]; then
-    echo "[dev_setup][FAIL] 找不到 llama-server：${LLAMA_BIN}" >&2
-    exit 1
-  fi
-  if [ ! -f "$MODEL" ] || [ ! -f "${MMPROJ}" ]; then
-    echo "[dev_setup][FAIL] 缺模型文件：${MODEL} / ${MMPROJ}" >&2
-    exit 1
-  fi
-  mkdir -p "$LOG_DIR"
-  echo "[dev_setup] 启动 llama.cpp :${PORT}（日志 ${LOG}）"
-  nohup "${LLAMA_BIN}" -m "$MODEL" --mmproj "${MMPROJ}" \
-    --host 127.0.0.1 --port "$PORT" --ctx-size 4096 \
-    --temp 0.7 --top-p 0.9 --repeat-penalty 1.1 \
-    --n-gpu-layers 99 --flash-attn on --cache-ram 512 \
-    --log-file "${LOG}" >>"${LOG}" 2>&1 &
-  PID=$!
-  echo "$PID" > "$LOG_DIR/server.pid"
-  READY=0
-  for _ in $(seq 1 90); do
-    if alive; then READY=1; break; fi
-    if ! kill -0 "$PID" 2>/dev/null; then break; fi
-    sleep 1
-  done
-  if [ "$READY" != "1" ]; then
-    echo "[dev_setup][FAIL] llama.cpp 90s 内未就绪，查看 ${LOG}" >&2
-    tail -5 "${LOG}" >&2 || true
-    exit 1
-  fi
-  echo "[dev_setup] llama.cpp 就绪（pid ${PID}）"
+if curl -fsS --max-time 2 "$BASE/v1/models" >/dev/null 2>&1; then
+  echo "[dev_setup] 本机模型服务已就绪：${BASE}（退出时由 dev 生命周期自动释放本次拉起的服务）"
+elif [ "${KITCHEN_DEV_AUTOSTART:-1}" = "0" ]; then
+  echo "[dev_setup][FAIL] KITCHEN_DEV_AUTOSTART=0 且本机模型不可达：${BASE}" >&2
+  exit 1
 fi
 
 # 本机私密 MAP env（chmod 600，仓库外）；已显式设置的环境变量优先
@@ -104,4 +80,4 @@ if [ "$FULL" = "1" ]; then
   KITCHEN_ENV=dev "$PY" scripts/board_preflight.py --output data/board_preflight.dev.json || exit 1
 fi
 
-echo "[dev_setup] 完成：Mac mini dev mimic 就绪"
+echo "[dev_setup] 完成：Mac mini dev mimic 就绪（退出时自动释放本次拉起的本机服务）"

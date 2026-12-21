@@ -163,8 +163,58 @@ def _service_base(cfg: VoiceConfig | None = None) -> str:
         return ""
 
 
+_AUTO_LEASE = None
+_AUTO_LEASE_LOCK = threading.Lock()
+
+
+def _autostart_service_base(cfg: VoiceConfig | None = None) -> str:
+    """dev 本地运行：服务未起时自动拉起 voice 服务；本次拉起会在进程退出时释放。
+
+    仅在 dev、未显式指定服务 URL、不在服务进程内、ASR/TTS 模型都就绪时启用；
+    测试里 monkeypatch 了 _service_base/状态函数或没有模型的机器不会触发。
+    """
+    global _AUTO_LEASE
+    if os.environ.get("KITCHEN_VOICE_IN_SERVICE") == "1":
+        return ""
+    if (os.environ.get("KITCHEN_VOICE_SERVICE_URL") or "").strip():
+        return ""
+    if (os.environ.get("KITCHEN_DEV_AUTOSTART") or "1").strip() == "0":
+        return ""
+    if (os.environ.get("KITCHEN_VOICE_AUTOSTART") or "1").strip() == "0":
+        return ""
+    try:
+        from . import settings
+        if settings.profile() != "dev":
+            return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    cfg = cfg or voice_config()
+    if not (sensevoice_status(cfg)[0] and voxcpm2_status(cfg)[0]):
+        return ""
+    with _AUTO_LEASE_LOCK:
+        if _AUTO_LEASE is None:
+            try:
+                from misc_service import lifecycle
+                _AUTO_LEASE = lifecycle.acquire(
+                    ["voice"], default=("voice",), best_effort=True,
+                    source="local_voice")
+            except Exception as e:  # noqa: BLE001 — 自动拉起失败则走原有本地 worker 回落
+                print(f"[kitchen] voice 服务自动拉起失败：{type(e).__name__}: {e}",
+                      file=sys.stderr)
+                return ""
+    return _service_base(cfg)
+
+
+def _service_base_or_autostart(cfg: VoiceConfig | None = None) -> str:
+    base = _service_base(cfg)
+    if base:
+        return base
+    return _autostart_service_base(cfg)
+
+
 def _service_json(path: str, payload: dict | None = None, *,
-                  timeout: float = 5.0, base: str = "") -> dict:
+                  timeout: float = 5.0, base: str = "",
+                  allow_not_ok: bool = False) -> dict:
     base = (base or _service_base() or "").rstrip("/")
     if not base:
         raise ServiceUnavailable("voice service 未运行")
@@ -194,7 +244,7 @@ def _service_json(path: str, payload: dict | None = None, *,
         raise WorkerError(f"voice service 返回非 JSON：{raw[:120]}") from e
     if not isinstance(obj, dict):
         raise WorkerError("voice service 返回非对象 JSON")
-    if obj.get("ok") is False:
+    if obj.get("ok") is False and not allow_not_ok:
         raise WorkerError(str(obj.get("error") or "voice service 失败"))
     return obj
 
@@ -215,6 +265,7 @@ class PersistentWorker:
         self._q: queue.Queue = queue.Queue()
         self._ready = False
         self._seq = 0
+        self._closing = threading.Event()
         self._reader: threading.Thread | None = None
 
     @property
@@ -253,6 +304,7 @@ class PersistentWorker:
         with self._lock:
             if self.alive:
                 return self
+            self._closing.clear()
             self._stop_proc()
             self._q = queue.Queue()
             self._ready = False
@@ -285,9 +337,15 @@ class PersistentWorker:
                     raise WorkerError(f"{self.name} worker {timeout:.0f}s 内未就绪"
                                       + (f"：{tail}" if tail else ""))
                 try:
-                    ev = self._q.get(timeout=rem)
+                    ev = self._q.get(timeout=min(rem, 0.25))
                 except queue.Empty:
+                    if self._closing.is_set():
+                        self._stop_proc()
+                        raise WorkerError(f"{self.name} worker 启动被中止")
                     continue
+                if self._closing.is_set():
+                    self._stop_proc()
+                    raise WorkerError(f"{self.name} worker 启动被中止")
                 if ev.get("event") == "error" or (ev.get("ok") is False and ev.get("event") != "pong"):
                     err = str(ev.get("error") or "模型加载失败")
                     self._stop_proc()
@@ -322,9 +380,13 @@ class PersistentWorker:
                 if rem <= 0:
                     raise WorkerError(f"{self.name} worker 请求超时（{timeout:.0f}s）")
                 try:
-                    resp = self._q.get(timeout=rem)
+                    resp = self._q.get(timeout=min(rem, 0.25))
                 except queue.Empty:
+                    if self._closing.is_set():
+                        raise WorkerError(f"{self.name} worker 已关闭")
                     continue
+                if self._closing.is_set():
+                    raise WorkerError(f"{self.name} worker 已关闭")
                 if resp.get("event") == "eof":
                     rc = resp.get("returncode")
                     tail = self._log_tail()
@@ -371,6 +433,8 @@ class PersistentWorker:
             self._log_fh = None
 
     def close(self) -> None:
+        # 先标记 closing 唤醒正在 start()/request() 中等待的线程，避免 close 卡在模型加载上
+        self._closing.set()
         with self._lock:
             self._stop_proc()
 
@@ -418,7 +482,7 @@ def asr_transcribe_wav(path: str | Path, *, cfg: VoiceConfig | None = None,
     ok, detail = sensevoice_status(cfg)
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
-    base = _service_base(cfg)
+    base = _service_base_or_autostart(cfg)
     if base:
         try:
             resp = _service_json("/asr/transcribe_wav", {"wav": str(path)},
@@ -439,7 +503,7 @@ def asr_transcribe_pcm(pcm: bytes, *, cfg: VoiceConfig | None = None,
     ok, detail = sensevoice_status(cfg)
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
-    base = _service_base(cfg)
+    base = _service_base_or_autostart(cfg)
     if base:
         try:
             resp = _service_json(
@@ -464,7 +528,7 @@ def asr_record_pcm(seconds: float = 4.0, *, cfg: VoiceConfig | None = None,
     if not ok:
         raise RuntimeError(f"SenseVoice 未就绪：{detail}")
     to = float(timeout if timeout is not None else max(15.0, float(seconds) + 30.0))
-    base = _service_base(cfg)
+    base = _service_base_or_autostart(cfg)
     if base:
         try:
             resp = _service_json("/asr/record", {"seconds": float(seconds)},
@@ -492,7 +556,7 @@ def synthesize_speech_local(text: str, out_wav: str | Path, *,
                else os.environ.get("KITCHEN_VOXCPM_TIMEOUT", "300"))
     out = Path(out_wav)
     out.parent.mkdir(parents=True, exist_ok=True)
-    base = _service_base(cfg)
+    base = _service_base_or_autostart(cfg)
     if base:
         try:
             resp = _service_json(
@@ -548,10 +612,12 @@ def make_local_voice_sink(*, tmp_dir: str | None = None,
 def preload_tts_async(cfg: VoiceConfig | None = None) -> threading.Thread:
     """后台预加载 VoxCPM2（约 20s+），不阻塞 UI 启动。"""
     cfg = cfg or voice_config()
-    base = _service_base(cfg)
+    base = _service_base_or_autostart(cfg)
     if base:
         try:
-            _service_json("/health", None, timeout=2.0, base=base)
+            # /health 的 ok=False 可能只是 TTS 后台加载中；服务本身已接管加载
+            _service_json("/health", None, timeout=2.0, base=base,
+                          allow_not_ok=True)
             t = threading.Thread(target=lambda: None,
                                  name="kitchen-tts-preload-service", daemon=True)
             t.start()
@@ -632,7 +698,8 @@ class LocalVoiceInput:
         base = _service_base(self._cfg)
         if base:
             try:
-                health = _service_json("/health", None, timeout=2.0, base=base)
+                health = _service_json("/health", None, timeout=2.0, base=base,
+                                       allow_not_ok=True)
                 asr = health.get("asr") or {}
                 if asr.get("ready"):
                     self._error = ""

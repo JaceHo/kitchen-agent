@@ -106,7 +106,7 @@ def make_sinks(args) -> dict:
     return sinks
 
 
-def main(argv=None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="松果CAM 板端 KitchenAgent 巡检入口")
     ap.add_argument("--env-file", default="", help="KEY=VALUE env 文件（如 /root/.config/kitchen-agent/map.env）")
     ap.add_argument("--mode", choices=["home", "away"], default="home")
@@ -135,11 +135,40 @@ def main(argv=None) -> int:
                     help="关闭 MiniCPM-o 实时问答（进程内会话 + 官方应用交接）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
                     help="随口说录音时长秒（默认 4）")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = _build_parser().parse_args(argv)
 
     if args.env_file:
         load_env_file(args.env_file)
     os.environ.setdefault("KITCHEN_ENV", "qa")
+    lease = None
+    # dev 本地运行：按需自动拉起本机模型服务（VLM + 语音），退出/停止时自动释放。
+    # 已在运行的服务只复用不接管；qa/prod 不会触发本机模型。
+    if settings.profile() == "dev" and os.environ.get("KITCHEN_DEV_AUTOSTART") != "0":
+        services = ["vlm"]
+        need_voice = (not args.no_voice) or (args.ui and not args.no_voice_input)
+        if need_voice:
+            services.append("voice")
+        try:
+            from misc_service import lifecycle
+            lease = lifecycle.acquire(
+                services, default=tuple(services), best_effort=True,
+                source="board_run")
+        except Exception as e:  # noqa: BLE001 — 自动拉起失败时保持原有诚实报错路径
+            print(f"[kitchen] dev 本机模型服务自动拉起跳过：{type(e).__name__}: {e}",
+                  file=sys.stderr)
+            lease = None
+    try:
+        return _run(args)
+    finally:
+        if lease is not None:
+            lease.close()
+
+
+def _run(args) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
     state = load_state(args.state_file or None, args.mode)

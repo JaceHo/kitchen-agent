@@ -205,3 +205,21 @@ def test_local_voice_routes_to_service_and_falls_back(monkeypatch, tmp_path):
     monkeypatch.setattr(lv, "_get_worker", lambda kind, cfg=None: _FakeWorker())
     assert lv.asr_transcribe_wav("/tmp/a.wav") == "来自本地"
     assert lv.asr_transcribe_pcm(b"x" * 6400) == "来自本地"
+
+def test_voice_service_accepting_before_tts_ready():
+    """ASR 就绪即可接单（accepting），TTS 加载中不阻塞 start；有模型报错则不再 accepting。"""
+    from kitchen import local_voice as lv
+    from kitchen import voice_service as vs
+
+    cfg = lv.VoiceConfig(python=Path("/tmp/py"), sensevoice_dir=Path("/tmp/sv"),
+                         voxcpm2_dir=Path("/tmp/vx"))
+    st = vs.VoiceServiceState(cfg)
+    st.set_worker("asr", state="ready", ready=True, pid=1)
+    st.set_worker("tts", state="loading", ready=False)
+    h = st.health()
+    assert h["ok"] is False and h["accepting"] is True
+    st.set_worker("tts", state="ready", ready=True, pid=2)
+    h2 = st.health()
+    assert h2["ok"] is True and h2["accepting"] is True
+    st.set_worker("tts", state="error", ready=False, error="boom")
+    assert st.health()["accepting"] is False

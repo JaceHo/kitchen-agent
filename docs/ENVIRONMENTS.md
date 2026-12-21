@@ -12,9 +12,17 @@
 ## Mac mini dev mimic 一键就绪
 
 ```bash
-./scripts/dev_setup.sh          # 起/复用本地 llama.cpp + verify_env.py all
-./scripts/dev_setup.sh --full   # 再跑全量 pytest + 用户旅程演示 + 六角度演示
+./scripts/dev_setup.sh          # 自动拉起本机 dev 服务 + verify_env.py all；退出自动释放
+./scripts/dev_setup.sh --full   # 再跑全量 pytest + 用户旅程演示 + 六角度演示；退出自动释放
 ```
+
+- **dev 自动启停**：测试 / 本地运行会自动拉起所需 Mac 本机模型服务，用完后只释放「本次拉起」的服务
+  （已在运行的外部服务只复用、不接管）。
+  - `pytest tests/`：收集前自动拉 `vlm`（`:8081`，LIVE 冒烟可跑），结束自动 stop；`KITCHEN_TEST_SERVICES` 可加 `voice`/`omni`。
+  - `scripts/board_run.py`（`KITCHEN_ENV=dev`）：自动拉 `vlm` + 按需 `voice`，退出/异常 `finally` 释放。
+  - `scripts/dev_setup.sh`：外层 `dev.sh run` 持租约，默认 `vlm voice`（`KITCHEN_DEV_SETUP_SERVICES` 可调），脚本退出（含失败）自动释放。
+  - `kitchen.local_voice` 首次语音调用：service 未起且 ASR/TTS 模型都就绪时自动拉 `voice`，进程退出释放。
+  - 手动：`./misc_service/dev.sh up/down/run/test/status-all`；关闭自动启停用 `KITCHEN_DEV_AUTOSTART=0`。
 
 - Mac mini 上能高保真模仿：状态机/时序/证据链/菜谱/交互/夹具帧/压缩红线/降级与坏响应/console sink。
 - 想在 Mac 上用**官方 MAP 模型**跑 dev（云模型 mimic，不占板上时间）：
@@ -26,7 +34,8 @@ export DEV_MODEL=MiniCPM-V-4.7-1B
 KITCHEN_ENV=dev python3 scripts/verify_env.py dev
 ```
 
-- Mac 本机模型服务（dev，仅 `KITCHEN_ENV=dev`）：统一入口 `./misc_service/dev.sh <voice|omni> {prepare|start|stop|restart|status|env|logs}`；旧 `./scripts/voice_dev.sh` 仍兼容转发到 `misc_service/dev.sh voice`。qa/prod 直接返回码 2。
+- Mac 本机模型服务（dev，仅 `KITCHEN_ENV=dev`）：统一入口 `./misc_service/dev.sh <vlm|voice|omni> {prepare|start|stop|restart|status|env|logs}` 与 `up/down/run/test/status-all`；旧 `./scripts/voice_dev.sh` 仍兼容转发到 `misc_service/dev.sh voice`。qa/prod 直接返回码 2。
+  - `vlm`：MiniCPM-V 4.6（`~/code/ai/minicpm-v-4.6/models/`，llama-server `:8081`），dev_setup 不再自己 nohup，交由 dev 生命周期自动拉起/释放。
   - `voice`：模型在 `~/code/ai/sensevoice/`（SenseVoiceSmall ONNX）与 `~/code/ai/voxcpm2/`，独立 venv `~/code/ai/voice-venv/`；系统 Python 通过常驻 worker 子进程调用，避免重复加载 VoxCPM2。
   - `omni`：MiniCPM-o 4.5 GGUF 在 `~/code/ai/minicpm-o-4.5/`，llama.cpp-omni 引擎在 `~/code/ai/llama.cpp-omni/`（默认 `127.0.0.1:19080`，仅 dev 本机模型测试）；`omni prepare` / `omni start` / `omni smoke` 见 `misc_service/README.md`。
 
