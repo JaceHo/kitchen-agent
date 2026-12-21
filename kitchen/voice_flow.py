@@ -196,6 +196,99 @@ def classify_mode_command(text: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- 推荐/确认页语音决策
+# 供 UI 主循环复用：推荐列表已经展示但还没开做时，语音要能像点击一样选菜、
+# 换菜、拒绝、开做；食材池确认页语音也能当显式确认，延续「语音选菜→自动开做」。
+_START_CHOICE = {
+    "开始", "开始吧", "开始做", "开始做饭", "开始做菜", "开始教学", "开做",
+    "做吧", "做这个", "做这道", "做这道菜", "就做这个", "就做这道", "就它了",
+    "就这个", "这个", "这个吧", "这道", "这道吧", "选这个",
+    "它", "它了", "它吧", "这个了", "这道菜", "就这道菜",
+}
+_CONFIRM_CHOICE = {
+    "确认", "确认一下", "确认看推荐", "确认食材", "确认食材池", "看推荐",
+    "开始推荐", "推荐", "推荐吧", "看看", "看看吧", "看看能做什么",
+    "看看能做什么菜", "能做什么", "能做什么菜", "看看吃什么", "看看有啥吃的",
+}
+_CHANGE_DISH_PHRASES = (
+    "换一道", "换一个", "换道菜", "换个菜", "换菜", "换别的", "换到别的",
+    "下一道", "下一个", "另一个", "另一道", "换个别的", "再来一道",
+)
+
+
+def is_change_dish_command(text: str) -> bool:
+    """做菜中「换一道」类口语（与「换第3步」区分：带步数的是切步，不是换菜）。
+
+    注意 cooking.parse_command 会把「换一道/换一个」误读成 switch 第1步
+    （中文「一」+ 量词），所以在做菜语境这里按「道/个/份/盘/菜」短语优先判换菜；
+    「下一个」保留给做菜推进（下一步），避免和「下一道」混淆。
+    """
+    t = _normalize(text)
+    if not t or "步" in t:
+        return False
+    if t in ("下一个", "下一"):
+        return False
+    return any(k in t for k in _CHANGE_DISH_PHRASES)
+
+
+def classify_recipe_choice(text: str, names) -> tuple[str, int | None] | None:
+    """推荐/确认态的语音意图：choose/start/change/reject/confirm/recommend。
+
+    - choose + idx：报了第几个或菜名；
+    - start：说「开始/就它了/做这道」→ 开做当前选中菜；
+    - change：说「换一道/下一道/另一个」→ 只换推荐，不直接开做；
+    - reject + idx/None：说「不要第一个/别做 X」→ 绝不误开做；
+    - confirm：确认页说「确认看推荐/看看能做什么」→ 显式确认；
+    - recommend：说「今天吃什么/想吃什么」→ 可触发智能确认/复述推荐。
+    不认识的闲聊返回 None，由调用方按 manual/ambient 决定是否静默。
+    """
+    raw = str(text or "")
+    t = _normalize(raw)
+    if not t:
+        return None
+    clean_names = []
+    for n in (names or []):
+        s = str(n or "").strip()
+        if s:
+            clean_names.append(s)
+    if t in _CONFIRM_CHOICE:
+        return ("confirm", None)
+    neg = _CHOOSE_NEG.match(t)
+    if neg:
+        rest = t[neg.end():].strip() or ""
+        idx = None
+        m = _ORDINAL.match(rest)
+        if m:
+            n = cooking._cn_to_int(m.group(1))
+            if isinstance(n, int) and n > 0:
+                idx = n - 1
+        if idx is None and rest:
+            for i, name in enumerate(clean_names):
+                if name and (name in rest or rest in name):
+                    idx = i
+                    break
+        if idx is not None and not (0 <= idx < len(clean_names)):
+            idx = None
+        if idx is not None or rest in ("", "了", "这个", "它", "这个菜", "这道", "这道菜") or any(
+                w in t for w in ("不要", "别做", "不吃", "不做", "不选")):
+            return ("reject", idx)
+    if any(k in t for k in _CHANGE_DISH_PHRASES):
+        return ("change", None)
+    m = _ORDINAL.match(t)
+    if m:
+        n = cooking._cn_to_int(m.group(1))
+        if isinstance(n, int) and n > 0:
+            return ("choose", n - 1)
+    for i, name in enumerate(clean_names):
+        if name and (name in t or (len(t) >= 2 and t in name)):
+            return ("choose", i)
+    if t in _START_CHOICE:
+        return ("start", None)
+    if classify_intent(raw) == "cook_start":
+        return ("recommend", None)
+    return None
+
+
 class VoiceFlow:
     """idle → choosing → cooking 的语音会话编排。
 

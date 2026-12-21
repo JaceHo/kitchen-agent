@@ -35,10 +35,12 @@ from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
 from .cooking import CookSession
-from .ingredient_pool import SOURCE_LABELS, IngredientPool, parse_spoken_ingredients
+from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
+                              parse_spoken_ingredients, parse_spoken_removals)
 from .patrol import KITCHEN_TARGETS, patrol
 from .state import KitchenState, acknowledge
-from .voice_flow import classify_mode_command
+from .voice_flow import (classify_intent, classify_mode_command,
+                         classify_recipe_choice, is_change_dish_command)
 
 # 配色
 BG = (13, 18, 29)
@@ -1782,6 +1784,85 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     if snapshot_path:
         ui.snapshot(snapshot_path)
 
+    def _confirm_and_recommend(source: str = "button", trigger_text: str = "") -> bool:
+        """用户确认食材池后出推荐（点击与语音确认共用同一门；未经确认绝不推荐）。"""
+        names = ui.pool.active_names()
+        if not names:
+            ui.recipe_status = "至少留一样食材：点已去掉的可恢复，再用手机补图/随口说"
+            _append_ui_event(ui_log, "pool_confirm_blocked", reason="empty",
+                             source=source)
+            if source != "button":
+                _speak("还没选食材。先补图，或说还有哪些食材。")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return False
+        ui.recipe_busy = True
+        ui.recipe_status = "正在按确认的食材池出推荐…"
+        ui.render()
+        t0 = time.time()
+        ok = False
+        try:
+            rec = _recommend(names)
+            dishes = rec.get("dishes", []) if isinstance(rec, dict) else []
+            msg = rec.get("message", "") if isinstance(rec, dict) else ""
+            ui.set_dishes(dishes, msg)
+            if not dishes:
+                ui.pool_confirm = True
+                ui.recipe_confirmed = False
+                ui.recipe_message = msg
+                ui.recipe_status = "没找到能做的菜——点掉不对的食材，或手机补图/随口说"
+                _speak(msg or ui.recipe_status)
+            else:
+                ok = True
+                dish_names = "、".join(
+                    str(d.get("name", "")) for d in dishes[:3]
+                    if isinstance(d, dict) and str(d.get("name", "")).strip())
+                if source == "button":
+                    _speak(f"可以做{dish_names}。点开始教学。"
+                           if dish_names else "找到可以做的菜了，点开始教学。")
+                else:
+                    _speak(f"可以做{dish_names}。说「第一个」或菜名，我就开始做。"
+                           if dish_names else "找到可以做的菜了，说「第一个」或菜名就开始。")
+            _append_ui_event(ui_log, "pool_confirmed", ingredients=names,
+                             sources=ui.pool.snapshot()["items"],
+                             dishes=len(dishes),
+                             ms=int((time.time() - t0) * 1000),
+                             source=source, trigger=str(trigger_text or "")[:40])
+            dish_names = [str(d.get("name", "")) for d in dishes
+                          if isinstance(d, dict) and str(d.get("name", "")).strip()]
+            _record_audit("pool", "confirm",
+                          title=f"确认食材池 · {len(names)} 样",
+                          summary="、".join(names),
+                          meta={"ingredients": names,
+                                "sources": ui.pool.snapshot()["items"],
+                                "via": source, "text": str(trigger_text or "")[:80]},
+                          recipe_photo=True)
+            _record_audit("select", "recommend",
+                          title=(f"推荐 {len(dishes)} 道菜" if dishes
+                                 else "没找到能做的菜"),
+                          summary="、".join(dish_names[:4]) or msg or ui.recipe_status,
+                          meta={"ingredients": names, "dishes": dish_names[:6],
+                                "message": msg, "via": source},
+                          recipe_photo=True)
+        except Exception as e:  # noqa: BLE001 — 推荐失败如实显示，不崩 UI
+            ui.recipe_busy = False
+            ui.pool_confirm = True
+            ui.recipe_confirmed = False
+            ui.recipe_status = f"推荐失败：{type(e).__name__}——可改食材或补图重试"
+            _append_ui_event(ui_log, "pool_confirm_failed",
+                             error=type(e).__name__, source=source)
+            _record_audit("select", "recommend_failed",
+                          title="推荐失败",
+                          summary=f"{type(e).__name__}: {e}"[:160],
+                          meta={"ingredients": names,
+                                "error": type(e).__name__},
+                          recipe_photo=True)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return ok
+
     def _apply_voice_mode(text: str, target: str, source: str) -> None:
         nonlocal next_live
         old_page = ui.page
@@ -1808,10 +1889,35 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                           else f"已在巡检（{text[:10]}）")
             _speak("好的，回到巡检。")
         else:
-            ui.recipe_status = (f"语音切到菜谱：{text[:12]}" if changed
-                                else f"已在菜谱（{text[:10]}）")
-            _speak("好的，进入菜谱模式。请说还有哪些食材，或点确认看推荐。"
-                   if changed else "已经在菜谱模式，请说还有哪些食材。")
+            handled = False
+            smart_start = (classify_intent(text) == "cook_start"
+                           and any(k in str(text or "") for k in ("吃", "推荐")))
+            if smart_start:
+                if ui.cook is not None and ui.cook_step:
+                    # 正在做菜：只答进度，不把当前菜/步骤重置掉
+                    out = ui.cook.handle("还要多久")
+                    ui.recipe_status = str(out.get("voice") or "")[:44]
+                    handled = True
+                elif ui.dishes:
+                    names = "、".join(
+                        str(d.get("name", "")) for d in ui.dishes[:3]
+                        if isinstance(d, dict) and str(d.get("name", "")).strip())
+                    msg = (f"可以做{names}。说「第一个」或菜名，我直接开始做。"
+                           if names else "说「第一个」或菜名就开始做。")
+                    ui.recipe_status = f"可以做{names[:20]}" if names else "请说第几个或菜名"
+                    _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
+                                     source=source)
+                    _speak(msg)
+                    handled = True
+                elif ui.pool_confirm and ui.pool.active_names():
+                    # 语音「今天吃什么」= 明确确认当前食材池 → 直接出推荐，不绕过确认门
+                    _confirm_and_recommend(source="voice_mode", trigger_text=text)
+                    handled = True
+            if not handled:
+                ui.recipe_status = (f"语音切到菜谱：{text[:12]}" if changed
+                                    else f"已在菜谱（{text[:10]}）")
+                _speak("好的，进入菜谱模式。请说还有哪些食材，或点确认看推荐。"
+                       if changed else "已经在菜谱模式，请说还有哪些食材。")
         ui.voice_state = ""
         ui.render()
         if snapshot_path:
@@ -1835,9 +1941,72 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             if 1 <= cook.idx <= len(cook.steps) else "")
             ui.recipe_status = f"{name} · 第{ui.cook_idx}/{ui.cook_total}步"
 
+    def _voice_start_dish(idx: int, text: str, source: str) -> str:
+        """语音选菜后自动开做：选中菜并直接进第 1 步（与点击「开始教学」等价）。"""
+        if not ui.dishes:
+            return "empty"
+        try:
+            idx = int(idx)
+        except (TypeError, ValueError):
+            idx = 0
+        if not 0 <= idx < len(ui.dishes):
+            idx = 0
+        ui.dish_idx = idx
+        ui.cook = None
+        ui.cook_step = ""
+        ui.cook_idx = ui.cook_total = 0
+        ui.cook_next()
+        item = ui.dishes[ui.dish_idx]
+        dname = str(item.get("name", "") if isinstance(item, dict) else "") or "这道菜"
+        _append_ui_event(ui_log, "voice_select", text=text, idx=ui.dish_idx,
+                         dish=dname, source=source)
+        _record_audit("select", "choose", title=f"语音选菜 · {dname}",
+                      summary=str(text or "")[:60],
+                      meta={"dish": dname, "idx": ui.dish_idx,
+                            "total": len(ui.dishes), "source": source,
+                            "text": str(text or "")},
+                      recipe_photo=True)
+        _append_ui_event(ui_log, "recipe_start", dish=dname, via="voice",
+                         text=text, source=source)
+        _record_audit("cook", "start", title=f"开始做 · {dname}",
+                      summary=ui.cook_step,
+                      meta={"dish": dname, "idx": ui.cook_idx,
+                            "total": ui.cook_total, "via": "voice",
+                            "source": source, "text": str(text or "")},
+                      recipe_photo=True)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return "cook"
+
+    def _voice_change_dish(text: str, source: str) -> None:
+        """语音换一道：只换推荐、不开做（与点「换一道」等价）。"""
+        if not ui.dishes:
+            return
+        ui.next_dish()
+        item = ui.dishes[ui.dish_idx]
+        dname = str(item.get("name", "") if isinstance(item, dict) else "") or "这道菜"
+        _speak(f"好，换到{dname}。说「开始」或报菜名就开做。")
+        _append_ui_event(ui_log, "recipe_switch_dish", idx=ui.dish_idx,
+                         dish=dname, source=source, text=str(text or ""))
+        _record_audit("select", "switch_dish",
+                      title=f"换一道 · {dname}", summary=ui.recipe_status,
+                      meta={"dish": dname, "idx": ui.dish_idx,
+                            "total": len(ui.dishes), "source": source,
+                            "text": str(text or "")},
+                      recipe_photo=True)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
-        """菜谱页语音输入（双向）：做菜口令 > 口述食材；输出由 _speak 播报。"""
+        """菜谱页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
+        event_source = source if source == "ambient" else "voice"
+        # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
+            if is_change_dish_command(text) and ui.dishes:
+                _voice_change_dish(text, source)
+                return "change_dish"
             before_idx, before_done = ui.cook.idx, bool(ui.cook.done)
             res = ui.cook.handle(text)
             _sync_cook_ui(res)
@@ -1866,30 +2035,124 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "cook"
-        # 常驻监听在已确认推荐/做菜中不静默改池，避免厨房闲聊打断当前菜；
-        # 手动点「随口说/语音」是用户明确操作，仍允许改池并回到确认页。
-        if not manual and (ui.recipe_confirmed or ui.cook is not None):
-            _append_ui_event(ui_log, "voice_heard", text=text, source=source)
-            return "ignored"
+        # 1) 推荐态：语音选菜/换菜/拒绝/开做，和点击走同一状态机
+        if ui.dishes and ui.recipe_confirmed:
+            names = [str(d.get("name", "")) for d in ui.dishes
+                     if isinstance(d, dict)]
+            choice = classify_recipe_choice(text, names)
+            if choice:
+                action, arg = choice
+                if action == "choose":
+                    if arg is not None and 0 <= arg < len(ui.dishes):
+                        return _voice_start_dish(arg, text, source)
+                    msg = f"只有 {len(ui.dishes)} 道菜，说第几个或菜名。"
+                    ui.recipe_status = msg
+                    _append_ui_event(ui_log, "voice_select_out_of_range",
+                                     text=text, count=len(ui.dishes), source=source)
+                    _speak(msg)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "empty"
+                if action == "start":
+                    return _voice_start_dish(ui.dish_idx, text, source)
+                if action == "change":
+                    _voice_change_dish(text, source)
+                    return "change_dish"
+                if action == "reject":
+                    dname = ""
+                    if arg is not None and 0 <= arg < len(ui.dishes):
+                        item = ui.dishes[arg]
+                        dname = str(item.get("name", "") if isinstance(item, dict) else "")
+                    msg = (f"好，不做{dname}。说别的菜名或「换一道」。"
+                           if dname else "好，先不选——说别的菜名或「换一道」。")
+                    ui.recipe_status = msg
+                    _append_ui_event(ui_log, "voice_select_rejected", text=text,
+                                     idx=arg, dish=dname, source=source)
+                    _speak(msg)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "rejected"
+                if action in ("recommend", "confirm"):
+                    names_txt = "、".join(names[:3])
+                    msg = (f"可以做{names_txt}。说第几个或菜名，我直接开始。"
+                           if names_txt else "说第几个或菜名，我直接开始。")
+                    ui.recipe_status = (f"可以做{names_txt[:20]}" if names_txt
+                                        else "请说第几个或菜名")
+                    _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
+                                     source=source)
+                    _speak(msg)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "summary"
+            # 已确认推荐后，常驻监听里的闲聊/插话不得静默改池或换菜
+            if not manual:
+                _append_ui_event(ui_log, "voice_heard", text=text, source=source)
+                ui.render()
+                return "ignored"
+            # 手动语音仍可改池（显式用户操作），继续走下面的增删逻辑回到确认页
+        # 2) 食材确认页：语音「确认/开始」当成显式确认，不绕过确认门
+        if (ui.pool_confirm and ui.pool.active_names()
+                and not ui.dishes and ui.cook is None):
+            choice = classify_recipe_choice(text, [])
+            if choice and choice[0] in ("confirm", "start", "recommend"):
+                _confirm_and_recommend(source="voice", trigger_text=text)
+                return "confirm"
+        # 3) 随口增/删食材：否定分句去掉池内对应项，肯定分句并入 voice 来源
         items = parse_spoken_ingredients(text)
+        removals = parse_spoken_removals(text)
+        removed = []
+        for name in removals:
+            if name in ui.pool.all_names() and not ui.pool.is_excluded(name):
+                ui.toggle_pool_item(name)
+                removed.append(name)
+        if removed:
+            ui.pool_confirm = True
+            ui.ingredients = ui.pool.active_names()
+            _append_ui_event(ui_log, "voice_removed", text=text,
+                             ingredients=removed, source=event_source)
+            _record_audit("pool", "remove", title=f"口述去掉 · {len(removed)} 样",
+                          summary="、".join(removed),
+                          meta={"source": event_source, "text": text,
+                                "ingredients": removed,
+                                "active": ui.pool.active_names()},
+                          recipe_photo=True)
         if items:
             added = ui.add_ingredients(items, "voice")
-            ui.recipe_status = (f"口述加入：{'、'.join(items)}"
-                                " · 核对后点「确认看推荐」")
+            if removed:
+                ui.recipe_status = (f"去掉{'、'.join(removed)}，加入{'、'.join(items)}"
+                                    " · 核对后说「确认看推荐」")
+            else:
+                ui.recipe_status = (f"口述加入：{'、'.join(items)}"
+                                    " · 核对后点「确认看推荐」")
             _append_ui_event(ui_log, "voice_added", text=text,
                              ingredients=items, added=len(added),
-                             source=source if source == "ambient" else "voice")
+                             source=event_source)
             _record_audit("pool", "add", title=f"口述入池 · {len(items)} 样",
                           summary="、".join(items),
-                          meta={"source": source if source == "ambient" else "voice",
-                                "text": text, "ingredients": items,
-                                "added": added, "active": ui.pool.active_names()},
+                          meta={"source": event_source, "text": text,
+                                "ingredients": items, "added": added,
+                                "active": ui.pool.active_names()},
                           recipe_photo=True)
-            _speak(f"已加入{'、'.join(items)}。核对后点确认看推荐。")
+            if removed:
+                _speak(f"好，去掉{'、'.join(removed)}，已加入{'、'.join(items)}。"
+                       "核对后说「确认看推荐」。")
+            else:
+                _speak(f"已加入{'、'.join(items)}。核对后说「确认看推荐」。")
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "added"
+        if removed:
+            ui.recipe_status = (f"口述去掉：{'、'.join(removed)}"
+                                " · 核对后说「确认看推荐」")
+            _speak(f"好，去掉{'、'.join(removed)}。核对后说「确认看推荐」。")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "removed"
         if manual:
             if text:
                 ui.recipe_status = f"没听出食材：{text[:14]}——再说一次「还有西红柿、鸡蛋」"
@@ -2354,67 +2617,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
             elif act == "recipe_confirm":
-                names = ui.pool.active_names()
-                if not names:
-                    ui.recipe_status = "至少留一样食材：点已去掉的可恢复，再用手机补图/随口说"
-                    _append_ui_event(ui_log, "pool_confirm_blocked", reason="empty")
-                    ui.render()
-                    continue
-                ui.recipe_busy = True
-                ui.recipe_status = "正在按确认的食材池出推荐…"
-                ui.render()
-                t0 = time.time()
-                try:
-                    rec = _recommend(names)
-                    dishes = rec.get("dishes", []) if isinstance(rec, dict) else []
-                    msg = rec.get("message", "") if isinstance(rec, dict) else ""
-                    ui.set_dishes(dishes, msg)
-                    if not dishes:
-                        ui.pool_confirm = True
-                        ui.recipe_confirmed = False
-                        ui.recipe_message = msg
-                        ui.recipe_status = "没找到能做的菜——点掉不对的食材，或手机补图/随口说"
-                        _speak(msg or ui.recipe_status)
-                    else:
-                        dish_names = "、".join(
-                            str(d.get("name", "")) for d in dishes[:3]
-                            if isinstance(d, dict) and str(d.get("name", "")).strip())
-                        _speak(f"可以做{dish_names}。点开始教学。"
-                               if dish_names else "找到可以做的菜了，点开始教学。")
-                    _append_ui_event(ui_log, "pool_confirmed", ingredients=names,
-                                     sources=ui.pool.snapshot()["items"],
-                                     dishes=len(dishes),
-                                     ms=int((time.time() - t0) * 1000))
-                    dish_names = [str(d.get("name", "")) for d in dishes
-                                  if isinstance(d, dict) and str(d.get("name", "")).strip()]
-                    _record_audit("pool", "confirm",
-                                  title=f"确认食材池 · {len(names)} 样",
-                                  summary="、".join(names),
-                                  meta={"ingredients": names,
-                                        "sources": ui.pool.snapshot()["items"]},
-                                  recipe_photo=True)
-                    _record_audit("select", "recommend",
-                                  title=(f"推荐 {len(dishes)} 道菜" if dishes
-                                         else "没找到能做的菜"),
-                                  summary="、".join(dish_names[:4]) or msg or ui.recipe_status,
-                                  meta={"ingredients": names, "dishes": dish_names[:6],
-                                        "message": msg},
-                                  recipe_photo=True)
-                except Exception as e:  # noqa: BLE001 — 推荐失败如实显示，不崩 UI
-                    ui.recipe_busy = False
-                    ui.pool_confirm = True
-                    ui.recipe_confirmed = False
-                    ui.recipe_status = f"推荐失败：{type(e).__name__}——可改食材或补图重试"
-                    _append_ui_event(ui_log, "pool_confirm_failed", error=type(e).__name__)
-                    _record_audit("select", "recommend_failed",
-                                  title="推荐失败",
-                                  summary=f"{type(e).__name__}: {e}"[:160],
-                                  meta={"ingredients": names,
-                                        "error": type(e).__name__},
-                                  recipe_photo=True)
-                ui.render()
-                if snapshot_path:
-                    ui.snapshot(snapshot_path)
+                _confirm_and_recommend("button")
+                continue
             elif act == "recipe_upload_btn":
                 if not ui.upload_waiting:
                     if request_upload_fn is None and collect_upload_fn is None:

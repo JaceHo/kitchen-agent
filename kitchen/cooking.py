@@ -826,8 +826,20 @@ class CookSession:
 
     @_locked
     def status(self, now: float | None = None) -> dict:
-        msg = f"做到第{self.idx}步，共{len(self.steps)}步。"
         import time as _t
+        n = len(self.steps)
+        if self.done:
+            msg = f"{dish_name(self.dish)}做好了，共{n}步。"
+        else:
+            msg = f"做到第{self.idx}步，共{n}步。"
+            if 1 <= self.idx <= n:
+                step = str(self.steps[self.idx - 1] or "").strip()
+                if step:
+                    msg += f"当前：{step}。"
+                if self.idx < n:
+                    nxt = str(self.steps[self.idx] or "").strip()
+                    if nxt:
+                        msg += f"下一步：{nxt}。"
         parsed_now = _clean_clock(now)
         if parsed_now is not None:
             now = parsed_now
@@ -836,16 +848,30 @@ class CookSession:
         else:
             now = _t.time()
         due = []
+        cur_timers = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        cur_pending = []
         for t in self.timers:
             at = int(t.get("at", 0))
             anchor = (self._t0 + self._armed_at.get(at, 0.0)
                       if self._t0 is not None else None)
-            if (at <= self.idx and at not in self._fired
-                    and anchor is not None
-                    and now >= anchor + float(t.get("sec", 0))):
-                due.append(t)
+            if at <= self.idx and at not in self._fired and anchor is not None:
+                remain = anchor + float(t.get("sec", 0)) - now
+                if remain <= 0:
+                    due.append(t)
+                elif at == self.idx:
+                    cur_pending.append(remain)
         if due:
             msg += "有计时已过点还没播报——我马上看。"
+        elif cur_timers and not self.done:
+            if any(int(t.get("at", 0)) in self._fired for t in cur_timers):
+                msg += "本步计时已经响过了。"
+            elif cur_pending:
+                sec = max(1, int(math.ceil(min(cur_pending))))
+                msg += f"本步计时还有约{fmt_duration(sec)}。"
+            else:
+                msg += "本步计时还没开始，按「下一步」或重新开始计时。"
+        elif 1 <= self.idx <= n and not self.done:
+            msg += "这步没设计时，做完说「下一步」。"
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
@@ -982,7 +1008,10 @@ _CMD_WORDS = {
     "下一步": "next", "下一个": "next", "继续": "next", "开始": "next",
     "重复": "repeat", "再说一遍": "repeat", "没听清": "repeat",
     "状态": "status", "做到哪": "status", "到哪一步": "status",
-    "还要多久": "status",
+    "还要多久": "status", "然后呢": "status", "然后": "status",
+    "接下来呢": "status", "接下来": "status",
+    "接下来做什么": "status", "下一步做什么": "status",
+    "几步": "status", "总共几步": "status", "还有几步": "status",
 }
 _CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}

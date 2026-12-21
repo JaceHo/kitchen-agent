@@ -248,6 +248,42 @@ def _spoken_vocab() -> tuple[dict[str, str], set[str], int]:
     return vocab, singles, max_len
 
 
+def _extract_spoken_names(fragment: str) -> list[str]:
+    """从一段已确认是肯定语气的文本里扫描标准食材名（不猜未知词）。"""
+    vocab, singles, max_len = _spoken_vocab()
+    out: list[str] = []
+
+    def _push(name: str) -> None:
+        c = cooking._norm(name)
+        if c and c not in out:
+            out.append(c)
+
+    for seg in _split_spoken(fragment):
+        seg = seg.strip().lower()
+        if not seg:
+            continue
+        core = _strip_leads(seg)
+        if not core or _NEG_RE.match(core):
+            continue
+        if core in singles:
+            _push(core)
+            continue
+        i, n = 0, len(seg)
+        while i < n:
+            hit = None
+            for ln in range(min(max_len, n - i), 1, -1):
+                term = seg[i:i + ln]
+                if term in vocab:
+                    hit = (term, vocab[term])
+                    break
+            if hit:
+                _push(hit[1])
+                i += len(hit[0])
+            else:
+                i += 1
+    return out
+
+
 def parse_spoken_ingredients(text: str) -> list[str]:
     """解析随口说的食材：支持「还有西红柿、鸡蛋」「两个土豆和一点青菜」。
 
@@ -306,4 +342,40 @@ def parse_spoken_ingredients(text: str) -> list[str]:
                     i += 1
             # 段内没有任何词表命中：不猜（可能是闲聊/没听清）
             _ = matched_any
+    return out
+
+
+def parse_spoken_removals(text: str) -> list[str]:
+    """解析随口纠正里「没有/不要/去掉」的已知食材（标准名，去重保序）。
+
+    例：「没有西红柿和鸡蛋」→ ["西红柿", "鸡蛋"]；「西红柿没有了」→ ["西红柿"]；
+    「不要第一个」等非食材否定句返回 []，不猜、不影响选菜语义。
+    """
+    import re
+    global _NEG_RE, _NEG_TAIL_RE
+    if _NEG_RE is None:
+        _NEG_RE = re.compile(r"^(?:也|都|还)?(?:没有|没|不要|不用|不想|别|不)")
+    if _NEG_TAIL_RE is None:
+        _NEG_TAIL_RE = re.compile(r"(?:也|都|还)?(?:没有|没|没了|不要|不用)$")
+    out: list[str] = []
+    for clause in _split_clauses(text):
+        clause = clause.strip().lower()
+        if not clause:
+            continue
+        probe = _strip_leads(clause)
+        if not probe:
+            continue
+        rest = None
+        m = _NEG_RE.match(probe)
+        if m:
+            rest = probe[m.end():].strip(" 了呀啊吧呢哦的点儿")
+        else:
+            tm = _NEG_TAIL_RE.search(probe)
+            if tm:
+                rest = probe[:tm.start()].strip(" 了呀啊吧呢哦的点儿")
+        if not rest:
+            continue
+        for name in _extract_spoken_names(rest):
+            if name and name not in out:
+                out.append(name)
     return out
