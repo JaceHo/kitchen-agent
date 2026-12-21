@@ -24,6 +24,7 @@ import json
 import math
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterable
@@ -209,6 +210,9 @@ class PhotoInbox:
         self.events_path = self.root / "photo_events.jsonl"
         self.max_bytes = _safe_max_bytes(max_bytes)
         self.token = str(token or "")  # 非空则所有 HTTP 端点要求 X-Token 匹配
+        # 手机端同图并发上传/边传边收：查重 + 落盘 + 消费必须串行，否则多个
+        # 线程同时通过 _pending_hashes() 检查会把同一张图写成多份待收。
+        self._lock = threading.RLock()
         self.inbox_dir.mkdir(parents=True, exist_ok=True)
 
     def _consumed(self) -> set[str]:
@@ -258,7 +262,11 @@ class PhotoInbox:
         return rec
 
     def receive(self, data: bytes, name: str = "upload.jpg") -> dict:
-        """收一张图：验大小 → 验可解码 → 验后缀 → 按内容哈希去重落盘。"""
+        """收一张图（线程安全）：验大小 → 验可解码 → 验后缀 → 按内容哈希去重落盘。"""
+        with self._lock:
+            return self._receive_locked(data, name)
+
+    def _receive_locked(self, data: bytes, name: str = "upload.jpg") -> dict:
         if not isinstance(data, (bytes, bytearray)) or not data:
             return self._reject(name, "empty", "空数据")
         if len(data) > self.max_bytes:
@@ -304,7 +312,12 @@ class PhotoInbox:
 
         prepare=True 时统一过 camera.prepare_frame（EXIF 竖拍旋正 + ≤800px
         压缩 + 内容哈希缓存），与固定机位帧、dev 夹具图走同一入口。
+        与 receive() 共用锁：边传边收时不会把正在落盘的图漏掉或重复消费。
         """
+        with self._lock:
+            return self._collect_locked(prepare=prepare)
+
+    def _collect_locked(self, *, prepare: bool = True) -> list[str]:
         seen = self._consumed()
         fresh: list[tuple[str, Path]] = []
         for p in sorted(self.inbox_dir.glob("*")):
@@ -491,8 +504,20 @@ class PhotoInbox:
 
     def serve(self, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> None:
         """dev/本机上传端点；板上不走这里（见模块 docstring）。"""
-        from http.server import ThreadingHTTPServer
-        ThreadingHTTPServer((host, int(port)), self.handler()).serve_forever()
+        make_http_server(self, host=host, port=port).serve_forever()
+
+
+def make_http_server(inbox: PhotoInbox, *, host: str = "127.0.0.1",
+                     port: int = DEFAULT_PORT):
+    """构造收件箱 HTTP 服务：加大 listen backlog，避免手机多标签并发上传时
+    socketserver 默认 backlog=5 被占满 → 新连接在客户端写入阶段 broken pipe。"""
+    from http.server import ThreadingHTTPServer
+
+    class _InboxHTTPServer(ThreadingHTTPServer):
+        request_queue_size = 64
+        daemon_threads = True
+
+    return _InboxHTTPServer((host, int(port)), inbox.handler())
 
 
 def merge_uploads(inbox: PhotoInbox, base_ingredients: list[str], *,

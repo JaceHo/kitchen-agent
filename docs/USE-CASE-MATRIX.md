@@ -143,3 +143,69 @@ live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patro
 ```bash
 python3 -m pytest tests/test_ui_voice_omni_angles.py -q   # 7 例，约 7s
 ```
+
+## I · LAN 手机补拍冰箱/厨房柜 + 随口说食材 六角度（2026-12-21，dev mode）
+
+断言版：`tests/test_lan_fridge_voice_angles.py`（6 例，约 4.5s）。每个角度走
+真实 LAN HTTP（`0.0.0.0`、token、上传页/上传/状态/历史）+ 真实 `KitchenUI` 主循环
++ 真实口述解析，不是分模块单测：
+
+| 角度 | 类型 | 覆盖的用户现实 |
+|---|---|---|
+| A 空厨房开张 | 场景/故事 | 空厨房点「手机补图」→ 浏览器入口页真 HTTP 传冰箱+厨房柜两张图 → 随口补「还有鸡蛋、小葱」→ 点「收补图」按来源 phone 并池 → 确认推荐；上传/口述/合并事件按序落链 |
+| B 等图时先说话 | 用户时序 | 等补图期间先点「随口说」（「橱柜里没有面条，厨房柜里没有土豆，还有番茄和鸡蛋」别名+否定）→ 常驻监听再说「厨房柜里没有豆腐，还有青菜」→ 收补图后标准名合并，否定项不误入、来源 phone+voice 同行合并 |
+| C 多标签乱序 | 系统时序 | 无口令 401 不落盘；8 并发重复上传只收 1 张、7 个 duplicate；坏图 400 中文原因；超 12MB 413 中文原因（读尽包避免 broken pipe）；状态/历史诚实；消费幂等且消费后重传仍判 duplicate |
+| D 推荐后补拍 | 用户旅程 | 推荐已出后冰箱/厨房柜补拍到达 + 厨房闲聊：不静默改推荐、不自动收图；「改食材」→ 收补图 → 重确认才重算 |
+| E 做菜中干扰 | 厨房时序 | 做菜进行中手机又传图 + 随口「还有青菜」：步骤不跳、计时不乱、食材池不变，图留在收件箱待用户显式收 |
+| F 误识别纠错 | 纠错故事 | 手机误识别「青椒」+ 口述「豆腐」合并推荐；推荐后「改食材」点掉青椒重确认，推荐不再含青椒，来源账仍保留可恢复 |
+
+本轮实抓并修复的 3 个真缺口（均由刁钻角度触发）：
+1. **口述否定绕过**：`_SUBJECT_LEADS` 缺「橱柜/厨房柜/柜子」，导致「橱柜里没有面条」被当成肯定食材加入；
+   已补全主语头与「…里有/还有」引导词，否定分句正确跳过。
+2. **并发上传查重竞态**：`PhotoInbox.receive/collect` 无锁，手机多标签同时传同一张图会写多份待收；
+   已加 `RLock` 串行化 receive/collect（边传边收不漏不重）。
+3. **并发连接 backlog 溢出**：`ThreadingHTTPServer` 默认 `request_queue_size=5`，多标签并发上传时
+   新连接在客户端写入阶段 broken pipe；新增 `make_http_server()` 统一 `request_queue_size=64`、
+   `daemon_threads=True`，`serve()` 与测试/演示共用。
+
+真实浏览器联调（本机 ego-browser，`http://<LAN_IP>:<port>/?token=...`）：
+`setInputFiles` 选 fridge.jpg/cabinet.jpg → 点「上传照片」两次，均看到
+「上传成功，回板子点『收补图』」；服务器侧 `received=2, pending=2, upload_requests=1`，
+`collect()` 消费两张并走真实 `prepare_frame` 缓存。注：ego-browser 内对 `/status` 的
+页面 fetch 会被浏览器侧挂起（请求未到服务端），Python/HTTP 测试已覆盖 `/status` 正常 200。
+
+复跑：
+
+```bash
+python3 -m pytest tests/test_lan_fridge_voice_angles.py -q   # 6 例，约 4.5s
+```
+
+## H2 · 硬件声学回环六角度（2026-12-21，dev 真机 Mac mini）
+
+把「语音」从假文本注入换成真实物理链路，其余 AI 模型仍用确定性 mimic：
+
+```text
+say(Tingting) WAV ──▶ Mac mini Speakers ──空气──▶ UGREEN USB MIC-CM564 ──▶ SenseVoiceSmall ASR
+```
+
+真实：Mac mini 扬声器输出、USB 麦克风输入、SenseVoice 转写、`local_voice` 录音/播报路径；
+Mimic：VLM 识别、推荐 LLM、手机补图、MiniCPM-o（不烧远端模型）。缺设备/模型自动 skip，不伪装通过。
+
+| 角度 | 类型 | 刁钻用户现实 | 测试文件 `tests/test_hardware_dev_angles.py` |
+|---|---|---|---|
+| H1 随口说真麦口述 | 场景/故事 | 按「随口说」调真实 `LocalVoiceInput.listen`：USB 麦听到扬声器播的「还有西红柿、鸡蛋」→ 真 ASR → 食材池 → 确认 → mock 推荐 | `test_h1_real_usb_mic_manual_voice_adds_pool_then_mock_recommend` |
+| H2 计时到点撞上「下一步」 | 厨房时序 + 用户×系统时序 | 5s 计时到点与真 ASR「下一步」同轮到达：只响一次、步骤只进一次；每次板子播报前 pause 监听、尾音后 resume 防自听回环 | `test_h2_real_voice_next_step_races_cook_timer_and_guards_self_echo` |
+| H3 真 ASR 口误/否定/重复 | 用户时序 | 真声学「先别继续 / 还要多久 / 下一步 / 下一步」：不跳步、不误完成、重复被 deduped，第 2 步只播一次 | `test_h3_real_asr_negation_question_duplicate_do_not_skip_steps` |
+| H4 慢巡检中真语音切页 | 系统时序 | mock VLM 慢巡检占线程时：问 AI 被拦；真 ASR「菜谱模式」切页；后台危险告警语音/推送不丢、不改回页面 | `test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert` |
+| H5 多源食材池 + 做饭闲聊 | 用户旅程 | 相机 mock + 手机补图 mock + 真语音口述去重合并；确认后才推荐；做菜中真 ASR「还有牛肉」不得悄悄改食材池 | `test_h5_camera_phone_real_voice_pool_dedupe_and_cook_ambient_guard` |
+| H6 真扬声器播报中退出 | 系统时序/收尾 | Mac 扬声器正在真实播长句时连点退出：主循环 <2.2s 返回、丢弃未播 backlog、结束后 resume 监听 | `test_h6_exit_during_real_speaker_playback_drops_backlog_and_unblocks` |
+
+设备可覆盖：`KITCHEN_TEST_SPEAKER_DEVICE`（默认 `Mac mini Speakers`）、`KITCHEN_TEST_MIC_DEVICE`（默认 `UGREEN USB MIC-CM564`）；
+关闭硬件用例：`KITCHEN_TEST_HARDWARE=0`。运行时设备选择由 `KITCHEN_VOICE_OUTPUT_DEVICE` /
+`KITCHEN_VOICE_INPUT_DEVICE` 驱动（`scripts/dev_audio_loop.py` 用 `sounddevice` 显式路由，避免 afplay 跟随虚拟声卡）。
+
+复跑：
+
+```bash
+KITCHEN_ENV=dev python3 -m pytest tests/test_hardware_dev_angles.py -q   # 6 例，约 47s（真机）
+```
