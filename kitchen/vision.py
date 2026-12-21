@@ -7,8 +7,10 @@ CPM Harness 摄像头工具即可复用同一提示词与解析逻辑。
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -79,16 +81,50 @@ PROMPT = (
     "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空。"
 )
 
+def _safe_retry_count(raw, default: int = 1) -> int:
+    if isinstance(raw, bool):
+        return default
+    try:
+        n = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(0, min(4, n))
+
+
+def _safe_delay(raw, default: float = 0.4) -> float:
+    if isinstance(raw, bool):
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(v) or v < 0:
+        return default
+    return min(v, 5.0)
+
+
+def _retryable_error(exc: BaseException) -> bool:
+    """瞬时网络/服务端错误才重试：4xx（除 429）参数/鉴权错重试只会浪费。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        code = getattr(exc, "code", 0) or 0
+        return code == 429 or 500 <= int(code) < 600
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, OSError))
+
+
 def analyze_image(
     path: str,
     api: str | None = None,
     model: str | None = None,
     prompt: str = PROMPT,
     timeout: int = 120,
+    retries: int | None = 1,
+    retry_delay: float = 0.4,
 ) -> dict:
     """返回 {"scene":..., "hazards":[...], "normal":bool, "summary":...}。
 
     未显式传参时按 KITCHEN_ENV（dev/qa/prod）取 model.api_base / model.model。
+    retries：对断网/超时/429/5xx 做有界指数退避重试（默认 1 次）；4xx/坏响应
+    不重试。最终失败仍按「判定失败/未知」返回，由 patrol 转人工。
     """
     api = settings.chat_completions_url(api or settings.model_endpoint(DEFAULT_API))
     model = model or settings.get("model.model", DEFAULT_MODEL)
@@ -120,20 +156,34 @@ def analyze_image(
     # 交给 patrol 的 unknown-转人工降级，不把异常穿透到调用方。
     # 探针 M3：网关 HTTP 200 但 body 是错误对象/空 choices/message:null，
     # 旧实现 KeyError/IndexError/TypeError/AttributeError 直接穿透；一律按判定失败。
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            out = json.load(resp)
+    attempts = 1 + _safe_retry_count(retries, 1)
+    delay = _safe_delay(retry_delay, 0.4)
+    last_err: Exception | None = None
+    for i in range(attempts):
         try:
-            text = out["choices"][0]["message"]["content"]
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("响应 content 为空")
-        except (KeyError, IndexError, TypeError) as e:
-            raise ValueError(f"响应结构异常（{type(e).__name__}）") from e
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        print(f"[kitchen] 视觉请求失败：{type(e).__name__}: {e}", file=sys.stderr)
-        return {"scene": "", "hazards": [], "normal": False,
-                "summary": f"判定失败（{type(e).__name__}）", "confidence": "未知"}
-    return parse_verdict(text)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                out = json.load(resp)
+            try:
+                text = out["choices"][0]["message"]["content"]
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("响应 content 为空")
+            except (KeyError, IndexError, TypeError) as e:
+                raise ValueError(f"响应结构异常（{type(e).__name__}）") from e
+            return parse_verdict(text)
+        except Exception as e:  # noqa: BLE001 — 分类后决定重试或结构化降级
+            last_err = e
+            can_retry = (i < attempts - 1 and _retryable_error(e))
+            if can_retry:
+                backoff = min(2.0, delay * (2 ** i))
+                if backoff > 0:
+                    time.sleep(backoff)
+                continue
+            break
+    e = last_err or RuntimeError("unknown")
+    print(f"[kitchen] 视觉请求失败（{attempts} 次尝试内）：{type(e).__name__}: {e}",
+          file=sys.stderr)
+    return {"scene": "", "hazards": [], "normal": False,
+            "summary": f"判定失败（{type(e).__name__}）", "confidence": "未知"}
 
 
 def _normalize_verdict(d: dict) -> dict:

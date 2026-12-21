@@ -55,6 +55,8 @@ def main() -> int:
     args += ["--live-interval", os.environ.get("KITCHEN_LIVE_INTERVAL", "0.25")]
     if os.environ.get("KITCHEN_NO_VOICE_INPUT") == "1":
         args.append("--no-voice-input")
+    if os.environ.get("KITCHEN_NO_LOCAL_CV") == "1":
+        args.append("--no-local-cv")
     if os.environ.get("KITCHEN_NO_PUSH") == "1":
         args.append("--no-push")
     return board_run.main(args)

@@ -42,6 +42,9 @@
 
 - Harness 不可用（无 o5 权限等）→ 板上跑 PicoClaw（Sipeed Go 智能体，文本向，MCP/定时任务）；
 - 视觉判定始终走 API（MAP），断网时只保留本地状态机与屏幕告警，判定降级为 unknown 转人工。
+- 巡检同一轮的同一帧只送一次 VLM（三目标共用判定，避免 3× MAP 调用）；瞬时断网/超时/5xx/429 做有界退避重试（默认 1 次），4xx 与坏 body 不重试。
+- 板端预装 YOLO11 Pose 仅作本地「人在场」旁证（模型缺失/NPU 占用自动降级，不阻断巡检），灶台/水槽仍由云 VLM 判定；不并加载 SmolVLM/Qwen 本地大模型（官方 local_vlm/local_chat 需 4GB 内存版本并关 AI ISP，本板实测可见内存紧张）。
+- TTS 告警按「文本+模型」持久缓存（`~/.cache/kitchen-agent/tts`，默认 64 条有界、原子写、坏 WAV 丢弃重建）；合成失败/断网降级本地短提示音（仍失败才不记已执行）。
 
 ## 6. 板端适配层与 qa 部署（2026-12-20 松果CAM 实测）
 
@@ -73,6 +76,8 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
   避免 AX_POOL；全程写 `/maixapp/modelbest/run/busy`（只删自己的 pid）。
 - **语音**：MAP `/v1/audio/speech`（`VoxCPM2`）SSE `speech.audio.delta` base64 拼 WAV；
   播放必须 `aplay -q -D plughw:0,1`（默认设备在板上报 `audio open error`）。
+  `VoiceSink` 在 qa/prod 默认启用持久 TTS 缓存与本地提示音兜底（`KITCHEN_TTS_CACHE=off` /
+  `KITCHEN_TTS_FALLBACK_BEEP=0` 可显式关闭）；`make_sinks` 无需改调用方。
 - **屏幕**：`maix.display.Display()` + `image.Image.draw_string`，字体
   `/maixapp/share/font/SourceHanSansCN-Regular.otf`（同官方 MiniCPM-V 应用）。
   **launcher 运行中从 SSH 直跑会 `VO init failed`**（屏被 launcher 占）：经 launcher 启动

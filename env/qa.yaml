@@ -14,6 +14,9 @@ model:
   api_base: ${MAP_API_BASE}                  # 官方平台端点，环境变量注入，不入库
   model: ${MAP_MODEL}                        # 平台侧模型名
   max_image_side: 800
+local_cv:
+  person_model: ${KITCHEN_YOLO_POSE_MODEL:-/root/models/yolo11s_pose.mud}  # 预装 YOLO11 Pose，仅本地人在场旁证
+  fail_open: true                            # 模型缺失/NPU 占用时自动降级为不可用，不阻断巡检
 camera:
   kind: maix                                 # maix.camera.Camera（board.py，实测）
   width: 640
@@ -24,6 +27,8 @@ camera:
   close_before_call: true                    # 拍完先 close() 再请求模型，否则 AX_POOL（DEPLOY.md §2）
 sinks:
   voice: voxcpm2                             # MAP /v1/audio/speech SSE → aplay
+  tts_cache_dir: ${KITCHEN_TTS_CACHE:-~/.cache/kitchen-agent/tts}  # 持久缓存，断网/抖动不拖慢告警
+  tts_fallback_beep: true                    # TTS 失败时本地短提示音兜底（不开静默失败）
   audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
   push: wxpusher

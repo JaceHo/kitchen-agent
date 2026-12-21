@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from kitchen import board, settings, vision  # noqa: E402
+from kitchen import board, local_cv, settings, vision  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
 
@@ -129,6 +129,8 @@ def main(argv=None) -> int:
                     help="菜谱页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.25≈4fps；只喂预览不触发识别）")
     ap.add_argument("--no-voice-input", action="store_true",
                     help="关闭板载「随口说」语音输入（SenseVoice）")
+    ap.add_argument("--no-local-cv", action="store_true",
+                    help="关闭板端本地 YOLO/Pose 人在场旁证（失败时本就会自动降级）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
                     help="随口说录音时长秒（默认 4）")
     args = ap.parse_args(argv)
@@ -144,6 +146,11 @@ def main(argv=None) -> int:
     base_camera = board.BoardCamera()
     analyze_fn = vision.analyze_image
     sinks = make_sinks(args)
+    local_model = (os.environ.get("KITCHEN_YOLO_POSE_MODEL")
+                   or settings.get("local_cv.person_model", None))
+    local_probe_fn = local_cv.make_person_probe(
+        enabled=not args.no_local_cv and os.environ.get("KITCHEN_NO_LOCAL_CV") != "1",
+        model_path=local_model)
 
     if args.ui:
         from kitchen import board_ui
@@ -228,6 +235,7 @@ def main(argv=None) -> int:
                     on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
                     need_exit=need_exit,
                     snapshot_path=args.snapshot or None,
+                    local_probe_fn=local_probe_fn,
                     **upload_kwargs,
                 )
         finally:
@@ -251,7 +259,8 @@ def main(argv=None) -> int:
         while args.rounds == 0 or done < args.rounds:
             done += 1
             report = patrol(capture_fn, analyze_fn, sinks, log_path=log_path,
-                            targets=targets, state=state, mode=args.mode)
+                            targets=targets, state=state, mode=args.mode,
+                            local_probe_fn=local_probe_fn)
             nxt = report.pop("next_state", None)
             if nxt is not None:
                 state = nxt

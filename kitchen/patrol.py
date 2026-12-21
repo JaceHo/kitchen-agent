@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
@@ -136,25 +137,100 @@ def summarize(verdicts: list[dict]) -> str:
     return f"巡检发现 {len(bad)} 处需要留意：{items}。"
 
 
+def _frame_cache_key(frame):
+    """同轮同帧复用键：优先可访问路径（含 mtime/size，防同路径被覆盖），
+    非路径对象按对象身份。用于避免同一帧在巡检三目标里重复调云端 VLM。"""
+    if isinstance(frame, (str, os.PathLike)):
+        raw = os.fspath(frame)
+        if isinstance(raw, bytes):
+            raw = os.fsdecode(raw)
+        if raw:
+            try:
+                st = os.stat(raw)
+                return ("path", os.path.abspath(raw), st.st_mtime_ns, st.st_size)
+            except OSError:
+                return ("path", os.path.abspath(raw))
+    try:
+        return ("obj", id(frame))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _clean_local_cv(res) -> dict | None:
+    """把本地 YOLO/Pose 结果收窄成可落盘的小字典；坏返回直接忽略。"""
+    if not isinstance(res, dict):
+        return None
+    if not res.get("available"):
+        return {"available": False,
+                "error": str(res.get("error", "") or "local_cv_unavailable")[:120]}
+    present = res.get("person_present")
+    if not isinstance(present, bool):
+        return {"available": False, "error": "bad_person_present"}
+    cnt = res.get("person_count", 0)
+    if isinstance(cnt, bool):
+        cnt = 0
+    try:
+        cnt = max(0, min(50, int(cnt)))
+    except (TypeError, ValueError, OverflowError):
+        cnt = 0
+    return {
+        "available": True,
+        "person_present": present,
+        "person_count": cnt,
+        "max_person_score": round(_safe_score(res.get("max_person_score", 0.0)), 3),
+        "source": str(res.get("source", "local_yolo") or "local_yolo")[:24],
+        "model": str(res.get("model", "") or "")[:48],
+        "error": "",
+    }
+
+
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
            state: KitchenState | None = None, mode: str | None = None,
-           audio_events=None) -> dict:
+           audio_events=None, local_probe_fn=None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
     state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
     （见 state.py）；mode="away"|"home" 可切换全家模式。
+
+    降本/反脆弱：
+    - 同一轮里 capture_fn 返回同一帧路径时，analyze_fn 只调用一次并复用结果
+      （官方最佳实践「每轮单帧复用」；否则三目标会把同一张图送三次 MAP VLM）；
+    - local_probe_fn（可选，板端预装 YOLO11 Pose）只做本地「人在场」旁证：
+      VLM 漏字段/失败时兜底填入 person_present 并标注来源，冲突只记
+      local_person_conflict 不静默覆盖云判定；probe 异常绝不阻断巡检。
     """
     if targets is None:                 # 显式空列表是「没配点位」，不能偷偷跑默认三目标
         targets = KITCHEN_TARGETS
     verdicts = []
     ids: set[str] = set()
+    verdict_cache: dict = {}
+    local_cache: dict = {}
     for target in targets:
         tid, label = _target_meta(target)
         if tid:
             ids.add(tid)
+        frame = None
+        captured_frame = None
+        frame_key = None
         try:
             frame = capture_fn(target)
-            v = analyze_fn(frame)
+            captured_frame = frame
+            frame_key = _frame_cache_key(frame)
+            cached = verdict_cache.get(frame_key) if frame_key is not None else None
+            if cached is not None:
+                kind, val = cached
+                if kind == "err":
+                    raise val
+                v = val
+            else:
+                try:
+                    v = analyze_fn(frame)
+                except Exception as e:
+                    if frame_key is not None:
+                        verdict_cache[frame_key] = ("err", e)
+                    raise
+                if frame_key is not None:
+                    verdict_cache[frame_key] = ("ok", v)
             if not isinstance(v, dict):
                 # 适配层返回 None/列表等非 dict（探针 L6）：按判定失败转人工，不崩整轮
                 v = {"scene": "", "hazards": [], "normal": False,
@@ -171,10 +247,43 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 v["normal"] = _norm_flag(v.get("normal", True))
         except Exception as e:
             # 断网/服务抽风降级口径：判定失败 ≠ 放过——标 unknown、进人工队列（2026-12-18 探针 B 修）
-            frame = None
+            # 采集成功但判定失败时保留帧路径：给本地 YOLO 旁证与证据链留现场。
+            frame = captured_frame
             v = {"scene": "", "hazards": [], "normal": False,
                  "summary": f"采集/判定失败（{type(e).__name__}），转人工确认",
                  "_error": str(e)[:200]}
+        # 本地 YOLO/Pose 旁证：只对「人在场」目标跑一次；失败安全降级。
+        if tid == "person" and local_probe_fn is not None and frame is not None:
+            try:
+                lkey = frame_key
+                if lkey is not None and lkey in local_cache:
+                    lres = local_cache[lkey]
+                else:
+                    lres = local_probe_fn(frame)
+                    if lkey is not None:
+                        local_cache[lkey] = lres
+                cleaned = _clean_local_cv(lres)
+                if cleaned is not None:
+                    v["local_cv"] = cleaned
+                    if cleaned.get("available"):
+                        local_present = cleaned["person_present"]
+                        vlm_present = v.get("person_present")
+                        unknown_vlm = (
+                            bool(v.get("_error"))
+                            or v.get("confidence") == "未知"
+                            or str(v.get("summary", "") or "").startswith(
+                                ("判定失败", "解析失败", "JSON 损坏"))
+                        )
+                        if isinstance(vlm_present, bool):
+                            v["person_present_source"] = "vlm"
+                            if vlm_present != local_present:
+                                v["local_person_conflict"] = True
+                        elif unknown_vlm or "person_present" not in v:
+                            v["person_present"] = local_present
+                            v["person_present_source"] = "local_yolo"
+            except Exception as e:  # noqa: BLE001 — 本地旁证故障不能拦巡检
+                v["local_cv"] = {"available": False,
+                                 "error": f"{type(e).__name__}: {e}"[:120]}
         v["target_label"] = label
         v["target_id"] = tid
         v["position"] = "kitchen"

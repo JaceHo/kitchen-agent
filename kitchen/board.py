@@ -15,14 +15,19 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import os
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import wave
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
@@ -252,32 +257,242 @@ def play_wav(path: str | Path, *, device: str | None = None,
         return False
 
 
+def _is_wav_file(path: str | Path) -> bool:
+    """最小 WAV 校验：RIFF/WAVE 头 + 长度 >44；坏缓存不能拿去 aplay。"""
+    try:
+        p = Path(path)
+        if p.stat().st_size <= 44:
+            return False
+        with p.open("rb") as f:
+            head = f.read(12)
+        return len(head) == 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    except OSError:
+        return False
+
+
+def write_beep_wav(path: str | Path, *, sample_rate: int = 16000) -> str:
+    """生成不依赖网络的短提示音（两短音 880/1040Hz，约 0.3s）；用于 TTS 降级。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    frames = bytearray()
+    for freq, dur in ((880.0, 0.12), (0.0, 0.06), (1040.0, 0.12)):
+        n = max(1, int(sample_rate * dur))
+        for i in range(n):
+            val = int(0.26 * 32767 * math.sin(2 * math.pi * freq * i / sample_rate)) if freq else 0
+            frames += struct.pack("<h", val)
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(bytes(frames))
+    return str(p)
+
+
 class VoiceSink:
-    """voice_callout sink：VoxCPM2 合成 → aplay 播放；失败返回 False（动作不记已执行）。"""
+    """voice_callout sink：VoxCPM2 合成 → aplay 播放；失败返回 False（动作不记已执行）。
+
+    反脆弱（对齐官方最佳实践「告警不能赌网络」）：
+    - cache_dir 可选：按「文本+模型」哈希持久化 WAV，命中直接播，免重复 MAP 合成；
+      临时文件 + os.replace 原子落盘，坏 WAV 自动丢弃重试，容量有界（max_cache_files）；
+    - fallback_beep：合成/缓存失败时生成并播放本地短提示音（仍失败才返回 False），
+      断网也能让现场听到「有事发生」；默认关闭以保持旧调用/测试契约。
+    """
 
     def __init__(self, *, synth=synthesize_speech, player=play_wav,
-                 tmp_dir: str | None = None):
+                 tmp_dir: str | None = None, cache_dir: str | None = None,
+                 fallback_beep: bool = False, max_cache_files: int = 64,
+                 beep_writer=write_beep_wav):
         self._synth = synth
         self._player = player
         self._tmp_dir = tmp_dir
+        self.cache_dir = str(cache_dir) if cache_dir else None
+        self.fallback_beep = bool(fallback_beep)
+        try:
+            self.max_cache_files = max(1, int(max_cache_files))
+        except (TypeError, ValueError):
+            self.max_cache_files = 64
+        self._beep_writer = beep_writer
         self._seq = 0
+        self._lock = threading.Lock()
 
-    def __call__(self, msg: str) -> bool:
-        self._seq += 1
-        d = Path(self._tmp_dir) if self._tmp_dir else Path(tempfile.gettempdir())
-        out = d / f"kitchen_tts_{os.getpid()}_{self._seq}.wav"
+    def _next_seq(self) -> int:
+        with self._lock:
+            self._seq += 1
+            return self._seq
+
+    def _cache_path(self, msg: str) -> Path | None:
+        if not self.cache_dir:
+            return None
+        model = str(os.environ.get("VOXCPM_MODEL")
+                    or os.environ.get("KITCHEN_TTS_MODEL")
+                    or settings.get("voice.model", "") or "voxcpm2").strip()
+        key = hashlib.sha256(
+            f"v1\0{model}\0{str(msg)}".encode("utf-8", "ignore")
+        ).hexdigest()[:32]
+        return Path(self.cache_dir) / f"tts_{key}.wav"
+
+    def _prune_cache(self) -> None:
+        d = Path(self.cache_dir) if self.cache_dir else None
+        if d is None:
+            return
         try:
-            wav = self._synth(msg, out)
-        except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链
-            print(f"[kitchen] TTS 失败：{type(e).__name__}: {e}", file=sys.stderr)
+            files = sorted(d.glob("tts_*.wav"), key=lambda p: p.stat().st_mtime)
+            for p in files[:-self.max_cache_files]:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        except Exception:  # noqa: BLE001 — 清理失败不影响本次播报
+            pass
+
+    def _safe_play(self, path: str | Path) -> bool:
+        try:
+            return bool(self._player(str(path)))
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 播放异常：{type(e).__name__}: {e}", file=sys.stderr)
             return False
+
+    def _play_beep(self, seq: int) -> bool:
+        d = Path(self._tmp_dir) if self._tmp_dir else Path(tempfile.gettempdir())
+        out = d / f"kitchen_beep_{os.getpid()}_{seq}.wav"
         try:
-            return bool(self._player(wav))
+            d.mkdir(parents=True, exist_ok=True)
+            self._beep_writer(out)
+            ok = self._safe_play(out)
+            if ok:
+                print("[kitchen] TTS 降级：已播放本地提示音", file=sys.stderr)
+            return ok
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 本地提示音失败：{type(e).__name__}: {e}", file=sys.stderr)
+            return False
         finally:
             try:
-                Path(wav).unlink()
+                out.unlink()
             except OSError:
                 pass
+
+    def _store_cache(self, src: Path, dst: Path, seq: int) -> None:
+        """原子写入缓存：同目录临时文件写完再 os.replace，读者永远看不到半截 WAV。"""
+        if src.resolve() == dst.resolve():
+            return
+        tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{seq}.tmp")
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+        finally:
+            try:
+                if src.exists() and src != dst:
+                    src.unlink()
+            except OSError:
+                pass
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+
+    def __call__(self, msg: str) -> bool:
+        seq = self._next_seq()
+        cache_path: Path | None = None
+        raw_cache = self._cache_path(msg)
+        if raw_cache is not None:
+            try:
+                raw_cache.parent.mkdir(parents=True, exist_ok=True)
+                cache_path = raw_cache
+            except OSError as e:
+                print(f"[kitchen] TTS 缓存目录不可用，改直连合成：{type(e).__name__}: {e}",
+                      file=sys.stderr)
+        if cache_path is not None and cache_path.exists():
+            if _is_wav_file(cache_path):
+                return self._safe_play(cache_path)
+            try:
+                cache_path.unlink()             # 坏缓存丢弃，重新合成
+            except OSError:
+                pass
+        d = cache_path.parent if cache_path is not None else (
+            Path(self._tmp_dir) if self._tmp_dir else Path(tempfile.gettempdir()))
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        out = d / f"kitchen_tts_{os.getpid()}_{seq}.wav"
+        src: Path = out
+        try:
+            wav = self._synth(msg, out)
+            if wav:
+                src = Path(wav)
+        except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链
+            print(f"[kitchen] TTS 失败：{type(e).__name__}: {e}", file=sys.stderr)
+            for p in {out, src}:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+            return self._play_beep(seq) if self.fallback_beep else False
+        if cache_path is not None:
+            try:
+                if not _is_wav_file(src):
+                    raise ValueError("TTS 返回的不是有效 WAV")
+                self._store_cache(src, cache_path, seq)
+                self._prune_cache()
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] TTS 缓存落盘失败：{type(e).__name__}: {e}",
+                      file=sys.stderr)
+                for p in {out, src}:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                return self._play_beep(seq) if self.fallback_beep else False
+            return self._safe_play(cache_path)
+        try:
+            return self._safe_play(src)
+        finally:
+            for p in {out, src}:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+
+def _tts_cache_dir() -> str | None:
+    """TTS 缓存目录：显式 env/配置优先；qa/prod 默认持久缓存；关闭写 0/off。"""
+    raw = os.environ.get("KITCHEN_TTS_CACHE")
+    if raw is None:
+        raw = settings.get("sinks.tts_cache_dir", None)
+    if raw is None:
+        if settings.profile() in ("qa", "prod"):
+            return str(Path.home() / ".cache" / "kitchen-agent" / "tts")
+        return None
+    val = str(raw).strip()
+    if val.lower() in ("", "0", "off", "none", "false"):
+        return None
+    return str(Path(val).expanduser())
+
+
+def _tts_fallback_beep() -> bool:
+    raw = os.environ.get("KITCHEN_TTS_FALLBACK_BEEP")
+    if raw is not None:
+        return str(raw).strip().lower() not in ("0", "off", "false", "no", "")
+    cfg = settings.get("sinks.tts_fallback_beep", None)
+    if cfg is not None:
+        return bool(cfg)
+    return settings.profile() in ("qa", "prod")
+
+
+def make_voice_sink(*, tmp_dir: str | None = None, cache_dir: str | None = None,
+                    fallback_beep: bool | None = None):
+    """按环境选择 TTS sink：dev 本地 VoxCPM2；qa/prod 保持 MAP VoxCPM2。"""
+    try:
+        max_files = int(os.environ.get("KITCHEN_TTS_CACHE_MAX_FILES", "64") or 64)
+    except (TypeError, ValueError):
+        max_files = 64
+    return VoiceSink(
+        tmp_dir=tmp_dir,
+        cache_dir=cache_dir if cache_dir is not None else _tts_cache_dir(),
+        fallback_beep=(_tts_fallback_beep() if fallback_beep is None else bool(fallback_beep)),
+        max_cache_files=max_files,
+    )
 
 
 # ---------------------------------------------------------------- 推送 / sinks
@@ -303,7 +518,7 @@ def make_sinks(*, screen: BoardScreen | None = None,
                push: bool = True) -> dict[str, Callable[[str], object]]:
     """返回 actions.run 需要的 sink 表（缺硬件时保留 console 语义）。"""
     scr = screen if screen is not None else BoardScreen()
-    voc = voice if voice is not None else VoiceSink()
+    voc = voice if voice is not None else make_voice_sink()
 
     def screen_sink(msg: str) -> bool:
         print(f"<screen_alert> {msg}")

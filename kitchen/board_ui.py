@@ -917,7 +917,7 @@ class _RoundCapture:
 
 def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
                 log_fn: Callable[[str], None] = print):
-    voc = board.VoiceSink() if voice else None
+    voc = board.make_voice_sink() if voice else None
     sinks: dict[str, Callable[[str], object]] = {
         "screen_alert": ui.alert_sink,
         "manual_confirm": ui.alert_sink,
@@ -965,7 +965,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 frame_diff_threshold: float = 8.0,
                 voice_queue: "queue.Queue | None" = None,
                 watch_pause_fn: Callable[[], None] | None = None,
-                watch_resume_fn: Callable[[], None] | None = None) -> dict:
+                watch_resume_fn: Callable[[], None] | None = None,
+                local_probe_fn: Callable[[str], dict] | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -1416,7 +1417,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 try:
                     patrol_job["result"] = patrol(
                         cap, analyze_fn, _sinks, log_path=log_path,
-                        targets=targets, state=_state, mode=_mode)
+                        targets=targets, state=_state, mode=_mode,
+                        local_probe_fn=local_probe_fn)
                 except Exception as e:  # noqa: BLE001 — 巡检异常不能打崩 UI/预览
                     patrol_job["error"] = f"{type(e).__name__}: {e}"
 
