@@ -2026,14 +2026,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _speak("好嘞，回到巡检模式。我继续帮你看着灶台和水槽，有情况马上叫你。"
                    if changed else "我就在巡检模式呢，灶台和水槽都盯着。")
         else:
-            ui.set_notice("已切到菜谱模式 · 放食材到镜头下，或直接说" if changed
-                          else "已在菜谱模式 · 放食材到镜头下或直接说", seconds=4.0)
             handled = False
+            cooking = bool(ui.cook is not None and ui.cook_step)
             smart_start = (classify_intent(text) == "cook_start"
                            and any(k in str(text or "") for k in ("吃", "推荐")))
             if smart_start:
-                if ui.cook is not None and ui.cook_step:
-                    # 正在做菜：只答进度，不把当前菜/步骤重置掉
+                if cooking:
+                    # 正在做菜：只答进度，不把当前菜/步骤重置掉；屏上也继续显示做菜进度，
+                    # 不能被「已在菜谱模式」提示条遮住。
+                    ui.set_notice("", seconds=0)
                     out = ui.cook.handle("还要多久")
                     ui.recipe_status = str(out.get("voice") or "")[:44]
                     handled = True
@@ -2044,27 +2045,46 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     msg = (f"可以做{names}。说「第一个」或菜名，我直接开始做。"
                            if names else "说「第一个」或菜名就开始做。")
                     ui.recipe_status = f"可以做{names[:20]}" if names else "请说第几个或菜名"
+                    ui.set_notice("已进入菜谱模式 · 说「第一个」或菜名", seconds=4.0)
                     _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
                                      source=source)
                     _speak(msg)
                     handled = True
                 elif ui.pool_confirm and ui.pool.active_names():
                     # 语音「今天吃什么」= 明确确认当前食材池 → 直接出推荐，不绕过确认门
+                    ui.set_notice("", seconds=0)
                     _confirm_and_recommend(source="voice_mode", trigger_text=text)
                     handled = True
             if not handled:
-                if changed:
-                    if any(k in str(text or "") for k in ("吃", "推荐")):
-                        msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
-                               "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
-                    else:
-                        msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"
-                               "也可以直接跟我说还有哪些食材，或者点确认看推荐。")
-                    ui.recipe_status = "已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材"
+                if cooking:
+                    dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
+                    dname = (str(dish.get("name", "")) if isinstance(dish, dict)
+                             else "") or "这道菜"
+                    step = str(ui.cook_step or "")
+                    ui.set_notice(
+                        f"已回到菜谱模式 · 继续第{ui.cook.idx}步" if changed
+                        else f"就在菜谱模式 · 继续第{ui.cook.idx}步", seconds=4.0)
+                    ui.recipe_status = (f"{dname} · 第{ui.cook.idx}/"
+                                        f"{ui.cook_total}步")
+                    _speak(f"好嘞，回到菜谱模式。继续做{dname}，第{ui.cook.idx}步：{step}。"
+                           if changed else
+                           f"我们在菜谱模式呢，继续做{dname}，第{ui.cook.idx}步：{step}。")
                 else:
-                    msg = "我们在菜谱模式呢。把食材放镜头下，或者直接告诉我还有啥。"
-                    ui.recipe_status = "已在菜谱模式 · 放食材到镜头下或直接说"
-                _speak(msg)
+                    if changed:
+                        ui.set_notice("已切到菜谱模式 · 放食材到镜头下，或直接说",
+                                      seconds=4.0)
+                        if any(k in str(text or "") for k in ("吃", "推荐")):
+                            msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
+                                   "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
+                        else:
+                            msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"
+                                   "也可以直接跟我说还有哪些食材，或者点确认看推荐。")
+                        ui.recipe_status = "已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材"
+                    else:
+                        ui.set_notice("已在菜谱模式 · 放食材到镜头下或直接说", seconds=4.0)
+                        msg = "我们在菜谱模式呢。把食材放镜头下，或者直接告诉我还有啥。"
+                        ui.recipe_status = "已在菜谱模式 · 放食材到镜头下或直接说"
+                    _speak(msg)
         ui.voice_state = ""
         ui.render()
         if snapshot_path:

@@ -834,3 +834,553 @@ def test_c6_voice_change_dish_mid_cook_drops_old_timer_then_start_new(tmp_path, 
     assert any(r["kind"] == "cook" and r["action"] == "start"
                and "计时菜B" in r["title"] and r["meta"].get("via") == "voice"
                for r in rows), rows
+
+# ══════════════════════════════════════════════════════════════════════
+# D1-D6 · 第二轮当前用户刁钻角度（模式切换社交反馈/做菜中插话/口误/
+# 计时承诺/Omni 掉线恢复/巡检 only-output 与回菜谱续做）
+# ══════════════════════════════════════════════════════════════════════
+def _canvas_text(ui) -> str:
+    disp = getattr(ui, "_disp", None)
+    last = getattr(disp, "last", None) if disp is not None else None
+    return "".join(str(t[2]) for t in (getattr(last, "texts", None) or []))
+
+
+def test_d1_real_voice_mode_switch_has_synced_speech_and_screen_notice(
+        tmp_path, acoustic):
+    to_recipe = acoustic.roundtrip("今晚吃什么", tag="d1_recipe")
+    to_patrol = acoustic.roundtrip("开始巡检", tag="d1_patrol")
+    assert classify_mode_command(to_recipe["text"]) == "recipe", to_recipe
+    assert classify_mode_command(to_patrol["text"]) == "patrol", to_patrol
+
+    ui, _touch = _make_ui()
+    ui.page = "patrol"
+    q: queue.Queue = queue.Queue()
+    spoken: list[str] = []
+    track = {"stage": 0, "t0": time.time(), "step_at": 0.0}
+
+    def live():
+        st = track["stage"]
+        if st == 0 and time.time() - track["t0"] >= 0.2:
+            q.put(to_recipe["text"])
+            track["stage"] = 1
+        elif (st == 1 and ui.page == "recipe"
+              and any("已进入菜谱模式" in s for s in spoken)):
+            track["recipe_notice"] = ui.notice
+            track["recipe_canvas"] = _canvas_text(ui)
+            track["recipe_spoken"] = list(spoken)
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and time.time() - track["step_at"] >= 0.35:
+            q.put(to_patrol["text"])
+            track["stage"] = 3
+        elif (st == 3 and ui.page == "patrol"
+              and any("回到巡检模式" in s for s in spoken)):
+            track["patrol_notice"] = ui.notice
+            track["patrol_canvas"] = _canvas_text(ui)
+            track["patrol_spoken"] = list(spoken)
+            track["step_at"] = time.time()
+            track["stage"] = 4
+        elif st == 4 and time.time() - track["step_at"] >= 0.35:
+            # 已在巡检模式又喊一次：也要有自然确认与屏显，不静默/不误清状态
+            q.put(to_patrol["text"])
+            track["stage"] = 5
+        elif (st == 5 and any("我就在巡检模式呢" in s for s in spoken)):
+            track["same_notice"] = ui.notice
+            track["same_canvas"] = _canvas_text(ui)
+            track["step_at"] = time.time()
+            track["stage"] = 6
+        elif st == 6 and time.time() - track["step_at"] >= 0.35:
+            track["stage"] = 7
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 25.0 or track["stage"] == 7
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    assert track["stage"] == 7, track
+    assert ui.page == "patrol"
+    assert ui.cook is None and not ui.dishes and ui.pool.all_names() == []
+
+    rec = "".join(track["recipe_spoken"])
+    assert "已进入菜谱模式" in rec and "做啥" in rec and "食材" in rec, rec
+    assert "已切到菜谱模式" in track["recipe_notice"]
+    assert "已切到菜谱模式" in track["recipe_canvas"]
+    assert "镜头" in track["recipe_canvas"]
+
+    pat = "".join(track["patrol_spoken"])
+    assert "回到巡检模式" in pat and "灶台" in pat and "水槽" in pat, pat
+    assert "已回到巡检模式" in track["patrol_notice"]
+    assert "已回到巡检模式" in track["patrol_canvas"]
+
+    assert "我就在巡检模式呢" in "".join(spoken)
+    assert "就在巡检模式" in track["same_notice"]
+    assert "就在巡检模式" in track["same_canvas"]
+
+    ev = _events(tmp_path)
+    modes = [e for e in ev if e["event"] == "voice_mode_switch"]
+    assert [(m.get("target"), m.get("changed"), m.get("from_page")) for m in modes] == [
+        ("recipe", True, "patrol"),
+        ("patrol", True, "recipe"),
+        ("patrol", False, "patrol"),
+    ], modes
+
+
+def test_d2_cooking_tonight_eat_reports_progress_without_resetting_step_or_timer(
+        tmp_path, acoustic):
+    ask = acoustic.roundtrip("今晚吃什么", tag="d2_ask")
+    assert classify_mode_command(ask["text"]) == "recipe", ask
+
+    ui, touch = _make_ui()
+    _recipe_ready(ui, [dict(DISH_TIMER_A)])
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    q: queue.Queue = queue.Queue()
+    spoken: list[str] = []
+    track = {"stage": 0, "t0": time.time(), "sent_at": 0.0,
+             "fired_at": 0.0, "step_at": 0.0}
+
+    def live():
+        st = track["stage"]
+        if st == 0 and ui.cook is not None and ui.cook.idx == 1:
+            track["sent_at"] = time.time()
+            q.put(ask["text"])
+            track["stage"] = 1
+        elif (st == 1 and any("做到第1步" in s and "下锅" in s for s in spoken)):
+            track["notice_after_ask"] = ui.notice
+            track["canvas_after_ask"] = _canvas_text(ui)
+            track["recipe_status_after_ask"] = ui.recipe_status
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and any("计时到了" in s for s in spoken):
+            track["fired_at"] = time.time()
+            track["step_at"] = time.time()
+            track["stage"] = 3
+        elif st == 3 and time.time() - track["step_at"] >= 0.5:
+            track["stage"] = 4
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 20.0 or track["stage"] == 4
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    assert track["stage"] == 4, track
+    assert ui.page == "recipe"
+    assert ui.cook is not None and ui.cook.idx == 1 and ui.cook_step == "下锅"
+    assert ui.cook._fired == {1}
+    assert "做到第1步" in track["recipe_status_after_ask"] \
+        and "下锅" in track["recipe_status_after_ask"]
+    assert track["notice_after_ask"] == "", \
+        f"做菜中问「今晚吃什么」不该被模式提示条遮住：{track['notice_after_ask']}"
+    assert "菜谱模式" not in track["canvas_after_ask"], track["canvas_after_ask"]
+    assert "做到第1步" in track["canvas_after_ask"], track["canvas_after_ask"]
+    timer_msgs = [s for s in spoken if "计时到了" in s]
+    assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], spoken
+    assert 1.5 <= track["fired_at"] - track["sent_at"] <= 3.2, track
+    ev = _events(tmp_path)
+    modes = [e for e in ev if e["event"] == "voice_mode_switch"]
+    assert len(modes) == 1 and modes[0].get("changed") is False \
+        and modes[0].get("target") == "recipe", modes
+    timer_events = [e for e in ev if e["event"] == "cook_timer"]
+    assert len(timer_events) == 1 and timer_events[0]["fired"] == [1], timer_events
+    starts = [e for e in ev if e["event"] == "recipe_start"]
+    assert len(starts) == 1, f"点开始教学仅一次 recipe_start，插话不得再开做：{starts}"
+    assert not any(e["event"] == "voice_cook_cmd" for e in ev)
+
+
+def test_d3_reject_and_out_of_range_choice_never_start_then_ordinal_starts(
+        tmp_path, acoustic):
+    reject = acoustic.roundtrip("不要第一个", tag="d3_reject")
+    third = acoustic.roundtrip("第三个", tag="d3_third")
+    first = acoustic.roundtrip("第一个", tag="d3_first")
+    names = [DISH_TOMATO_TOFU["name"], DISH_TOFU["name"]]
+    assert classify_recipe_choice(reject["text"], names) == ("reject", 0), reject
+    assert classify_recipe_choice(third["text"], names) == ("choose", 2), third
+    assert classify_recipe_choice(first["text"], names) == ("choose", 0), first
+
+    ui, _touch = _make_ui()
+    _recipe_ready(ui, [dict(DISH_TOMATO_TOFU), dict(DISH_TOFU)], ingredients=["鸡蛋"])
+    q: queue.Queue = queue.Queue()
+    spoken: list[str] = []
+    track = {"stage": 0, "t0": time.time(), "step_at": 0.0}
+
+    def has_event(name):
+        return any(e["event"] == name for e in _events(tmp_path))
+
+    def live():
+        st = track["stage"]
+        if st == 0 and time.time() - track["t0"] >= 0.15:
+            q.put(reject["text"])
+            track["stage"] = 1
+        elif (st == 1 and has_event("voice_select_rejected")
+              and any("不做" in s and DISH_TOMATO_TOFU["name"] in s for s in spoken)):
+            track["cook_after_reject"] = ui.cook is not None
+            track["idx_after_reject"] = ui.dish_idx
+            track["confirmed_after_reject"] = ui.recipe_confirmed
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and time.time() - track["step_at"] >= 0.3:
+            q.put(third["text"])
+            track["stage"] = 3
+        elif (st == 3 and has_event("voice_select_out_of_range")
+              and any("只有 2 道菜" in s for s in spoken)):
+            track["cook_after_oor"] = ui.cook is not None
+            track["idx_after_oor"] = ui.dish_idx
+            track["step_at"] = time.time()
+            track["stage"] = 4
+        elif st == 4 and time.time() - track["step_at"] >= 0.3:
+            q.put(first["text"])
+            track["stage"] = 5
+        elif (st == 5 and ui.cook is not None and ui.cook.idx == 1
+              and has_event("voice_select")):
+            track["selected"] = ui.dishes[ui.dish_idx]["name"]
+            track["step"] = ui.cook_step
+            track["step_at"] = time.time()
+            track["stage"] = 6
+        elif st == 6 and time.time() - track["step_at"] >= 0.45:
+            track["stage"] = 7
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 20.0 or track["stage"] == 7
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    assert track["stage"] == 7, track
+    assert track["cook_after_reject"] is False
+    assert track["idx_after_reject"] == 0
+    assert track["confirmed_after_reject"] is True
+    assert track["cook_after_oor"] is False
+    assert track["idx_after_oor"] == 0
+    assert track["selected"] == DISH_TOMATO_TOFU["name"]
+    assert track["step"] == "西红柿切块"
+    assert ui.cook is not None and ui.cook.idx == 1
+
+    ev = _events(tmp_path)
+    rejected = [e for e in ev if e["event"] == "voice_select_rejected"]
+    assert len(rejected) == 1 and rejected[0].get("idx") == 0 \
+        and rejected[0].get("dish") == DISH_TOMATO_TOFU["name"], rejected
+    oor = [e for e in ev if e["event"] == "voice_select_out_of_range"]
+    assert len(oor) == 1 and oor[0].get("count") == 2 and oor[0].get("text") == third["text"], oor
+    selects = [e for e in ev if e["event"] == "voice_select"]
+    assert len(selects) == 1 and selects[0].get("dish") == DISH_TOMATO_TOFU["name"] \
+        and selects[0].get("idx") == 0, selects
+    starts = [e for e in ev if e["event"] == "recipe_start"]
+    assert len(starts) == 1 and starts[0].get("via") == "voice", starts
+
+    audit_path = tmp_path / "audit.jsonl"
+    assert audit_mod.verify_audit_chain(audit_path)["ok"]
+    rows = audit_mod.read_audit(audit_path)
+    choose_rows = [r for r in rows if r["kind"] == "select"
+                   and r["action"] == "choose"]
+    start_rows = [r for r in rows if r["kind"] == "cook"
+                  and r["action"] == "start"]
+    assert len(choose_rows) == 1 and len(start_rows) == 1
+    assert choose_rows[0]["meta"].get("dish") == DISH_TOMATO_TOFU["name"]
+    assert start_rows[0]["meta"].get("via") == "voice"
+
+
+def test_d4_status_and_repeat_do_not_postpone_timer_or_change_step(
+        tmp_path, acoustic):
+    status = acoustic.roundtrip("做到哪一步了", tag="d4_status")
+    repeat = acoustic.roundtrip("重复", tag="d4_repeat")
+    from kitchen.cooking import parse_command
+    assert parse_command(status["text"])[0] == "status", status
+    assert parse_command(repeat["text"])[0] == "repeat", repeat
+
+    ui, touch = _make_ui()
+    _recipe_ready(ui, [dict(DISH_TIMER_A)])
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    q: queue.Queue = queue.Queue()
+    spoken: list[tuple[float, str]] = []
+    track = {"stage": 0, "t0": time.time(), "queued_at": 0.0,
+             "fired_at": 0.0, "step_at": 0.0}
+
+    def callout(msg):
+        spoken.append((time.time(), msg))
+
+    def live():
+        st = track["stage"]
+        if st == 0 and ui.cook is not None and ui.cook.idx == 1:
+            track["t0_clock"] = ui.cook._t0
+            track["queued_at"] = time.time()
+            q.put(status["text"])
+            q.put(repeat["text"])
+            track["stage"] = 1
+        elif st == 1 and any("计时到了" in s for _, s in spoken):
+            track["fired_at"] = time.time()
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and time.time() - track["step_at"] >= 0.7:
+            track["stage"] = 3
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 20.0 or track["stage"] == 3
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": callout, "log_only": lambda m: None},
+        ),
+    )
+    assert track["stage"] == 3, track
+    msgs = [s for _, s in spoken]
+    assert any("做到第1步" in s and "下锅" in s and "本步计时还有约" in s
+               for s in msgs), msgs
+    assert any("重复一遍：第1步，下锅" in s for s in msgs), msgs
+    timer_msgs = [s for s in msgs if "计时到了" in s]
+    assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], msgs
+    assert 1.6 <= track["fired_at"] - track["queued_at"] <= 3.2, track
+    assert ui.cook is not None and ui.cook.idx == 1 and ui.cook_step == "下锅"
+    assert ui.cook._fired == {1}
+    assert ui.cook._t0 == track["t0_clock"], "问进度/重复不得重置计时起点"
+    ev = _events(tmp_path)
+    cmds = [e for e in ev if e["event"] == "voice_cook_cmd"]
+    assert [e["text"] for e in cmds] == [status["text"], repeat["text"]], cmds
+    assert not any(e.get("deduped") for e in cmds), cmds
+    timer_events = [e for e in ev if e["event"] == "cook_timer"]
+    assert len(timer_events) == 1 and timer_events[0]["fired"] == [1], timer_events
+
+
+def test_d5_omni_backend_error_clears_stale_voice_and_restores_timer_once(
+        tmp_path, acoustic):
+    nxt = acoustic.roundtrip("下一步", tag="d5_next")
+    patrol = acoustic.roundtrip("开始巡检", tag="d5_patrol")
+    assert "下一步" in nxt["text"], nxt
+    assert classify_mode_command(patrol["text"]) == "patrol", patrol
+
+    ui, touch = _make_ui()
+    _recipe_ready(ui, [dict(DISH_TIMER_A)])
+    ui.omni_available = True
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    q: queue.Queue = queue.Queue()
+    spoken: list[str] = []
+    stops: list[str] = []
+    omni = {"ctx": None, "sid": 81}
+    track = {"stage": 0, "t0": time.time(), "active_at": 0.0,
+             "error_emit_at": 0.0, "timer_at": 0.0, "next_sent_at": 0.0,
+             "step_at": 0.0}
+
+    def start_fn(ctx):
+        omni["ctx"] = ctx
+        ctx["on_event"](omni["sid"], "ready", {})
+        ctx["on_event"](omni["sid"], "text",
+                        {"text": "在做第1步，先下锅，约还要两分钟。"})
+        return {"ok": True, "mode": "inline", "session_id": omni["sid"]}
+
+    def stop_fn():
+        stops.append(ui.omni_state)
+
+    def live():
+        st = track["stage"]
+        if st == 0 and ui.cook is not None and ui.cook.idx == 1 \
+                and len(spoken) >= 1:
+            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            track["stage"] = 1
+        elif st == 1 and ui.omni_state == "active" and ui.omni_reply:
+            track["active_at"] = time.time()
+            # Omni 占着全屏/扬声器时计时已过点：先让它在会话期间忍住
+            if ui.cook is not None:
+                ui.cook._t0 = time.time() - 10.0
+            q.put(nxt["text"])
+            q.put(patrol["text"])
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and time.time() - track["step_at"] >= 0.35:
+            ev = _events(tmp_path)
+            track["stale_cmds"] = sum(
+                1 for e in ev if e["event"] == "voice_cook_cmd")
+            track["stale_modes"] = sum(
+                1 for e in ev if e["event"] == "voice_mode_switch")
+            track["timer_during_omni"] = any("计时到了" in s for s in spoken)
+            track["error_emit_at"] = time.time()
+            omni["ctx"]["on_event"](omni["sid"], "error",
+                                    {"error": "mock_omni_disconnected"})
+            track["stage"] = 3
+        elif st == 3 and not ui.omni_state:
+            track["exit_at"] = time.time()
+            track["omni_status_after_error"] = ui.omni_status
+            track["step_at"] = time.time()
+            track["stage"] = 4
+        elif st == 4 and any("计时到了" in s for s in spoken):
+            track["timer_at"] = time.time()
+            track["step_at"] = time.time()
+            track["stage"] = 5
+        elif st == 5 and time.time() - track["step_at"] >= 0.4:
+            q.put(nxt["text"])
+            track["next_sent_at"] = time.time()
+            track["stage"] = 6
+        elif st == 6 and ui.cook is not None and ui.cook.idx == 2:
+            track["step_at"] = time.time()
+            track["stage"] = 7
+        elif st == 7 and time.time() - track["step_at"] >= 0.45:
+            track["stage"] = 8
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 25.0 or track["stage"] == 8
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+            omni_start_fn=start_fn, omni_stop_fn=stop_fn,
+        ),
+    )
+    assert track["stage"] == 8, track
+    assert track["stale_cmds"] == 0 and track["stale_modes"] == 0
+    assert not track["timer_during_omni"], "Omni 活跃期间不得抢答计时"
+    assert track["timer_at"] >= track["error_emit_at"], track
+    assert "实时问答失败" in track["omni_status_after_error"]
+    assert ui.page == "recipe" and not ui.omni_state
+    assert ui.cook is not None and ui.cook.idx == 2 and ui.cook_step == "炒匀"
+    assert not ui.cook.done
+    timer_msgs = [s for s in spoken if "计时到了" in s]
+    assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], spoken
+    ev = _events(tmp_path)
+    names = [e["event"] for e in ev]
+    for need in ("omni_start", "omni_ready", "omni_text", "omni_error"):
+        assert need in names, names
+    assert not any(e["event"] == "voice_mode_switch" for e in ev)
+    cmds = [e["text"] for e in ev if e["event"] == "voice_cook_cmd"]
+    assert cmds == [nxt["text"]], f"旧语音必须被丢弃，掉线后只认新「下一步」：{cmds}"
+    timer_events = [e for e in ev if e["event"] == "cook_timer"]
+    assert len(timer_events) == 1 and timer_events[0]["fired"] == [1], timer_events
+
+
+def test_d6_patrol_is_only_output_and_voice_return_resumes_cooking_step(
+        tmp_path, acoustic):
+    to_patrol = acoustic.roundtrip("开始巡检", tag="d6_patrol")
+    rogue = acoustic.roundtrip("下一步", tag="d6_rogue")
+    to_recipe = acoustic.roundtrip("菜谱模式", tag="d6_recipe")
+    nxt = acoustic.roundtrip("下一步", tag="d6_next")
+    assert classify_mode_command(to_patrol["text"]) == "patrol", to_patrol
+    assert classify_mode_command(to_recipe["text"]) == "recipe", to_recipe
+    assert "下一步" in rogue["text"] and "下一步" in nxt["text"]
+
+    dish = dict(DISH_TIMER_A)
+    dish["timers"] = [{"at": 1, "sec": 3, "say": "该翻面了"}]
+    ui, touch = _make_ui()
+    _recipe_ready(ui, [dish])
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    q: queue.Queue = queue.Queue()
+    spoken: list[str] = []
+    track = {"stage": 0, "t0": time.time(), "step_at": 0.0,
+             "page_at_timer": ""}
+
+    def has_event(name, **match):
+        return any(e["event"] == name and all(
+            e.get(k) == v for k, v in match.items()) for e in _events(tmp_path))
+
+    def live():
+        st = track["stage"]
+        if st == 0 and ui.cook is not None and ui.cook.idx == 1:
+            track["step_at"] = time.time()
+            q.put(to_patrol["text"])
+            track["stage"] = 1
+        elif (st == 1 and ui.page == "patrol"
+              and has_event("voice_mode_switch", target="patrol")):
+            track["step_at"] = time.time()
+            track["stage"] = 2
+        elif st == 2 and time.time() - track["step_at"] >= 0.15:
+            q.put(rogue["text"])
+            track["stage"] = 3
+        elif (st == 3 and has_event("voice_heard", text=rogue["text"])
+              and time.time() - track["step_at"] >= 0.45):
+            ev = _events(tmp_path)
+            track["rogue_cmds"] = sum(
+                1 for e in ev if e["event"] == "voice_cook_cmd")
+            track["rogue_step_ok"] = (ui.cook is not None
+                                      and ui.cook.idx == 1
+                                      and ui.cook_step == "下锅")
+            track["stage"] = 4
+        elif st == 4 and any("计时到了" in s for s in spoken):
+            track["page_at_timer"] = ui.page
+            track["timer_seen_at"] = time.time()
+            track["step_at"] = time.time()
+            track["stage"] = 5
+        elif st == 5 and time.time() - track["step_at"] >= 0.35:
+            q.put(to_recipe["text"])
+            track["stage"] = 6
+        elif (st == 6 and ui.page == "recipe"
+              and any("继续做计时回锅肉" in s for s in spoken)):
+            track["notice_after_return"] = ui.notice
+            track["canvas_after_return"] = _canvas_text(ui)
+            track["spoken_after_return"] = list(spoken)
+            track["step_at"] = time.time()
+            track["stage"] = 7
+        elif st == 7 and time.time() - track["step_at"] >= 0.4:
+            q.put(nxt["text"])
+            track["next_sent_at"] = time.time()
+            track["stage"] = 8
+        elif st == 8 and ui.cook is not None and ui.cook.idx == 2:
+            track["step_at"] = time.time()
+            track["stage"] = 9
+        elif st == 9 and time.time() - track["step_at"] >= 0.45:
+            track["stage"] = 10
+        return None
+
+    def done():
+        return time.time() - track["t0"] > 25.0 or track["stage"] == 10
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    assert track["stage"] == 10, track
+    assert track["page_at_timer"] == "patrol"
+    assert track["rogue_cmds"] == 0, "巡检页 only-output：非模式口令不得执行/记 cook cmd"
+    assert track["rogue_step_ok"], "巡检页听到下一步也不能推进做菜步骤"
+    assert "已回到菜谱模式" in track["notice_after_return"]
+    assert "继续第1步" in track["notice_after_return"]
+    assert "已回到菜谱模式" in track["canvas_after_return"]
+    assert "继续第1步" in track["canvas_after_return"]
+    assert "放食材到镜头下" not in track["canvas_after_return"]
+    ret = "".join(track["spoken_after_return"])
+    assert "继续做计时回锅肉" in ret and "第1步：下锅" in ret, ret
+    assert ui.page == "recipe"
+    assert ui.cook is not None and ui.cook.idx == 2 and ui.cook_step == "炒匀"
+    timer_msgs = [s for s in spoken if "计时到了" in s]
+    assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], spoken
+    ev = _events(tmp_path)
+    modes = [e for e in ev if e["event"] == "voice_mode_switch"]
+    assert [(m["target"], m["changed"]) for m in modes] == [
+        ("patrol", True), ("recipe", True)], modes
+    assert any(e["event"] == "voice_heard" and e.get("text") == rogue["text"]
+               and e.get("source") == "ambient" for e in ev), ev
+    cmds = [e["text"] for e in ev if e["event"] == "voice_cook_cmd"]
+    assert cmds == [nxt["text"]], cmds
+    timer_events = [e for e in ev if e["event"] == "cook_timer"]
+    assert len(timer_events) == 1 and timer_events[0]["fired"] == [1], timer_events
+    audit_path = tmp_path / "audit.jsonl"
+    assert audit_mod.verify_audit_chain(audit_path)["ok"]
+    rows = audit_mod.read_audit(audit_path)
+    assert any(r["kind"] == "cook" and r["action"] == "step"
+               and r["meta"].get("text") == nxt["text"] for r in rows), rows

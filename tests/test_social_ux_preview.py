@@ -183,3 +183,61 @@ def test_qa_camera_warmup_and_realtime_default_are_short():
     cfg = yaml.safe_load((ROOT / "env" / "qa.yaml").read_text(encoding="utf-8"))
     assert float(cfg["camera"].get("warmup_sec", 0)) <= 0.8
     assert board.RealtimeCamera().warmup_sec <= 0.8
+
+def _cook_ready_ui(tmp_path):
+    ui = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["鸡蛋"], "camera")
+    ui.set_dishes([{
+        "name": "计时回锅肉", "mins": 8, "needs": ["鸡蛋"], "missing": [],
+        "steps": ["下锅", "炒匀", "装盘"],
+    }], "")
+    ui.recipe_confirmed = True
+    ui.cook_next()
+    assert ui.cook is not None and ui.cook.idx == 1
+    return ui
+
+
+def test_cooking_tonight_eat_answers_progress_not_mode_notice(tmp_path):
+    ui = _cook_ready_ui(tmp_path)
+    spoken = []
+    q = queue.Queue()
+    q.put("今晚吃什么？")
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(), live_interval=0,
+    )
+    assert ui.cook is not None and ui.cook.idx == 1
+    assert "做到第1步" in ui.recipe_status and "下锅" in ui.recipe_status
+    assert ui.notice == "", "做菜中问今晚吃什么不得被模式提示条遮住"
+    rendered = "".join(t[2] for t in ui._disp.last.texts)
+    assert "菜谱模式" not in rendered
+    assert "做到第1步" in rendered
+
+
+def test_voice_return_to_recipe_while_cooking_says_continue_step(tmp_path):
+    ui = _cook_ready_ui(tmp_path)
+    ui.page = "patrol"
+    spoken = []
+    q = queue.Queue()
+    q.put("菜谱模式")
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(), live_interval=0,
+    )
+    assert ui.page == "recipe"
+    assert ui.cook is not None and ui.cook.idx == 1
+    assert "已回到菜谱模式" in ui.notice and "继续第1步" in ui.notice
+    joined = "".join(spoken)
+    assert "继续做计时回锅肉" in joined and "第1步：下锅" in joined, spoken
+    rendered = "".join(t[2] for t in ui._disp.last.texts)
+    assert "继续第1步" in rendered
+    assert "放食材到镜头下" not in rendered
