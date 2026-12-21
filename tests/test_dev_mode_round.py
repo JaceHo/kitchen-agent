@@ -121,7 +121,8 @@ def test_a4_parse_failure_is_unknown_manual_not_silent(tmp_path, raw, summary):
     assert calls["push"] == [] and calls["voice_callout"] == []
     for ev in read_events(log):
         assert "判定失败转人工" in ev["hazard"] and ev["confidence"] == "未知"
-        assert ev["actions"] == ["log_only"]
+        # 未知不是低分可忽略：上屏 + 人工确认（不能只落日志）
+        assert ev["actions"] == ["screen_alert", "manual_confirm"]
     assert verify_chain(log)["ok"] is True
 
 
@@ -379,10 +380,11 @@ def test_e1_chain_replay_briefing_reconcile(tmp_path):
     quiet = {k: (lambda m: None) for k in DEFAULT_SINKS}
     rows = replay(log, sinks=quiet, verbose=False)
     assert len(rows) == 5
-    assert [r["tier"] for r in rows] == ["low", "high", "high", "low", "low"]
+    assert [r["tier"] for r in rows] == ["low", "high", "high", "low", "unknown"]
     assert rows[1]["executed"] == ACTIONS["high"]
     assert rows[2]["executed"] == ACTIONS["high"]
-    assert all(r["executed"] == ["log_only"] for r in (rows[0], rows[3], rows[4]))
+    assert all(r["executed"] == ["log_only"] for r in (rows[0], rows[3]))
+    assert rows[4]["executed"] == ["screen_alert", "manual_confirm"]
 
     s = daily_summary(str(log))
     assert s["total"] == 5 and s["high"] == 2

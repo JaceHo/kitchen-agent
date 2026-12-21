@@ -39,13 +39,20 @@ def tier_of(score) -> str:
 ACTIONS = {
     "high": ["screen_alert", "voice_callout", "push"],
     "mid": ["screen_alert", "manual_confirm"],
+    # 未知不是低分可忽略：模型失败/结构损坏时必须上屏并进人工确认，
+    # 与 mid 同处置，但单独列键避免污染分数分级表。
+    "unknown": ["screen_alert", "manual_confirm"],
     "low": ["log_only"],
 }
 
 
 def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
     """按事件分数选择动作并执行；返回实际执行的动作列表。"""
-    todo = ACTIONS[tier_of(getattr(event, "score", 0.0))]
+    conf = str(getattr(event, "confidence", "") or "").strip().lower()
+    if conf in ("未知", "unknown"):
+        todo = ACTIONS["unknown"]
+    else:
+        todo = ACTIONS[tier_of(getattr(event, "score", 0.0))]
     done = []
     for name in todo:
         fn = sinks.get(name)

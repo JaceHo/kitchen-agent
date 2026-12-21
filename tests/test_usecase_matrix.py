@@ -323,6 +323,27 @@ def test_E_unknown_frame_degrades_to_manual_not_safe(tmp_path):
     assert verify_chain(log)["ok"]
 
 
+def test_E_unknown_with_state_never_reports_safe_and_requests_manual(tmp_path):
+    """断网 + 状态机：无任何有效视觉证据时整体 risk 必须是 unknown，
+    不能因旧热度=0 被风险函数算成 safe；未知事件要真的屏显+人工确认。"""
+    log = tmp_path / "offline_state.jsonl"
+
+    def fail(frame):
+        return {"scene": "", "hazards": [], "normal": False,
+                "summary": "判定失败（URLError）", "confidence": "未知"}
+
+    sinks, calls = _spy_sinks()
+    rep = patrol(lambda t: f"{t['id']}.jpg", fail, sinks, log_path=str(log),
+                 targets=[KITCHEN_TARGETS[0], KITCHEN_TARGETS[2]],
+                 state=KitchenState(mode="away"))
+    assert rep["risk"] == "unknown"
+    rows = [json.loads(x) for x in log.read_text().splitlines()]
+    assert rows and all("转人工" in r["hazard"] for r in rows)
+    assert all(set(r["actions"]) == {"screen_alert", "manual_confirm"} for r in rows)
+    assert {name for name, _ in calls} == {"screen_alert", "manual_confirm"}
+    assert verify_chain(log)["ok"]
+
+
 def test_E_concurrent_patrol_appends_keep_chain_valid(tmp_path):
     log = tmp_path / "concurrent.jsonl"
 

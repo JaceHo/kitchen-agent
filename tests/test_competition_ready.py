@@ -56,7 +56,8 @@ def test_c1_golden_path_end_to_end_evidence(tmp_path):
     assert r["failure"]["risk"] == "unknown"
     fe = r["failure"]["event"]
     assert fe and "判定失败转人工" in fe["hazard"]
-    assert fe["confidence"] == "未知" and fe["actions"] == ["log_only"]
+    assert fe["confidence"] == "未知"
+    assert fe["actions"] == ["screen_alert", "manual_confirm"]
     # 折返：恢复 safe + 不再重复推送 + 链上有「风险解除」
     assert r["return"]["risk"] == "safe" and r["return"]["push_calls"] == 0
     assert any("风险解除" in e["hazard"] for e in r["events"])

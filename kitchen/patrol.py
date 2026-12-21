@@ -17,7 +17,7 @@ import time
 from .actions import run
 from .events import Event
 from .perception import fuse, to_state_inputs
-from .state import KitchenState, RISK_TO_TIER, risk_level, update_state
+from .state import KitchenState, risk_level, update_state
 
 
 def _append_quiet(log_path: str | None, ev: Event) -> None:
@@ -202,6 +202,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     if targets is None:                 # 显式空列表是「没配点位」，不能偷偷跑默认三目标
         targets = KITCHEN_TARGETS
     verdicts = []
+    unknown_labels: list[str] = []
     ids: set[str] = set()
     verdict_cache: dict = {}
     local_cache: dict = {}
@@ -319,6 +320,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                    or v.get("confidence") == "未知"
                    or summary_s.startswith(("判定失败", "解析失败", "JSON 损坏")))
         if unknown:
+            unknown_labels.append(label)
             top = {"item": f"{label}判定失败转人工",
                     "confidence": "未知", "score": 0}
         elif v.get("normal", True) is not False:
@@ -367,7 +369,14 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         report["fused"] = fused
         prev_risk = getattr(state, "last_risk", "safe")
         new_state = update_state(state, stove_hot, present, ts=now, mode=mode)
-        report["risk"] = risk_level(new_state, ts=now)
+        computed_risk = risk_level(new_state, ts=now)
+        # 任一目标判定失败/unknown 时，状态机不能把“没有证据”包装成 safe：
+        # 若时序状态机本身没算出 warn/danger，则整体风险如实报 unknown。
+        # （warn/danger 已在处置链上，不被 unknown 掩盖。）
+        if unknown_labels and computed_risk == "safe":
+            report["risk"] = "unknown"
+        else:
+            report["risk"] = computed_risk
         new_state.last_risk = report["risk"]
         report["state"] = {"mode": new_state.mode,
                            "stove_hot": round(new_state.stove_hot, 3),
@@ -377,7 +386,9 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 否则「风险等级」只是报告字段、没有任何告警落地（J2 旅程修）。
         # 告警边缘触发（2026-12-18 探针 W1）：风险等级不变时不重复上链，
         # 否则持续 danger 每轮一条 push/语音 → 告警轰炸；级别跃变才响。
-        if (RISK_TO_TIER.get(report["risk"]) != "low"
+        # unknown 已由上面的单目标 unknown 事件完成屏显+人工确认，这里只对
+        # 状态机真实算出的 warn/danger 做跃变升级，避免同轮重复告警。
+        if (report["risk"] in ("warn", "danger")
                 and report["risk"] != prev_risk):
             where = "离家" if new_state.mode == "away" else "家中"
             ev = Event(ts=now, source="patrol", position="kitchen",

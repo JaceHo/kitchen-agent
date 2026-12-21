@@ -63,7 +63,10 @@ def replay(log_path: str | Path, sinks: dict | None = None,
         if not isinstance(e, dict):
             continue
         ev = _row_to_event(e)
-        planned = ACTIONS[tier_of(getattr(ev, "score", 0.0))]
+        conf = str(getattr(ev, "confidence", "") or "").strip().lower()
+        unknown_conf = conf in ("未知", "unknown")
+        tier = "unknown" if unknown_conf else tier_of(getattr(ev, "score", 0.0))
+        planned = ACTIONS.get(tier, ACTIONS[tier_of(getattr(ev, "score", 0.0))])
         done = run(ev, sinks)
         row = {
             "ts": ev.ts,
@@ -71,7 +74,7 @@ def replay(log_path: str | Path, sinks: dict | None = None,
             "position": ev.position,
             "hazard": ev.hazard,
             "score": ev.score,
-            "tier": tier_of(ev.score),
+            "tier": tier,
             "planned": planned,
             "executed": done,
             "hash": ev.hash[:12],
