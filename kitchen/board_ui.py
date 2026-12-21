@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -1500,18 +1501,60 @@ class _RoundCapture:
         return self.frame
 
 
+def _voice_callout_for_mode(fn: Callable, msg: str, mode: str | None = None):
+    """调用播报 sink；支持音色模式的 sink 显式传 mode，旧测试桩保持单参。"""
+    if mode is not None and getattr(fn, "accepts_mode", False):
+        return fn(msg, mode=mode)
+    return fn(msg)
+
+
+def _pin_voice_mode(fn: Callable, mode: str) -> Callable:
+    """把播报 sink 固定为某模式音色（如巡检后台告警永远男声，不随页面漂移）。"""
+    if not callable(fn) or not getattr(fn, "accepts_mode", False):
+        return fn
+
+    def pinned(msg: str):
+        return fn(msg, mode=mode)
+
+    return pinned
+
+
+def _callable_takes_mode(fn: Callable) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "mode" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
                 log_fn: Callable[[str], None] | None = None):
+    from . import voice_profiles
     if log_fn is None:
         # 板端 nohup/重定向到文件时也要即时看到 <voice_callout>，便于核对是否真的走 TTS
         log_fn = lambda msg: print(msg, flush=True)  # noqa: E731
     voc = board.make_voice_sink() if voice else None
+
+    def voice_callout(msg: str, *, mode: str | None = None) -> bool:
+        resolved = voice_profiles.normalize_voice_mode(
+            mode if mode is not None else getattr(ui, "page", "patrol"))
+        log_fn(f"<voice_callout> {msg}")
+        if voc is None:
+            return True
+        profile = voice_profiles.voice_profile(resolved)
+        log_fn(f"<voice_profile> {profile.mode} · {profile.id} · {profile.label}")
+        if isinstance(voc, board.VoiceSink) or _callable_takes_mode(voc):
+            return bool(voc(msg, mode=resolved))
+        return bool(voc(msg))
+
+    voice_callout.accepts_mode = True  # type: ignore[attr-defined]
+
     sinks: dict[str, Callable[[str], object]] = {
         "screen_alert": ui.alert_sink,
         "manual_confirm": ui.alert_sink,
         "log_only": lambda msg: log_fn(f"<log_only> {msg}"),
-        "voice_callout": (lambda msg: (log_fn(f"<voice_callout> {msg}"), bool(voc(msg)))[1])
-        if voc is not None else (lambda msg: (log_fn(f"<voice_callout> {msg}"), True)[1]),
+        "voice_callout": voice_callout,
     }
     if push:
         sinks["push"] = board.make_push_sink()
@@ -1616,9 +1659,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     if voice_callout is not None:
         def _voice_out_loop() -> None:
             while True:
-                msg = voice_out_q.get()
-                if msg is None:
+                item = voice_out_q.get()
+                if item is None:
                     return
+                msg, mode = item if isinstance(item, tuple) else (item, None)
                 # 播报期间暂停常驻监听：否则麦克风会把板子自己的 TTS 当成用户语音
                 # （实测会转出「请还有哪些食材？」并盖住用户下一句口令）。
                 if callable(watch_pause_fn):
@@ -1627,7 +1671,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     except Exception:
                         pass
                 try:
-                    voice_callout(msg)
+                    _voice_callout_for_mode(voice_callout, msg, mode)
                 except Exception as e:  # noqa: BLE001 — 播报失败不中断 UI/对讲
                     print(f"[kitchen] 语音播报失败：{type(e).__name__}: {e}",
                           file=__import__("sys").stderr)
@@ -1643,10 +1687,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         voice_out_thread.start()
     prev_voice_out = getattr(ui, "voice_out", None)
 
-    def _speak(msg: str) -> None:
+    def _speak(msg: str, mode: str | None = None) -> None:
         text = str(msg or "").strip()
         if callable(voice_callout) and text:
-            voice_out_q.put(text)
+            # 在入队时捕获当前模式（切页/口令提示按目标模式选音色）；
+            # 队列异步播报期间页面再变也不会串音色。
+            resolved = mode if mode is not None else (
+                "recipe" if getattr(ui, "page", "patrol") == "recipe" else "patrol")
+            voice_out_q.put((text, resolved))
 
     ui.voice_out = _speak
 
@@ -2544,6 +2592,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 wsinks["screen_alert"] = _queue_alert
             if "manual_confirm" in wsinks:
                 wsinks["manual_confirm"] = _queue_alert
+            # 巡检告警是安全播报：固定男声，即使巡检返回时用户已切到菜谱页
+            if "voice_callout" in wsinks:
+                wsinks["voice_callout"] = _pin_voice_mode(
+                    wsinks["voice_callout"], "patrol")
 
             def _run_patrol(_state=spawn_state, _mode=spawn_mode, _sinks=wsinks):
                 try:

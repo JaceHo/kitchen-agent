@@ -26,6 +26,17 @@ voice:
   voxcpm2_dir: ${KITCHEN_VOXCPM2_DIR:-~/code/ai/voxcpm2}
   timesteps: 4                 # dev 速度优先；质量可调到 6–10
   device: auto                 # Apple Silicon 优先 mps，失败可显式 cpu
+  profiles:                    # VoxCPM2 Voice Design 文本前缀（官方括号描述语法）
+    patrol:
+      id: patrol_male_steady
+      label: 沉稳男声
+      gender: male
+      instruction: "(沉稳可靠的成年男声，声音低沉清晰，语速适中)"
+    recipe:
+      id: recipe_female_warm
+      label: 亲切女声
+      gender: female
+      instruction: "(温柔亲切的成年女声，声音清晰明亮，语气自然温暖，语速适中)"
 omni:
   # Mac 本机 MiniCPM-o 4.5：misc_service/dev.sh omni 拉起 llama-omni-server :19080；
   # 主链路按需自动拉起（退出释放），qa/prod 不受影响。

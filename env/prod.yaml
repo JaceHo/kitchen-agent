@@ -26,6 +26,20 @@ model:
   api_base: ${MAP_API_BASE}
   model: ${MAP_MODEL}
   max_image_side: 800
+voice:
+  # 评审演示冻结音色：巡检男声 / 菜谱女声，走 MAP VoxCPM2 Voice Design 前缀
+  model: ${VOXCPM_MODEL:-VoxCPM2}
+  profiles:
+    patrol:
+      id: patrol_male_steady
+      label: 沉稳男声
+      gender: male
+      instruction: "(沉稳可靠的成年男声，声音低沉清晰，语速适中)"
+    recipe:
+      id: recipe_female_warm
+      label: 亲切女声
+      gender: female
+      instruction: "(温柔亲切的成年女声，声音清晰明亮，语气自然温暖，语速适中)"
 omni:
   enabled: ${KITCHEN_OMNI:-true}             # 评审演示可关闭：KITCHEN_NO_OMNI=1
   model: ${KITCHEN_OMNI_MODEL:-MiniCPM-o-4.5-Realtime}

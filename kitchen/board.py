@@ -346,15 +346,19 @@ class VoiceSink:
             self._seq += 1
             return self._seq
 
-    def _cache_path(self, msg: str) -> Path | None:
+    def _cache_path(self, msg: str, profile=None) -> Path | None:
         if not self.cache_dir:
             return None
         model = str(os.environ.get("VOXCPM_MODEL")
                     or os.environ.get("KITCHEN_TTS_MODEL")
                     or settings.get("voice.model", "") or "voxcpm2").strip()
-        key = hashlib.sha256(
-            f"v1\0{model}\0{str(msg)}".encode("utf-8", "ignore")
-        ).hexdigest()[:32]
+        if profile is not None:
+            # 音色属于缓存身份：同一文本巡检男声/菜谱女声不能互相复用
+            material = (f"v2\0{model}\0{profile.id}\0"
+                        f"{profile.instruction}\0{str(msg)}")
+        else:
+            material = f"v1\0{model}\0{str(msg)}"
+        key = hashlib.sha256(material.encode("utf-8", "ignore")).hexdigest()[:32]
         return Path(self.cache_dir) / f"tts_{key}.wav"
 
     def _prune_cache(self) -> None:
@@ -417,10 +421,21 @@ class VoiceSink:
             except OSError:
                 pass
 
-    def __call__(self, msg: str) -> bool:
+    def __call__(self, msg: str, *, mode: str | None = None) -> bool:
+        """播报一条文本。
+
+        mode 省略时保持旧行为（原样合成，兼容既有调用/测试）；传入 patrol/recipe
+        时按 voice_profiles 加上 VoxCPM2 音色设计前缀，并按音色隔离缓存。
+        """
+        profile = None
+        synth_text = str(msg)
+        if mode is not None:
+            from . import voice_profiles
+            profile = voice_profiles.voice_profile(mode)
+            synth_text = voice_profiles.apply_voice_instruction(msg, profile.mode)
         seq = self._next_seq()
         cache_path: Path | None = None
-        raw_cache = self._cache_path(msg)
+        raw_cache = self._cache_path(msg, profile=profile)
         if raw_cache is not None:
             try:
                 raw_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -444,7 +459,7 @@ class VoiceSink:
         out = d / f"kitchen_tts_{os.getpid()}_{seq}.wav"
         src: Path = out
         try:
-            wav = self._synth(msg, out)
+            wav = self._synth(synth_text, out)
             if wav:
                 src = Path(wav)
         except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链
@@ -558,6 +573,9 @@ def make_sinks(*, screen: BoardScreen | None = None,
 
     def voice_sink(msg: str) -> bool:
         print(f"<voice_callout> {msg}")
+        if isinstance(voc, VoiceSink):
+            # 巡检/告警永远使用沉稳男声（与当前 UI 页面无关）
+            return bool(voc(msg, mode="patrol"))
         return bool(voc(msg))
 
     def manual_sink(msg: str) -> bool:

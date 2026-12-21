@@ -45,6 +45,20 @@ sinks:
   audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
   push: wxpusher
+voice:
+  # MAP VoxCPM2 同款 Voice Design 文本前缀；巡检男声 / 菜谱女声
+  model: VoxCPM2
+  profiles:
+    patrol:
+      id: patrol_male_steady
+      label: 沉稳男声
+      gender: male
+      instruction: "(沉稳可靠的成年男声，声音低沉清晰，语速适中)"
+    recipe:
+      id: recipe_female_warm
+      label: 亲切女声
+      gender: female
+      instruction: "(温柔亲切的成年女声，声音清晰明亮，语气自然温暖，语速适中)"
 notify:
   channel: serverchan
 log: ./data/events.jsonl                     # 正式证据链（须 NTP 同步后开写）
