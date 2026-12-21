@@ -26,7 +26,11 @@ export DEV_MODEL=MiniCPM-V-4.7-1B
 KITCHEN_ENV=dev python3 scripts/verify_env.py dev
 ```
 
-- Mac 本机语音（dev）：模型在 `~/code/ai/sensevoice/`（SenseVoiceSmall ONNX）与 `~/code/ai/voxcpm2/`，独立 venv `~/code/ai/voice-venv/`；系统 Python 通过常驻 worker 子进程调用，避免重复加载 VoxCPM2。自检与用法：
+- Mac 本机模型服务（dev，仅 `KITCHEN_ENV=dev`）：统一入口 `./misc_service/dev.sh <voice|omni> {prepare|start|stop|restart|status|env|logs}`；旧 `./scripts/voice_dev.sh` 仍兼容转发到 `misc_service/dev.sh voice`。qa/prod 直接返回码 2。
+  - `voice`：模型在 `~/code/ai/sensevoice/`（SenseVoiceSmall ONNX）与 `~/code/ai/voxcpm2/`，独立 venv `~/code/ai/voice-venv/`；系统 Python 通过常驻 worker 子进程调用，避免重复加载 VoxCPM2。
+  - `omni`：MiniCPM-o 4.5 GGUF 在 `~/code/ai/minicpm-o-4.5/`，llama.cpp-omni 引擎在 `~/code/ai/llama.cpp-omni/`（默认 `127.0.0.1:19080`，仅 dev 本机模型测试）；`omni prepare` / `omni start` / `omni smoke` 见 `misc_service/README.md`。
+
+  语音自检与用法：
 
 ```bash
 python3 -m kitchen.local_voice status

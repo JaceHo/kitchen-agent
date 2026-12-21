@@ -13,7 +13,7 @@ HTTP 仅绑定 127.0.0.1：
   POST /shutdown                  优雅停止
 
 常驻进程启动后预加载两个 worker，避免每次调用重复加载 VoxCPM2（首载约 20–30s）。
-生命周期由 scripts/voice_dev.sh（prepare/start/stop/restart/env/status）管理。
+生命周期由 misc_service/dev.sh voice（或兼容入口 scripts/voice_dev.sh）管理。
 """
 from __future__ import annotations
 

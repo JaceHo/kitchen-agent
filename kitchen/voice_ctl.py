@@ -94,7 +94,7 @@ def _port() -> int:
 def _ensure_dev_env() -> bool:
     raw = (os.environ.get("KITCHEN_ENV") or "dev").strip().lower()
     if raw not in ("", "dev"):
-        print(f"voice_dev 仅支持 dev 模式（当前 KITCHEN_ENV={raw}）；"
+        print(f"misc_service/dev.sh voice 仅支持 dev 模式（当前 KITCHEN_ENV={raw}）；"
               "qa/prod 走板端 SenseVoice + MAP API，不启动 Mac 本机模型",
               file=sys.stderr)
         return False
@@ -395,7 +395,7 @@ def cmd_start(_args) -> int:
     tts_ok, tts_detail = lv.voxcpm2_status(cfg)
     if not (asr_ok and tts_ok):
         print(f"[start] 模型未就绪：ASR={asr_detail}；TTS={tts_detail}\n"
-              "  请先运行：scripts/voice_dev.sh prepare", file=sys.stderr)
+              "  请先运行：misc_service/dev.sh voice prepare", file=sys.stderr)
         return 1
 
     state = _read_state()
@@ -415,7 +415,7 @@ def cmd_start(_args) -> int:
         if ok:
             print(f"[start] 已在运行 pid={old_pid} url={url}", flush=True)
             return 0
-        print(f"[start] 已有进程未就绪：{note}；可先运行 scripts/voice_dev.sh restart",
+        print(f"[start] 已有进程未就绪：{note}；可先运行 misc_service/dev.sh voice restart",
               file=sys.stderr)
         return 1
     if old_pid or state:
