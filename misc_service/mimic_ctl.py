@@ -99,10 +99,12 @@ def cmd_test(args) -> int:
     base_env["KITCHEN_ENV"] = "dev"
     base_env["KITCHEN_DEV_MIMIC"] = "full"
     if rest:
-        svc = os.environ.get("KITCHEN_TEST_SERVICES", "vlm")
+        # 单次自定义 pytest：默认 auto（conftest + pytest_plan 按选择智能拉起，
+        # 纯单测零服务 / 指定 voice|omni 用例只起对应服务）；显式 KITCHEN_TEST_SERVICES 仍优先。
+        svc = os.environ.get("KITCHEN_TEST_SERVICES", "auto")
         base_env["KITCHEN_TEST_SERVICES"] = svc
         base_env.setdefault("KITCHEN_TEST_AUTOSTART", "1")
-        print(f"[mimic] services={svc} · 全 mimic 环境已套用", flush=True)
+        print(f"[mimic] services={svc} · 全 mimic 环境已套用（智能按需）", flush=True)
         return _run_pytest(base_env, [*rest, "--no-header", "-p", "no:cacheprovider"])
     rc = 0
     for svc, expr, label in PHASES:

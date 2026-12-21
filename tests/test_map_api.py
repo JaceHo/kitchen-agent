@@ -182,7 +182,8 @@ def test_dev_verify_env_accepts_map_override_and_normalizes_models_url():
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        env = dict(os.environ, KITCHEN_ENV="dev",
+        # 云模型 mimic 显式覆盖：退出默认全 mimic 守卫（否则 audit 会按本机 :8081 判 FAIL）
+        env = dict(os.environ, KITCHEN_ENV="dev", KITCHEN_DEV_MIMIC="0",
                    DEV_MODEL_API=f"http://127.0.0.1:{port}/v1",
                    DEV_MODEL="MiniCPM-V-4.7-1B", MAP_API_KEY="sk-dev-test")
         r = subprocess.run([sys.executable, "scripts/verify_env.py", "dev"],

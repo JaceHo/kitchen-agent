@@ -15,7 +15,7 @@ dev 模式下的测试 / 本地运行会自动拉起需要的服务，结束后�
 
 | 入口 | 自动拉起的服务 | 何时释放 |
 |---|---|---|
-| `pytest tests/ ...`（直接跑） | `KITCHEN_TEST_SERVICES`，默认 `vlm`（收集前拉起，LIVE 用例可跑；结束时只停自己拉起的） | pytest 结束 / 进程退出 |
+| `pytest tests/ ...`（直接跑，dev 默认全 mimic） | 智能 `auto`：整目录/LIVE 文件收集前预拉 `vlm`；`test_dev_mimic_full.py` 按用例名只拉起需要的 `voice`/`vlm`/`omni`；纯单测零服务。显式 `KITCHEN_TEST_SERVICES` 可整场预拉 | 每个用例结束释放用例级服务；pytest 结束释放预拉服务 |
 | `./misc_service/dev.sh test [pytest 参数]` | `KITCHEN_DEV_TEST_SERVICES`，默认 `vlm` | pytest 结束 |
 | `./misc_service/dev.sh mimic test` | 分阶段串行 `vlm`→`voice`→`omni`（全 mimic env） | 每阶段 pytest 结束 |
 | `./scripts/dev_setup.sh --mimic` | 同 `mimic test` | 每阶段 pytest 结束 |
@@ -41,6 +41,7 @@ dev 模式下的测试 / 本地运行会自动拉起需要的服务，结束后�
 - 全 mimic 下 `KITCHEN_VOICE_TTS_PRELOAD=0`、`KITCHEN_VOXCPM_DEVICE=cpu`：voice 服务只预加载 ASR，首个 `/tts/speak` 才按需加载 VoxCPM2（避免 24GB 同机挤爆）；普通 dev 不设该变量时仍启动即预加载 ASR/TTS。
 - 真实 VoxCPM2 合成默认不在自动回归里跑；需要时 `KITCHEN_TEST_LIVE_TTS=1 ./misc_service/dev.sh mimic test tests/test_dev_mimic_full.py -k voxcpm2_live`（首载约 158s + 生成约 34s，约 11GB 内存）。
 
+- 普通 dev `pytest` 默认 `KITCHEN_DEV_MIMIC=full`（本机模型+虚拟设备+清云凭据）；显式退出全 mimic：`KITCHEN_DEV_MIMIC=0`。
 - 关闭自动启停：`KITCHEN_DEV_AUTOSTART=0`（pytest 也可用 `KITCHEN_TEST_AUTOSTART=0`；voice 还可用 `KITCHEN_VOICE_AUTOSTART=0`）。
 - 保留本次自动拉起的服务：`KITCHEN_DEV_KEEP_SERVICES=1` 或 `run/test --keep`（仅排障）。
 - 扩展测试自动拉起全套本机模型：`KITCHEN_TEST_SERVICES="vlm voice omni"`（omni 约 8+GB，24GB 机器建议别与 voice+VLM 同时常驻；按测试需要分开跑）。

@@ -713,8 +713,9 @@ def test_realtime_camera_latest_jpeg_returns_copy_or_none():
 
 def test_omni_config_from_settings_qa_profile(monkeypatch):
     monkeypatch.setenv("KITCHEN_ENV", "qa")
-    monkeypatch.delenv("KITCHEN_OMNI_MODEL", raising=False)
-    monkeypatch.delenv("KITCHEN_OMNI_URL", raising=False)
+    # dev pytest 默认套全 mimic env；qa 用例必须清掉本机 omni 覆盖（含 protocol=local）
+    for key in ("KITCHEN_OMNI_MODEL", "KITCHEN_OMNI_URL", "KITCHEN_OMNI_PROTOCOL"):
+        monkeypatch.delenv(key, raising=False)
     cfg = omni_realtime.OmniConfig.from_settings("qa")
     assert cfg.enabled is True
     assert cfg.model == "MiniCPM-o-4.5-Realtime"

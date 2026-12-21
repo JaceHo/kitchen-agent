@@ -18,7 +18,7 @@
 
 - **dev 自动启停**：测试 / 本地运行会自动拉起所需 Mac 本机模型服务，用完后只释放「本次拉起」的服务
   （已在运行的外部服务只复用、不接管）。
-  - `pytest tests/`：收集前自动拉 `vlm`（`:8081`，LIVE 冒烟可跑），结束自动 stop；`KITCHEN_TEST_SERVICES` 可加 `voice`/`omni`。
+  - `pytest tests/`（普通 pytest，dev 默认即**全 mimic**）：自动套本机模型+虚拟设备 env；服务智能按需（`auto`）——整目录/含 `:8081` LIVE 探测的测试才在收集前预拉 `vlm`，`test_dev_mimic_full.py` 按用例名只拉对应 `voice`/`vlm`/`omni` 且用完即释放；纯单测零服务。显式退出全 mimic：`KITCHEN_DEV_MIMIC=0`；整场预拉：`KITCHEN_TEST_SERVICES="vlm voice omni"`。
   - `scripts/board_run.py`（`KITCHEN_ENV=dev`）：自动拉 `vlm` + 按需 `voice`，退出/异常 `finally` 释放。
   - `scripts/dev_setup.sh`：外层 `dev.sh run` 持租约，默认 `vlm voice`（`KITCHEN_DEV_SETUP_SERVICES` 可调），脚本退出（含失败）自动释放。
   - `kitchen.local_voice` 首次语音调用：service 未起且 ASR/TTS 模型都就绪时自动拉 `voice`，进程退出释放。
@@ -81,7 +81,7 @@ KITCHEN_TEST_LIVE_TTS=1 ./misc_service/dev.sh mimic test \
 | MiniCPM-o | 本机 `ws://127.0.0.1:19080/backend` | `protocol=local` + `FileOmniAudio` 虚拟音频 + 夹具帧 |
 | 推送/通知/硬件 | `push:none` / `notify:none` / `KITCHEN_TEST_HARDWARE=0` | 默认跳过物理声卡用例；不外发 |
 
-- 全 mimic 回归 `tests/test_dev_mimic_full.py`：环境契约与云出口守卫、虚拟麦克风真 SenseVoice、夹具帧本机 VLM、虚拟屏/触控/手机上传、VoxCPM2 48k 输出夹具 → 虚拟扬声器捕获、omni local 协议 + `FileOmniAudio`；真实 VoxCPM2 合成默认 skip（`KITCHEN_TEST_LIVE_TTS=1` 开启）。普通 pytest 仍默认只拉 vlm，不强制全 mimic。
+- 全 mimic 回归 `tests/test_dev_mimic_full.py`：环境契约与云出口守卫、虚拟麦克风真 SenseVoice、夹具帧本机 VLM、虚拟屏/触控/手机上传、VoxCPM2 48k 输出夹具 → 虚拟扬声器捕获、omni local 协议 + `FileOmniAudio`；真实 VoxCPM2 合成默认 skip（`KITCHEN_TEST_LIVE_TTS=1` 开启）。普通 dev `pytest` 默认套全 mimic 环境并走 `auto` 智能服务计划（纯单测不拉任何模型服务；指定 voice/omni 用例只按需拉起并释放）。
 
 - 不能替代实机验收：AX630C/NPU 性能、1GB/4GB 内存余量、MaixPy 摄像头 `close()`/AX_POOL、设备独占与 busy 锁、2.4" 触摸屏、双麦/AEC、CPM Harness/o5 全双工、Wi-Fi/OTA 物理时序。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §3。
 - prod 是冻结镜像：不注入 `MAP_API_BASE`/`MAP_MODEL` 会直接拒绝启动（不冒充 dev 本地端点）；评审前 `verify_env.py prod` 校验阈值/state/文案锁。

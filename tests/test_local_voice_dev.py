@@ -216,6 +216,8 @@ def test_record_pcm_forwards_input_device_env_and_arg(monkeypatch):
 
 
 def test_play_wav_mac_explicit_output_device_uses_dev_audio_loop(tmp_path, monkeypatch):
+    # 本用例专测物理声道路由：显式退出虚拟扬声器捕获（dev pytest 默认全 mimic 会设该 env）
+    monkeypatch.delenv("KITCHEN_VOICE_OUTPUT_CAPTURE_DIR", raising=False)
     wav = tmp_path / "a.wav"
     wav.write_bytes(b"RIFF" + b"\0" * 64)
     calls = []
