@@ -111,6 +111,11 @@ button.primary:active:not(:disabled){filter:brightness(.94)}
   border-radius:10px;font-size:14px;font-weight:600;cursor:pointer}
 .status-main{font-size:17px;font-weight:700;margin:0 0 4px}
 .status-sub{font-size:13px;color:var(--muted);margin:0}
+.wait-cap{font-size:12px;color:var(--muted);margin:0 0 6px}
+#waitWrap{margin-top:10px}
+#waitRows{display:flex;gap:8px;overflow-x:auto;padding:2px 0}
+#waitRows img{width:64px;height:64px;object-fit:cover;border-radius:9px;background:#dbe3ec;
+  flex:0 0 auto;cursor:zoom-in;border:2px solid #a7e3c4}
 details{margin-top:10px;font-size:12px;color:var(--muted)}
 summary{cursor:pointer;min-height:32px;display:flex;align-items:center}
 #hist{display:flex;flex-direction:column;gap:8px}
@@ -170,6 +175,10 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
   <h2 id="statusTitle">板子收图状态 <small id="stBadge"></small></h2>
   <p class="status-main" id="st">读取中…</p>
   <p class="status-sub" id="ev">正在读取上传记录…</p>
+  <div id="waitWrap" style="display:none">
+    <p class="wait-cap">已收到，等板子收图（点图看大图）：</p>
+    <div id="waitRows"></div>
+  </div>
   <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
 </section>
 <section class="card" aria-labelledby="histTitle">
@@ -295,9 +304,23 @@ function resetShot(){
   setStep(1); show('','');
   try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){window.scrollTo(0,0)}
 }
+function renderPending(rows){
+  var wrap=$('waitWrap'), box=$('waitRows'); if(!wrap||!box)return;
+  box.innerHTML='';
+  var pq=TOKEN?('?token='+encodeURIComponent(TOKEN)):'';
+  (rows||[]).forEach(function(x){
+    if(!x||!x.photo)return;
+    var img=document.createElement('img'); img.loading='lazy'; img.alt='已上传，待板子收图';
+    img.src='/photo/'+encodeURIComponent(x.photo)+pq;
+    img.onclick=(function(src){return function(){openView(src)}})(img.src);
+    box.appendChild(img);
+  });
+  wrap.style.display=box.children.length?'block':'none';
+}
 function loadStatus(){
   F('/status').then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}).then(function(j){
-    var pending=Number(j.pending||0), merged=Number(j.merged||j.consumed||0);
+    var waiting=Number((j.waiting!==undefined?j.waiting:j.pending)||0);
+    var pending=waiting, merged=Number(j.merged||j.consumed||0);
     var req=Number(j.upload_requests||0), rec=Number(j.received||0);
     var dup=Number(j.duplicates||0), rej=Number(j.rejected||0);
     var st=$('st'), ev=$('ev'), badge=$('stBadge');
@@ -305,14 +328,17 @@ function loadStatus(){
       st.textContent='已收到 '+pending+' 张，等板子收图';
       ev.textContent='回到松果 CAM 屏幕点「收补图」，照片才会并入盘点。';
       badge.textContent='待收 '+pending+' 张';
+      renderPending(j.waiting_rows||[]);
     }else if(merged>0){
       st.textContent='已并入盘点 '+merged+' 张';
       ev.textContent='板子已经用上这些照片；下一顿可继续补拍。';
       badge.textContent='已同步';
+      renderPending([]);
     }else{
       st.textContent='还没有照片并入盘点';
       ev.textContent='拍冰箱或橱柜内腔，上传后再回板子点「收补图」。';
       badge.textContent='';
+      renderPending([]);
     }
     if(rej>0)ev.textContent+=' 有 '+rej+' 张被拒绝，展开下方技术计数看原因。';
     $('raw').textContent='请求 '+req+' · 收到 '+rec+' · 重复 '+dup+' · 拒绝 '+rej+' · 合并 '+merged;
@@ -320,6 +346,7 @@ function loadStatus(){
     $('st').textContent='状态暂时读不到（不影响上传）';
     $('ev').textContent='上传完成后可直接回板子点「收补图」。';
     $('stBadge').textContent='';
+    renderPending([]);
   });
 }
 function openView(src){$('viewerImg').src=src; $('viewer').style.display='flex';}
@@ -648,9 +675,30 @@ class PhotoInbox:
     def _events(self) -> list[dict]:
         return _read_dicts(self.events_path)
 
+    def waiting_items(self, limit: int = 12) -> list[dict]:
+        """收件箱里还没被板子 collect 消费的图（按内容哈希排除已消费）。"""
+        with self._lock:
+            consumed = self._consumed()
+            rows: list[dict] = []
+            for p in self.inbox_dir.glob("*"):
+                if not p.is_file() or p.suffix.lower() not in VALID_SUFFIX:
+                    continue
+                try:
+                    h = _sha(p.read_bytes())
+                    mt = p.stat().st_mtime
+                except OSError:
+                    continue
+                if h in consumed:
+                    continue
+                rows.append({"ts": round(mt, 3), "sha256": h,
+                             "name": p.name, "photo": p.name})
+            rows.sort(key=lambda r: r["ts"], reverse=True)
+            return rows[: _safe_limit(limit, default=12)]
+
     def status(self) -> dict:
         """只读状态：待收/已消费 + 事件计数（手机/网页状态面用）。"""
         ev = self._events()
+        waiting = self.waiting_items(limit=200)
 
         def count(kind: str) -> int:
             return sum(1 for e in ev if e.get("kind") == kind)
@@ -659,6 +707,10 @@ class PhotoInbox:
                    if v is not None]
         return {
             **self.stats(),
+            # stats()["pending"] 是收件箱文件数（含已消费留档，自测契约保持）；
+            # waiting 才是「还没并入盘点」的真实待收数，手机状态卡用它。
+            "waiting": len(waiting),
+            "waiting_rows": waiting[:12],
             "upload_requests": count("upload_request"),
             "received": count("upload_received"),
             "duplicates": count("upload_duplicate"),
