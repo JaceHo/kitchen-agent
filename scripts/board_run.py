@@ -141,6 +141,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--lock", default=board.DEFAULT_BUSY_LOCK, help="busy 锁路径（空串关闭）")
     ap.add_argument("--ui", action="store_true", help="前台触屏 UI 模式（launcher 应用入口用）")
     ap.add_argument("--snapshot", default="", help="UI 模式：渲染后把当前画布存此路径（调试）")
+    ap.add_argument("--resume-file", default="",
+                    help="UI 模式：跨重启续做/偏好持久化 JSON；默认与 log 同目录的 resume.json")
     ap.add_argument("--photo-inbox", default="",
                     help="补拍收件箱目录；设置后启用「手机补图」")
     ap.add_argument("--live-interval", type=float, default=0.0,
@@ -422,6 +424,7 @@ def _run(args) -> int:
                     on_state=(lambda st: save_state(args.state_file, st)) if args.state_file else None,
                     need_exit=need_exit,
                     snapshot_path=args.snapshot or None,
+                    resume_path=args.resume_file or None,
                     local_probe_fn=local_probe_fn,
                     prefilter=prefilter,
                     omni_available=omni_available,

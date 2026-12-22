@@ -827,6 +827,32 @@ class PreferenceMemory:
             return {"tags": sorted(self._tags),
                     "ingredients": sorted(self._ingredients)}
 
+    def restore(self, snapshot) -> None:
+        """从持久化快照恢复偏好；脏/截断字段忽略，归一后去重，不让坏文件污染记忆。"""
+        tags_raw, ings_raw = [], []
+        if isinstance(snapshot, dict):
+            tags_raw = snapshot.get("tags")
+            ings_raw = snapshot.get("ingredients")
+        tags: list[str] = []
+        ings: list[str] = []
+        if isinstance(tags_raw, (list, tuple, set)):
+            for raw in list(tags_raw)[:80]:
+                if not isinstance(raw, str):
+                    continue
+                tag = self._norm_tag(raw)
+                if tag and tag not in tags:
+                    tags.append(tag)
+        if isinstance(ings_raw, (list, tuple, set)):
+            for raw in list(ings_raw)[:80]:
+                if not isinstance(raw, str):
+                    continue
+                ing = self._norm_ing(raw)
+                if ing and ing not in ings:
+                    ings.append(ing)
+        with self._lock:
+            self._tags = tags
+            self._ingredients = ings
+
     def apply(self, text: str, *, known_dishes=(), known_ingredients=None) -> dict | None:
         """吃一句 ASR 文本；非偏好返回 None，否则应用并返回统一结果 dict。"""
         flat = _pref_flat(text)

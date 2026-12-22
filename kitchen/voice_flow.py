@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from . import board, cooking, interaction, social
+from . import board, continuity, cooking, interaction, social
 
 # 进入技能二的口语（ normalize 后精确匹配 + 原文子串兜底）
 _COOK_START = {
@@ -307,7 +307,7 @@ class VoiceFlow:
     PHASES = ("idle", "choosing", "cooking")
 
     def __init__(self, *, sinks=None, recipes=None, available=None, top_k: int = 2,
-                 inventory_fn=None):
+                 inventory_fn=None, resume=None):
         self.sinks = sinks if sinks is not None else cooking.console_sinks()
         self.recipes = recipes
         self.available = _clean_names(available)
@@ -326,6 +326,88 @@ class VoiceFlow:
         # SOTA 第五轮：会话级忌口记忆（"我不吃辣 / 对花生过敏"）自动应用到推荐
         self.preferences = interaction.PreferenceMemory(
             normalizer=cooking.normalize_ingredient)
+        # SOTA 第六轮：可选传入持久化状态（board UI 从 resume.json 读取）；有 cook 才形成续做提议
+        loaded = continuity.normalize_state(resume) if isinstance(resume, dict) else None
+        self.resume_offer = None
+        if loaded is not None:
+            self.preferences.restore(loaded.get("preferences"))
+            if loaded.get("cook"):
+                self.resume_offer = loaded
+
+    def _cooking_progress_text(self, now: float | None = None) -> str:
+        if self.cook is None:
+            return "现在没有在做的菜。"
+        steps = self.cook.steps
+        i = self.cook.idx
+        step = str(steps[i - 1] or "").strip() if 1 <= i <= len(steps) else ""
+        msg = continuity.current_step_summary(
+            cooking.dish_name(self.cook.dish), i, len(steps), step)
+        try:
+            view = self.cook.timer_view(now=now)
+        except Exception:  # noqa: BLE001 — 脏计时不能拖垮对话
+            view = None
+        if isinstance(view, dict):
+            if view.get("state") == "running" and view.get("remaining") is not None:
+                left = max(1, int(view["remaining"] + 0.999))
+                msg += f"本步计时还有约{cooking.fmt_duration(left)}。"
+            elif view.get("state") == "fired":
+                msg += "本步计时已经响过了。"
+        return msg
+
+    def _restore_resume(self, now: float | None = None) -> tuple[str, dict]:
+        offer = self.resume_offer if isinstance(self.resume_offer, dict) else None
+        if offer is None or not isinstance(offer.get("cook"), dict):
+            return "现在没有上次没做完的菜；说「今天吃什么」开始新的。", {}
+        c = offer["cook"]
+        dishes = [dict(d) for d in (c.get("dishes") or []) if isinstance(d, dict)]
+        idx = c.get("dish_idx", 0)
+        try:
+            idx = max(0, min(int(idx), len(dishes) - 1))
+        except (TypeError, ValueError, OverflowError):
+            idx = 0
+        snap = c.get("snapshot") or {}
+        self.dishes = dishes
+        self._offer_idx = idx
+        ing = list(c.get("ingredients") or [])
+        if ing:
+            self.available = ing
+            self._last_ingredients = list(ing)
+        self.cook = cooking.CookSession.restore(snap, dishes, self.sinks)
+        self.cook.ledger = self.ledger
+        timer = self.cook.rearm_current(now=now)
+        view = self.cook.timer_view(now=now)
+        conflict = self.preferences.conflicts(self.cook.dish)
+        timer_note = ""
+        if timer:
+            timer_note = (f"本步计时按现在重新计"
+                          f"{cooking.fmt_duration(timer['sec'])}，到点我叫你。")
+        elif isinstance(view, dict) and view.get("state") == "fired":
+            timer_note = "本步计时之前已经响过了。"
+        conflict_note = (f"不过正在做的这道含{'、'.join(conflict)}，"
+                         "要停就说「结束」。" if conflict else "")
+        msg = continuity.resume_voice_text(
+            offer, timer_note=timer_note, conflict_note=conflict_note)
+        self.phase = "cooking"
+        self.resume_offer = None
+        self._emit(msg)
+        return msg, {
+            "dish": cooking.dish_name(self.cook.dish),
+            "idx": self.cook.idx,
+            "total": len(self.cook.steps),
+            "dishes": dishes,
+            "timer_rearmed": bool(timer),
+            "conflict": conflict,
+        }
+
+    def _restart_dish(self, dish: dict, *, now: float | None = None,
+                      servings=2) -> dict:
+        self.cook = cooking.CookSession(dish, self.sinks, servings=servings,
+                                        ledger=self.ledger)
+        self.cook.start(now=now)
+        out = self.cook.next(now=now)
+        self.phase = "cooking"
+        self.resume_offer = None
+        return out
 
     def _collect(self) -> tuple[list[str], dict]:
         """现场盘点优先，失败回退静态食材；如实返回来路，不伪造。"""
@@ -382,6 +464,7 @@ class VoiceFlow:
             return self._result("cook_start", msg, dishes=[], inventory=inv)
         self.dishes = dishes
         self._offer_idx = 0
+        self.resume_offer = None
         self.phase = "choosing"
         names = "、".join(cooking.dish_name(d) for d in dishes[:self.top_k])
         seen = ("刚拍的台面" if inv["live"] and not inv.get("empty_fallback")
@@ -492,6 +575,7 @@ class VoiceFlow:
             # 若在这里丢掉，后续 timer 的 armed_at 会对不上，过点提醒永不触发。
             out = self.cook.start(now=now)
             self.phase = "cooking"
+            self.resume_offer = None
             return {"intent": "choose", "phase": self.phase,
                     "dish": cooking.dish_name(dish), **out}
         if any(k in t for k in _CHANGE):
@@ -523,6 +607,80 @@ class VoiceFlow:
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)
             return self._result("recap", msg)
+        # SOTA 第六轮：跨重启续做 / 进度查询 / 从头开始 / 丢弃续做提议
+        cooking_now = self.phase == "cooking" and self.cook is not None
+        if continuity.is_resume_status_query(text):
+            if cooking_now:
+                msg = self._cooking_progress_text(now=now)
+            elif self.resume_offer is not None:
+                msg = continuity.resume_offer_text(self.resume_offer)
+            else:
+                msg = "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
+            self._emit(msg)
+            return self._result("resume_status", msg,
+                                has_offer=bool(self.resume_offer))
+        if continuity.is_resume_dismiss_request(text):
+            if cooking_now:
+                msg = "正在做菜；要停就说「结束菜谱模式」，我不擅自把进度丢掉。"
+                self._emit(msg)
+                return self._result("resume", msg)
+            if self.resume_offer is not None:
+                self.resume_offer = None
+                msg = "好，上次那道先不续做了；想重新开始就说「今天吃什么」。"
+                self._emit(msg)
+                return self._result("resume_dismiss", msg)
+            msg = "现在没有待续做的菜；说「今天吃什么」开始新的。"
+            self._emit(msg)
+            return self._result("resume_dismiss", msg)
+        if not (cooking_now and continuity.is_continue_next_phrase(text)):
+            if continuity.is_resume_request(text):
+                if cooking_now:
+                    msg = self._cooking_progress_text(now=now)
+                    self._emit(msg)
+                    return self._result("resume", msg)
+                if self.resume_offer is not None:
+                    msg, extra = self._restore_resume(now=now)
+                    return self._result("resume", msg, **extra)
+                msg = ("现在没有上次没做完的菜；"
+                       "说「今天吃什么」开始新的。")
+                self._emit(msg)
+                return self._result("resume", msg)
+            if continuity.is_restart_request(text):
+                if cooking_now and self.cook is not None:
+                    dish = self.cook.dish
+                    servings = self.cook.servings
+                    self.resume_offer = None
+                    out = self._restart_dish(dish, now=now, servings=servings)
+                    return {"intent": "resume_restart", "phase": self.phase,
+                            "dish": cooking.dish_name(dish), **out}
+                if self.resume_offer is not None:
+                    c = self.resume_offer.get("cook") or {}
+                    dishes = [dict(d) for d in (c.get("dishes") or [])
+                              if isinstance(d, dict)]
+                    idx = c.get("dish_idx", 0)
+                    try:
+                        idx = max(0, min(int(idx), len(dishes) - 1))
+                    except (TypeError, ValueError, OverflowError):
+                        idx = 0
+                    if dishes:
+                        dish = dishes[idx]
+                        self.dishes = dishes
+                        self._offer_idx = idx
+                        ing = list(c.get("ingredients") or [])
+                        if ing:
+                            self.available = ing
+                            self._last_ingredients = list(ing)
+                        servings = (c.get("snapshot") or {}).get("servings", 2)
+                        self.resume_offer = None
+                        out = self._restart_dish(
+                            dish, now=now, servings=servings)
+                        return {"intent": "resume_restart",
+                                "phase": self.phase,
+                                "dish": cooking.dish_name(dish), **out}
+                msg = ("现在没有在做的菜，也没有可重来的上次进度；"
+                       "说「今天吃什么」开始新的。")
+                self._emit(msg)
+                return self._result("resume_restart", msg)
         # SOTA 第五轮：饮食偏好/忌口记忆先于选菜与做菜指令；否定选项/退出语不误吞
         pref = self.preferences.apply(
             text, known_dishes=[cooking.dish_name(d) for d in self.dishes],

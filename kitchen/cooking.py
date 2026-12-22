@@ -887,6 +887,35 @@ class CookSession:
                 "timer": timer}
 
     @_locked
+    def rearm_current(self, now: float | None = None) -> dict | None:
+        """续做/恢复后把当前步尚未响过的计时按「现在」重挂（不猜断电流逝）。
+
+        返回被重挂的 timer（无当前步计时/已响过返回 None）。只重挂当前步，
+        不恢复断电前的旧锚点，也不回溯触发更早步骤的计时。
+        """
+        if self.done:
+            return None
+        cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        pending = [t for t in cur if int(t["at"]) not in self._fired]
+        if not pending:
+            return None
+        import time as _t
+        parsed_now = _clean_clock(now)
+        if parsed_now is not None:
+            tnow = parsed_now
+            synthetic = True
+        else:
+            tnow = _t.time()
+            synthetic = False
+        self._t0 = tnow
+        self._t0_synthetic = synthetic
+        for t in pending:
+            self._armed_at[int(t["at"])] = 0.0
+        primary = pending[0]
+        return {"at": int(primary["at"]), "sec": primary["sec"],
+                "timer": primary, "rearmed": True}
+
+    @_locked
     def repeat(self) -> dict:
         if self.idx == 0:
             # 还没 next 过就「重复」是语义错位（探针 P1 修）：先如实引导，不复述未做过的步骤
