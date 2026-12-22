@@ -1,6 +1,6 @@
 # 灶灵 ZaoLing · 松果厨房双技能智能体（松果CAM × MiniCPM 火种计划 S2）
 
-> 对外品牌：**灶灵 ZaoLing** —— 一块板，两个专家：离家替你盯灶台，回家教你开小灶。
+> 对外品牌：**灶灵 ZaoLing** —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶。
 > 工程代号保留 `kitchen-agent`（板端 app id 仍为 `kitchen_agent`，部署路径 `/maixapp/apps/kitchen_agent`，避免破坏 launcher 兼容）。
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
@@ -11,17 +11,17 @@
 
 ## 一句话
 
-**技能一「灶台哨兵」**：按「离家/在家」双模式盯灶台——灶还热 + 家里没人能处理时，分级喊话、推送、联动；每天固定时刻用语音向全家汇报。
+**技能一「灶台哨兵」**：按「离开厨房/在家」双模式盯灶台——灶还热 + 厨房无人看管时，分级喊话、推送、联动；每天固定时刻用语音向全家汇报。
 **技能二「灶台私厨」**：一日三餐都能用——灶台边扫一眼台面，认出食材、推荐两菜、语音分步教你做、到点计时提醒。（口语说「今天吃什么」「吃什么」都能进；旧口语口令继续兼容）
 
-## 关键设计：为什么拆「离家」和「离画框」
+## 关键设计：为什么拆「离开厨房」和「离画框」
 
 早期版本把「人不在厨房画面」直接当风险信号，这是错的——人可能只是去拿调料。对标市面产品 Stovyn 的独立场景「You left with the stove on」，本作品把语义拆开：
 
 | 信号 | 来源 | 含义 |
 |---|---|---|
 | `person_present` | 摄像头画面（+ 板端 YOLO11 Pose 旁证） | 人在不在灶台边（可见性） |
-| `mode` | 语音「我出门了」/门磁/地理围栏 | 全家在家 home / 全家离家 away |
+| `mode` | 语音「我出门了」/门磁/地理围栏 | 厨房有人值守 home / 离开厨房无人值守 away |
 
 - **人在灶台边 = safe（最高优先级）**：视觉是实时信号、模式是陈旧标签；
 - **away + 灶热 + 无人** = warn（留 30s 折返宽限），超窗升 danger；
@@ -69,7 +69,7 @@
 
 按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。
 
-长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（菜谱页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。P1 补了普通 dict 关系索引（`kitchen/relation_index.py`）：推荐态语音「换一道类似的」按食材/标签重叠替换当前位（最多 5 轮、做菜中不静默换、写审计链），「没有西红柿怎么办」只做同食材组共现替代提示（不改池不改步骤、明确不是营养等价）。细节与 dev 验证（全量 1650 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
+长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（菜谱页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。P1 补了普通 dict 关系索引（`kitchen/relation_index.py`）：推荐态语音「换一道类似的」按食材/标签重叠替换当前位（最多 5 轮、做菜中不静默换、写审计链），「没有西红柿怎么办」只做同食材组共现替代提示（不改池不改步骤、明确不是营养等价）。细节与 dev 验证（硬数字统一见 `docs/METRICS.md`，由 `scripts/metrics_report.py` 可复算）见 `docs/HARNESS-MEMORY.md`。
 
 ## 模型分工（dev / qa / prod）
 
@@ -112,6 +112,9 @@
 | `docs/JUDGE-QUICKSTART.md` | 评委一页复现/验证入口 |
 | `docs/MODEL-CONTRIBUTION.md` | 模型贡献对照表（本地 vs 云端 vs 确定性逻辑） |
 | `docs/POWER-SLEEP.md` | 闲时休眠/省电/快速唤醒设计、真机实测与诚实边界 |
+| `docs/FEEDBACK-SPEC.md` | 声·光·电·屏统一反馈语言（cue 表、触发点与审计口径） |
+| `docs/CONSOLE.md` | 灶灵管理台（单文件 HTML + 标准库 HTTP，5 Tab / 场景预设 / 模拟灶灵） |
+| `docs/METRICS.md` | 硬数字与口径清账唯一真源（由 `scripts/metrics_report.py` 生成） |
 
 ## 本地快速开始
 
@@ -119,7 +122,7 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 全量收集 1685 例（dev 实测 1650 passed / 35 skipped；含真模型 e2e 用例，需 :8081）
+pytest tests/ -q                                      # 全量质量门禁（收集/通过数以 docs/METRICS.md 与现场输出为准；含真模型 e2e 用例，需 :8081）
 pytest tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py -q  # 饮食记忆内核 + UI 集成
 python3 scripts/diet_memory_demo.py                   # 饮食记忆 dev 演示（无模型/无硬件依赖）
 python3 scripts/relation_eval.py                      # P1 关系索引评测：覆盖/延迟/确定性/忌口/替代护栏
@@ -159,7 +162,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 - 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`），**双灶开火/空烧三态与 unknown 率尚未完整实测**；
 - 菜谱库 163 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
-- 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
+- 「离开厨房」模式目前靠语音/触屏切换，板端建议接门磁/地理围栏做自动切换（旧口令「我出门了」兼容保留）；
 - 手机端当前仅实现补拍/只读回看；手机远程确认（规划中，当前仅设备旁语音/触屏确认）（`PITCH.md` §3.1）；
 - 本地 MiniCPM-V 单样本延迟约 8.5s/帧，且偶发结构化漂移（已如实记录在 `EVAL.md`）；
 - 闲时省电尚无 USB 功率计瓦数/1 小时长稳；默认休眠保留 ASR 以支持语音唤醒（更深省电需 `--idle-sleep-audio`，仅触摸唤醒）；真机基准的巡检判定用固定 safe 假分析隔离模型耗时（见 `POWER-SLEEP.md`）；

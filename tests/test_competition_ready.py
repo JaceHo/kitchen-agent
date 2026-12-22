@@ -87,13 +87,13 @@ def test_c1_golden_path_cli_rc0(tmp_path):
 
 def _valid_claims_texts() -> dict:
     return {
-        "README.md": "隐私口径以 docs/PITCH.md 为准。",
+        "README.md": "隐私口径以 docs/PITCH.md 为准；硬数字见 docs/METRICS.md。",
         "docs/PITCH.md": ("出网内容仅限：① 推理帧 ② 结构化事件；经 MAP 推理；"
                           "不靠 7×24 连续录像换安全；非连续录像。"),
-        "docs/SUBMISSION-CHEATSHEET.md": "仅推理帧走 MAP；出网含结构化事件；非连续录像。",
-        "docs/PROJECT.md": "判定本地闭环；推理帧经 MAP；出网只有结构化事件。",
+        "docs/SUBMISSION-CHEATSHEET.md": "仅推理帧走 MAP；出网含结构化事件；非连续录像；数字见 docs/METRICS.md。",
+        "docs/PROJECT.md": "判定本地闭环；推理帧经 MAP；出网只有结构化事件；质量数字见 docs/METRICS.md。",
         "docs/LOCAL-MODEL.md": "局域网本地 MiniCPM-V 实测 8.48s。",
-        "docs/JUDGE-QUICKSTART.md": "运行 claims_lint；细节见 LOCAL-MODEL.md。",
+        "docs/JUDGE-QUICKSTART.md": "运行 claims_lint；细节见 LOCAL-MODEL.md；数字见 docs/METRICS.md。",
         "docs/MODEL-CONTRIBUTION.md": "本地模型与 MAP 分工；本地模型贡献有证据。",
         "docs/NUTRITION-MEMORY.md": (
             "参考《中国居民膳食指南（2022）》与参考摄入；所有数值是份量粗估（±30%），"
@@ -101,6 +101,10 @@ def _valid_claims_texts() -> dict:
         "docs/HARNESS-MEMORY.md": (
             "统一 Harness 走 observe→decide→act→verify→remember；"
             "经验摘要 SHA-256 哈希链；营养份量粗估（±30%），非医疗建议。"),
+        "docs/METRICS.md": "由 scripts/metrics_report.py 生成；预筛节省率；粗估；离开厨房。",
+        "docs/FEEDBACK-SPEC.md": "feedback.py 统一 cue；写入 audit；补光灯脉冲。",
+        "docs/CONSOLE.md": "scripts/console.py 启动；--token 校验；模拟灶灵不写真实审计。",
+        "docs/BRAND-2026-12-22.md": "灶灵 ZaoLing 品牌主张。",
     }
 
 

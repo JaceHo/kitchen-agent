@@ -1,0 +1,1513 @@
+#!/usr/bin/env python3
+"""灶灵 ZaoLing 管理台：单文件 HTML + Python 标准库 HTTP 服务。
+
+五个 Tab：
+  今日看板 · 场景预设 · 菜谱与食材 · 通知与硬件 · 模拟灶灵
+
+设计纪律：
+- HTTP 只用标准库（http.server / json / csv / mimetypes），不新增 Flask/前端构建依赖；
+- 只读本机 `data/audit.jsonl`、`diet_log.jsonl`、`ui_events.jsonl` 等既有真源，
+  不造一份平行数据库；导出 CSV/HTML 直接复用 audit 证据链；
+- 所有写操作（应用预设 / 模拟）都是显式 POST，模拟器**不写真实审计链**；
+- 手机通过局域网访问：`python3 scripts/console.py --lan --port 8770`
+  （共享网络建议加 `--token ...`；页面会保留 token 到后续 API 请求）。
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import math
+import mimetypes
+import os
+import sys
+import threading
+import time
+import urllib.parse
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from kitchen import audit_log as audit_mod  # noqa: E402
+from kitchen import feedback as feedback_mod  # noqa: E402
+from kitchen import household_presets as presets_mod  # noqa: E402
+from kitchen import state as state_mod  # noqa: E402
+
+DEFAULT_PORT = 8770
+DEFAULT_HOST = "127.0.0.1"
+MAX_BODY = 64 * 1024
+
+KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜", "diet": "饮食"}
+RISK_LABELS = {"safe": "安全", "warn": "留意", "danger": "危险", "unknown": "待判定"}
+
+
+def _now(now_fn=None) -> float:
+    return float(now_fn() if callable(now_fn) else time.time())
+
+
+def _day_bounds(now: float) -> tuple[float, float, str]:
+    lt = time.localtime(now)
+    start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    return start, start + 86400.0, time.strftime("%Y-%m-%d", lt)
+
+
+def _fmt_time(ts) -> str:
+    try:
+        t = float(ts)
+    except (TypeError, ValueError, OverflowError):
+        return "-"
+    if not math.isfinite(t) or t <= 0:
+        return "-"
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _read_jsonl(path: Path, limit: int = 0) -> list[dict]:
+    if not path.is_file():
+        return []
+    out: list[dict] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    out.append(obj)
+    except OSError:
+        return []
+    return out[-limit:] if limit and limit > 0 else out
+
+
+def _load_recipes_raw(path: Path) -> list[dict]:
+    obj = _read_json(path)
+    if not obj:
+        return []
+    recs = obj.get("recipes")
+    if not isinstance(recs, list):
+        return []
+    return [r for r in recs if isinstance(r, dict)]
+
+
+def _recipe_needs(rec: dict) -> list[str]:
+    out: list[str] = []
+    for key in ("needs", "extra_needs"):
+        vals = rec.get(key)
+        if isinstance(vals, list):
+            for x in vals:
+                s = str(x).strip()
+                if s and s not in out:
+                    out.append(s)
+    return out
+
+
+def _simple_recommend(recipes: list[dict], available: list[str], top_k: int = 2) -> list[dict]:
+    """纯标准库兜底推荐（与 cooking.recommend 的分组/等权口径一致）。
+
+    正常运行时优先调用 `kitchen.cooking.recommend`；此兜底只在
+    精简环境（无 PyYAML 等）下启用，保证管理台模拟器仍可演示。
+    """
+    have = [str(x).strip() for x in (available or []) if str(x).strip()]
+    if not have:
+        return []
+    have_set = set(have)
+    hits = []
+    for r in recipes:
+        name = str(r.get("name") or "")
+        needs = _recipe_needs(r)
+        if not name or not needs:
+            continue
+        matched = [n for n in needs if n in have_set]
+        if not matched:
+            continue
+        # 覆盖度：命中/需求，至少 0.5 或全中
+        score = len(matched) / len(needs)
+        if not (score >= 0.5):
+            continue
+        # 分组：按用户点名顺序找主料命中（菜名/primary_ingredients）
+        primary = r.get("primary_ingredients") or r.get("main_ingredients") or []
+        if isinstance(primary, str):
+            primary = [primary]
+        group = len(have)
+        for idx, q in enumerate(have):
+            if q in needs and (q in name or q in [str(x) for x in primary]):
+                group = idx
+                break
+        missing = [n for n in needs if n not in have_set]
+        hits.append({
+            "name": name, "priority_group": group,
+            "recognized_matches": len(matched), "score": round(score, 3),
+            "missing": missing, "needs": needs,
+            "mins": int(r.get("mins") or 0), "tags": list(r.get("tags") or []),
+            "steps": list(r.get("steps") or []), "timers": list(r.get("timers") or []),
+        })
+    hits.sort(key=lambda x: (x["priority_group"], -x["recognized_matches"],
+                             -x["score"], len(x["missing"]), x["mins"], x["name"]))
+    seen: list[list[str]] = []
+    out: list[dict] = []
+    for h in hits:
+        hs = list(h["needs"])
+        dup = False
+        for s in seen:
+            u = set(hs) | set(s)
+            if u and len(set(hs) & set(s)) / len(u) > 0.6:
+                dup = True
+                break
+        if dup:
+            continue
+        seen.append(hs)
+        out.append(h)
+        if len(out) >= top_k:
+            break
+    return out
+
+
+def recommend_dishes(ingredients: list[str], recipes: list[dict], top_k: int = 2) -> list[dict]:
+    try:
+        from kitchen import cooking  # 延迟导入：精简环境不阻塞管理台
+        return cooking.recommend(ingredients, top_k=top_k)
+    except Exception:  # noqa: BLE001 — 兜底：只做确定性本库匹配
+        return _simple_recommend(recipes, ingredients, top_k=top_k)
+
+
+class Simulator:
+    """不接硬件的确定性状态机演练（评委可一键跑完整升级链）。
+
+    - 与真机共用 `kitchen.state` 的 `update_state / risk_level / acknowledge`；
+    - 预设安全宽限从 `household.json` 读取并同步给状态机（仅作用于本进程）；
+    - 逻辑时钟可手动快进，不等待真实 30/60 秒；
+    - 结果不写 audit.jsonl，明确标为模拟。
+    """
+
+    def __init__(self, app: "ConsoleApp"):
+        self.app = app
+        self._lock = threading.RLock()
+        self.now = _now(app.now_fn)
+        self.state = state_mod.KitchenState(updated_ts=self.now)
+        self.risk = "safe"
+        self.cue = None
+        self.actions: list[str] = []
+        self.reply = "模拟灶灵已就绪：先点「灶台开火」，再点「离开厨房」看完整告警链。"
+        self.history: list[dict] = []
+        self._sync_preset()
+        self._record("reset", self.reply, "safe", None, [])
+
+    def _cfg(self) -> dict:
+        return presets_mod.runtime_settings(self.app.data_dir)
+
+    def _sync_preset(self) -> dict:
+        cfg = self._cfg()
+        s = cfg["safety"]
+        state_mod.apply_runtime_limits(
+            stove_hot_threshold=s["stove_hot_threshold"],
+            person_grace_sec=s["person_grace_sec"],
+            away_return_grace_sec=s["away_return_grace_sec"],
+            ack_sec=s["ack_sec"],
+        )
+        return cfg
+
+    def _record(self, action: str, reply: str, risk: str, cue: str | None,
+                actions: list[str], extra: dict | None = None) -> None:
+        row = {
+            "ts": self.now, "time": _fmt_time(self.now), "action": action,
+            "reply": reply, "risk": risk, "risk_label": RISK_LABELS.get(risk, risk),
+            "cue": cue, "actions": list(actions),
+        }
+        if isinstance(extra, dict):
+            row.update(extra)
+        self.history.append(row)
+        self.history = self.history[-40:]
+
+    def _actions_for(self, risk: str) -> list[str]:
+        if risk == "danger":
+            return ["screen_alert", "voice_callout", "push"]
+        if risk in ("warn", "unknown"):
+            return ["screen_alert", "manual_confirm"]
+        return ["log_only"]
+
+    def _cue_for(self, risk: str) -> str | None:
+        return feedback_mod.RISK_TO_CUE.get(risk)
+
+    def snapshot(self) -> dict:
+        cfg = self._cfg()
+        st = self.state
+        acked = bool(st.acked_until and self.now <= st.acked_until)
+        mode_label = "离开厨房" if st.mode == "away" else "在家/厨房有人"
+        lim = state_mod.runtime_limits()
+        return {
+            "now": self.now,
+            "time": _fmt_time(self.now),
+            "mode": st.mode,
+            "mode_label": mode_label,
+            "stove_hot": round(float(st.stove_hot), 2),
+            "person_present": bool(st.person_present),
+            "acked": acked,
+            "acked_until": st.acked_until,
+            "risk": self.risk,
+            "risk_label": RISK_LABELS.get(self.risk, self.risk),
+            "cue": self.cue,
+            "actions": self.actions,
+            "reply": self.reply,
+            "history": self.history[-8:],
+            "preset": {"id": cfg.get("preset_id"), "label": cfg.get("label") or "默认参数"},
+            "limits": {
+                "stove_hot_threshold": lim["STOVE_HOT_THRESHOLD"],
+                "person_grace_sec": lim["PERSON_GRACE_SEC"],
+                "away_return_grace_sec": lim["AWAY_RETURN_GRACE_SEC"],
+                "ack_sec": lim["ACK_SEC"],
+            },
+            "note": "模拟器只演示状态机与反馈，不写入真实审计链，也不触发真实硬件。",
+        }
+
+    def reset(self) -> dict:
+        with self._lock:
+            self.now = _now(self.app.now_fn)
+            self.state = state_mod.KitchenState(updated_ts=self.now)
+            self.risk = "safe"
+            self.cue = None
+            self.actions = []
+            self.reply = "已重置：厨房有人、灶台已凉。先点「灶台开火」，再点「离开厨房」。"
+            self.history = []
+            self._sync_preset()
+            self._record("reset", self.reply, self.risk, None, [])
+            return self.snapshot()
+
+    def _set_time(self, seconds: float) -> None:
+        sec = max(0.0, min(3600.0, float(seconds or 0)))
+        self.now += sec
+        ev = self.state.evolved(self.now)
+        self.state = state_mod.update_state(
+            ev, ev.stove_hot, ev.person_present, ts=self.now, mode=ev.mode)
+
+    def _refresh_risk(self, *, reply: str, action: str, extra: dict | None = None) -> dict:
+        self.risk = state_mod.risk_level(self.state, self.now)
+        self.actions = self._actions_for(self.risk)
+        self.cue = self._cue_for(self.risk)
+        self.reply = reply
+        self._record(action, reply, self.risk, self.cue, self.actions, extra)
+        return self.snapshot()
+
+    def action(self, action: str, payload: dict | None = None) -> dict:
+        payload = payload if isinstance(payload, dict) else {}
+        act = str(action or "").strip().lower()
+        with self._lock:
+            self._sync_preset()
+            if act in ("reset", "重置"):
+                return self.reset()
+            if act in ("leave", "away", "我出门了", "我离开厨房了", "离开厨房", "离开"):
+                self.state = state_mod.update_state(
+                    self.state, self.state.stove_hot, False, ts=self.now, mode="away")
+                grace = state_mod.AWAY_RETURN_GRACE_SEC
+                if self.state.stove_hot >= state_mod.STOVE_HOT_THRESHOLD:
+                    reply = (f"已切到「离开厨房」：灶台还热（{self.state.stove_hot:.2f}）。"
+                             f"我继续盯着；{grace:g} 秒内没看到人回到灶台就升级告警。")
+                else:
+                    reply = "已切到「离开厨房」：灶台是凉的，我保持待机，等你回来。"
+                return self._refresh_risk(reply=reply, action="leave")
+            if act in ("return", "home", "回到厨房", "我回来了", "在家"):
+                self.state = state_mod.update_state(
+                    self.state, self.state.stove_hot, True, ts=self.now, mode="home")
+                reply = "已回到「在家/厨房有人」：人在灶台边，风险按现场画面判断。"
+                return self._refresh_risk(reply=reply, action="return")
+            if act in ("stove_on", "stove_heat", "灶台开火", "开火"):
+                self.state = state_mod.update_state(
+                    self.state, 0.92, self.state.person_present, ts=self.now,
+                    mode=self.state.mode)
+                reply = "灶台已开火（热度 0.92）。"
+                return self._refresh_risk(reply=reply, action="stove_on")
+            if act in ("stove_off", "灶台关火", "关火"):
+                self.state = replace(
+                    state_mod.update_state(self.state, self.state.stove_hot,
+                                           self.state.person_present, ts=self.now,
+                                           mode=self.state.mode),
+                    stove_hot=0.0, updated_ts=self.now)
+                reply = "灶台已关火/变凉（模拟）。"
+                return self._refresh_risk(reply=reply, action="stove_off")
+            if act in ("ack", "im_here", "我在这里"):
+                self.state = state_mod.acknowledge(self.state, self.now)
+                reply = (f"已确认「我在这里」：{state_mod.ACK_SEC:g} 秒内不重复升级告警；"
+                         "但视觉上仍无人且灶热时，确认窗结束会再次升级。")
+                return self._refresh_risk(reply=reply, action="ack")
+            if act in ("advance", "快进"):
+                try:
+                    sec = float(payload.get("seconds") or 30)
+                except (TypeError, ValueError, OverflowError):
+                    sec = 30.0
+                if not math.isfinite(sec):
+                    sec = 30.0
+                self._set_time(sec)
+                self.risk = state_mod.risk_level(self.state, self.now)
+                self.actions = self._actions_for(self.risk)
+                self.cue = self._cue_for(self.risk)
+                if self.risk == "danger":
+                    reply = ("🔴 危险告警：厨房无人看管且灶台仍热！触发 屏幕告警 + 本地喊话 + 推送，"
+                             "说「我在这里」或「关火」可解除。")
+                elif self.risk in ("warn", "unknown"):
+                    reply = ("🟡 需要留意：灶台仍热但厨房无人，先屏幕提示并请确认；"
+                             "继续超时会升级为危险告警。")
+                else:
+                    reply = "状态安全：灶台不热、人在场或已确认。"
+                self.reply = reply
+                self._record("advance", reply, self.risk, self.cue, self.actions,
+                             {"seconds": sec})
+                return self.snapshot()
+            if act in ("what_to_eat", "吃什么", "今天吃什么"):
+                raw = payload.get("ingredients")
+                if isinstance(raw, str):
+                    ings = [x.strip() for x in raw.replace("，", ",").split(",") if x.strip()]
+                elif isinstance(raw, list):
+                    ings = [str(x).strip() for x in raw if str(x).strip()]
+                else:
+                    ings = ["西红柿", "鸡蛋", "土豆"]
+                if not ings:
+                    ings = ["西红柿", "鸡蛋", "土豆"]
+                recs = recommend_dishes(ings, self.app.recipes(), top_k=2)
+                if not recs:
+                    reply = f"按「{'、'.join(ings)}」暂时没匹配到菜谱；可以换一样食材试试。"
+                else:
+                    names = []
+                    for r in recs:
+                        miss = r.get("missing") or []
+                        tail = f"（还缺 {'、'.join(miss[:3])}）" if miss else "（食材齐）"
+                        names.append(f"{r.get('name')}{tail}")
+                    reply = (f"按「{'、'.join(ings)}」推荐：{'；'.join(names)}。"
+                             "这是本地确定性检索，不让大模型自由编步骤。")
+                self.cue = "recognized"
+                self.reply = reply
+                self.actions = ["log_only"]
+                self._record("what_to_eat", reply, self.risk, self.cue, self.actions,
+                             {"ingredients": ings,
+                              "dishes": [r.get("name") for r in recs]})
+                return self.snapshot()
+            raise KeyError(f"未知模拟动作：{action!r}")
+
+    def query(self) -> dict:
+        return self.snapshot()
+
+
+class ConsoleApp:
+    """管理台数据聚合 + 写操作；与 HTTP 解耦，方便测试直接调用。"""
+
+    def __init__(self, data_dir: str | Path, *, recipes_path: str | Path | None = None,
+                 now_fn=None, token: str = ""):
+        self.data_dir = Path(data_dir)
+        self.recipes_path = Path(recipes_path) if recipes_path else ROOT / "kitchen" / "recipes.json"
+        self.now_fn = now_fn or time.time
+        self.token = str(token or "")
+        self._lock = threading.RLock()
+        self._recipes_cache: list[dict] | None = None
+        self.simulator = Simulator(self)
+
+    # ---- data access ----
+    def audit_path(self) -> Path:
+        return self.data_dir / "audit.jsonl"
+
+    def diet_log_path(self) -> Path:
+        return self.data_dir / "diet_log.jsonl"
+
+    def diet_profile_path(self) -> Path:
+        return self.data_dir / "diet_profile.json"
+
+    def resume_path(self) -> Path:
+        return self.data_dir / "resume.json"
+
+    def ui_events_path(self) -> Path:
+        return self.data_dir / "ui_events.jsonl"
+
+    def recipes(self) -> list[dict]:
+        if self._recipes_cache is None:
+            self._recipes_cache = _load_recipes_raw(self.recipes_path)
+        return self._recipes_cache
+
+    def _metrics_json(self) -> dict | None:
+        for p in (self.data_dir / "metrics.json", ROOT / "data" / "metrics.json"):
+            obj = _read_json(p)
+            if obj:
+                return obj
+        return None
+
+    def _audit_entries(self) -> list[dict]:
+        try:
+            return audit_mod.read_audit(self.audit_path())
+        except Exception:  # noqa: BLE001 — 坏行/权限不崩管理台
+            return _read_jsonl(self.audit_path())
+
+    def _diet_entries(self) -> list[dict]:
+        return _read_jsonl(self.diet_log_path())
+
+    def _device_status(self, now: float) -> dict:
+        events = _read_jsonl(self.ui_events_path(), limit=80)
+        power = None
+        for e in reversed(events):
+            if str(e.get("event") or "").startswith("power_"):
+                power = e
+                break
+        stale = True
+        if power is not None:
+            try:
+                stale = (now - float(power.get("ts") or 0)) > 300
+            except (TypeError, ValueError):
+                stale = True
+        ev = str((power or {}).get("event") or "")
+        if ev == "power_sleep":
+            state, label = "sleep", "休眠省电中"
+        elif ev == "power_dim":
+            state, label = "dim", "降亮待机中"
+        elif ev == "power_wake":
+            state, label = "active", "已唤醒"
+        else:
+            state, label = "standby", "待机/未连接"
+        if stale and state != "standby":
+            label = f"{label}（最近状态，{(_fmt_time(power.get('ts')))}）"
+        return {
+            "state": state,
+            "label": label,
+            "ts": (power or {}).get("ts"),
+            "time": _fmt_time((power or {}).get("ts")),
+            "backlight": (power or {}).get("backlight"),
+            "latest_event": ev or None,
+            "stale": stale,
+        }
+
+    def _diet_summary(self, now: float) -> dict:
+        start, end, today = _day_bounds(now)
+        rows = [e for e in self._diet_entries()
+                if str(e.get("date") or "") == today
+                or (start <= float(e.get("ts") or 0) < end)]
+        meals = len(rows)
+        kcal = 0.0
+        gaps: list[str] = []
+        for e in rows:
+            nut = e.get("nutrition") if isinstance(e.get("nutrition"), dict) else {}
+            totals = nut.get("totals") if isinstance(nut.get("totals"), dict) else {}
+            try:
+                kcal += float(totals.get("kcal") or 0)
+            except (TypeError, ValueError):
+                pass
+        # 用既有 nutrition.summarize 算 gaps（仅当可用，避免重复逻辑）
+        try:
+            from kitchen import nutrition
+            prof = _read_json(self.diet_profile_path()) or {}
+            members = prof.get("members") if isinstance(prof.get("members"), list) else None
+            if members is None:
+                try:
+                    from kitchen import nutrition_data as nd
+                    members = [nd.DEFAULT_PROFILE]
+                except Exception:  # noqa: BLE001
+                    members = []
+            summary = nutrition.summarize(rows, members, date=today)
+            kcal = float(summary["nutrients"]["kcal"]["actual"])
+            gaps = list(summary.get("gaps") or [])
+            member_labels = list(summary.get("profile_labels") or [])
+        except Exception:  # noqa: BLE001 — 管理台缺营养模块时仍给出餐次/kcal
+            member_labels = []
+        gap_labels = {
+            "veg": "蔬菜", "protein": "蛋白质", "calcium": "钙", "iron": "铁",
+            "vitc": "维C", "fiber": "纤维", "soy_nuts": "豆制品",
+            "animal": "鱼禽肉蛋", "grain": "主食", "sodium_high": "少盐",
+            "kcal": "能量", "tuber": "薯类", "fruit": "水果", "dairy": "奶类",
+        }
+        return {
+            "date": today,
+            "meals": meals,
+            "kcal": round(kcal, 1),
+            "gaps": gaps[:6],
+            "gap_labels": [gap_labels.get(g, g) for g in gaps[:6]],
+            "member_labels": member_labels,
+            "range_note": "粗估 ±30%，仅作日常参考，非医疗/营养处方",
+        }
+
+    def dashboard(self) -> dict:
+        now = _now(self.now_fn)
+        start, end, today = _day_bounds(now)
+        entries = self._audit_entries()
+        today_rows = []
+        for e in entries:
+            try:
+                ts = float(e.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if start <= ts < end:
+                today_rows.append(e)
+        patrol_rounds = 0
+        risk_events = 0
+        risk_by_level = {"warn": 0, "danger": 0, "unknown": 0}
+        ack_count = 0
+        vlm_calls = 0
+        prefilter_skipped = 0
+        prefilter_total = 0
+        prefilter_analyzed = 0
+        cook_started = 0
+        cook_done = 0
+        dishes: list[str] = []
+        for e in today_rows:
+            kind, action = str(e.get("kind") or ""), str(e.get("action") or "")
+            meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+            if kind == "patrol" and action == "round":
+                patrol_rounds += 1
+                risk = str(meta.get("risk") or e.get("risk") or "").lower()
+                if risk in risk_by_level:
+                    risk_events += 1
+                    risk_by_level[risk] += 1
+                pf = meta.get("prefilter") if isinstance(meta.get("prefilter"), dict) else {}
+                try:
+                    prefilter_total += int(pf.get("total") or 0)
+                    prefilter_analyzed += int(pf.get("analyzed") or 0)
+                    prefilter_skipped += int(pf.get("skipped") or 0)
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    vlm_calls += int(meta.get("vlm_calls") or pf.get("analyzed") or 0)
+                except (TypeError, ValueError):
+                    pass
+            elif kind == "patrol" and action == "ack":
+                ack_count += 1
+            elif kind == "cook" and action == "start":
+                cook_started += 1
+            elif kind == "cook" and action == "done":
+                cook_done += 1
+                dish = str(meta.get("dish") or e.get("title") or "").strip()
+                if dish:
+                    dishes.append(dish)
+        skip_pct = (round(100.0 * prefilter_skipped / prefilter_total, 1)
+                    if prefilter_total > 0 else 0.0)
+        try:
+            chain = audit_mod.verify_audit_chain(self.audit_path())
+        except Exception:  # noqa: BLE001
+            chain = {"ok": False, "count": len(entries), "broken_at": None,
+                     "reason": "审计链校验不可用"}
+        recent = []
+        for e in reversed(entries[-12:]):
+            meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+            recent.append({
+                "ts": e.get("ts"), "time": _fmt_time(e.get("ts")),
+                "kind": e.get("kind") or "patrol",
+                "kind_label": KIND_LABELS.get(str(e.get("kind") or ""), e.get("kind") or "事件"),
+                "action": e.get("action") or "",
+                "title": e.get("title") or e.get("action") or "事件",
+                "summary": e.get("summary") or "",
+                "risk": meta.get("risk") or e.get("risk") or "",
+                "hash": str(e.get("hash") or "")[:12],
+                "cue": (meta.get("feedback") or {}).get("cue") if isinstance(meta.get("feedback"), dict) else "",
+            })
+        return {
+            "date": today,
+            "now": now,
+            "now_time": _fmt_time(now),
+            "patrol_rounds": patrol_rounds,
+            "risk_events": risk_events,
+            "risk_by_level": risk_by_level,
+            "ack_count": ack_count,
+            "vlm_calls": vlm_calls,
+            "prefilter": {
+                "total": prefilter_total, "analyzed": prefilter_analyzed,
+                "skipped": prefilter_skipped, "skip_pct": skip_pct,
+            },
+            "cook_started": cook_started,
+            "cook_done": cook_done,
+            "dishes_today": dishes[:8],
+            "diet": self._diet_summary(now),
+            "device": self._device_status(now),
+            "recent_events": recent,
+            "audit_total": len(entries),
+            "chain": {
+                "ok": bool(chain.get("ok")),
+                "count": int(chain.get("count", len(entries)) or 0),
+                "broken_at": chain.get("broken_at"),
+                "reason": chain.get("reason") or "",
+            },
+            "has_audit": self.audit_path().is_file(),
+        }
+
+    def presets_payload(self) -> dict:
+        return {
+            "presets": presets_mod.list_presets(),
+            "current": presets_mod.current_state(self.data_dir),
+            "defaults": {
+                "voice": {"patrol": "沉稳男声", "recipe": "亲切女声"},
+                "safety": state_mod.runtime_limits(),
+            },
+        }
+
+    def preview_preset(self, preset_id: str) -> dict:
+        return presets_mod.preview(self.data_dir, preset_id)
+
+    def apply_preset(self, preset_id: str) -> dict:
+        with self._lock:
+            res = presets_mod.apply_preset(self.data_dir, preset_id, now=_now(self.now_fn))
+            self.simulator._sync_preset()
+            return res
+
+    def restore_preset(self) -> dict:
+        with self._lock:
+            res = presets_mod.restore_previous(self.data_dir)
+            self.simulator._sync_preset()
+            return res
+
+    def recipes_payload(self, query: str = "") -> dict:
+        recs = self.recipes()
+        q = str(query or "").strip().lower()
+        matched = []
+        for r in recs:
+            hay = " ".join([
+                str(r.get("name") or ""),
+                " ".join(str(x) for x in (r.get("needs") or [])),
+                " ".join(str(x) for x in (r.get("tags") or [])),
+                " ".join(str(x) for x in (r.get("extra_needs") or [])),
+            ]).lower()
+            if not q or q in hay:
+                matched.append({
+                    "name": r.get("name") or "",
+                    "mins": r.get("mins") or 0,
+                    "tags": list(r.get("tags") or []),
+                    "needs": _recipe_needs(r),
+                    "steps_count": len(r.get("steps") or []),
+                    "primary_ingredients": list(r.get("primary_ingredients") or r.get("main_ingredients") or []),
+                })
+        metrics = self._metrics_json() or {}
+        rmeta = metrics.get("recipes") if isinstance(metrics.get("recipes"), dict) else {}
+        pool_names = sorted({n for r in recs for n in _recipe_needs(r)})
+        pool_n, covered_n, ratio = len(pool_names), 0, None
+        source = "实时读取菜谱库"
+        try:
+            from kitchen import cooking
+            st = cooking.coverage_stats(recs)
+            pool_n, covered_n, ratio = int(st["pool"]), int(st["covered"]), st["ratio"]
+            pool_names = sorted({str(x) for g in cooking.COMMON_INGREDIENTS.values() for x in g})
+        except Exception:  # noqa: BLE001 — 精简环境兜底：分母退化为 needs 并集
+            covered_n = len(pool_names)
+            ratio = 1.0 if pool_n else 0.0
+            if rmeta:
+                pool_n = int(rmeta.get("ingredient_pool") or pool_n)
+                covered_n = int(rmeta.get("ingredient_covered") or covered_n)
+                ratio = rmeta.get("coverage_ratio", ratio)
+                source = "data/metrics.json"
+        try:
+            size_bytes = self.recipes_path.stat().st_size
+        except OSError:
+            size_bytes = 0
+        return {
+            "total": len(recs),
+            "matched": len(matched),
+            "query": query,
+            "items": matched[:80],
+            "file_bytes": size_bytes,
+            "file_kb": round(size_bytes / 1024.0, 1),
+            "pool": pool_n,
+            "covered": covered_n,
+            "coverage_ratio": ratio,
+            "pool_names": pool_names,
+            "metrics_source": source,
+            "note": "菜谱步骤来自本地 recipes.json 真值库，模型只负责识别/抽取，不自由编步骤。",
+        }
+
+    def notify_payload(self) -> dict:
+        env = os.environ
+        settings_notify = {}
+        try:
+            from kitchen import settings as settings_mod
+            settings_notify = settings_mod.get("notify", {})
+        except Exception:  # noqa: BLE001
+            settings_notify = {}
+        if not isinstance(settings_notify, dict):
+            settings_notify = {}
+        channel = str(env.get("WX_CHANNEL") or settings_notify.get("channel") or "").strip().lower()
+        channels = [
+            {"id": "serverchan", "label": "Server酱",
+             "ready": bool(env.get("WX_SENDKEY", "").strip()),
+             "detail": "WX_SENDKEY 已配置" if env.get("WX_SENDKEY", "").strip() else "未配置 WX_SENDKEY"},
+            {"id": "wxpusher", "label": "WxPusher",
+             "ready": bool(env.get("WXPUSHER_APP_TOKEN", "").strip()
+                           and env.get("WXPUSHER_UID", "").strip()),
+             "detail": "WXPUSHER_APP_TOKEN + WXPUSHER_UID 已配置"
+             if (env.get("WXPUSHER_APP_TOKEN", "").strip()
+                 and env.get("WXPUSHER_UID", "").strip()) else "未配置 WxPusher 凭据"},
+            {"id": "wecom", "label": "企业微信",
+             "ready": False, "detail": "预留接口位（未实现，不冒充已接通）"},
+            {"id": "hardware", "label": "屏幕 + 语音 + 补光灯",
+             "ready": True, "detail": "板端主进程直接执行；状态见右欄"},
+        ]
+        device = self._device_status(_now(self.now_fn))
+        power_bench = _read_json(self.app_root() / "data" / "board_power_test.json") or {}
+        wake_preview = power_bench.get("wake_preview") if isinstance(power_bench, dict) else []
+        wake_ms = {}
+        if isinstance(wake_preview, list):
+            for ev in wake_preview:
+                if isinstance(ev, dict) and ev.get("trigger") and ev.get("preview_ms") is not None:
+                    wake_ms[str(ev["trigger"])] = ev["preview_ms"]
+        active = presets_mod.load_active(self.data_dir) or {}
+        limits = state_mod.runtime_limits()
+        return {
+            "channel": channel or None,
+            "channels": channels,
+            "device": device,
+            "wake_preview": wake_ms,
+            "voice": active.get("voice") or {
+                "patrol": {"label": "沉稳男声"}, "recipe": {"label": "亲切女声"},
+            },
+            "safety": {
+                "stove_hot_threshold": limits["STOVE_HOT_THRESHOLD"],
+                "person_grace_sec": limits["PERSON_GRACE_SEC"],
+                "away_return_grace_sec": limits["AWAY_RETURN_GRACE_SEC"],
+                "ack_sec": limits["ACK_SEC"],
+                "source": active.get("label") or "默认阈值",
+            },
+            "power": active.get("power") or {"idle_dim_sec": 30.0, "idle_sleep_sec": 90.0},
+            "feedback_spec": feedback_mod.spec_rows(),
+            "feedback_note": "声光电屏规范由板端主进程执行并写入 audit_log 的 feedback 元数据；页面只展示规范与设备状态。",
+        }
+
+    def app_root(self) -> Path:
+        return ROOT
+
+    def export_csv_text(self) -> str:
+        now = _now(self.now_fn)
+        _, _, today = _day_bounds(now)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["record_type", "date", "time", "ts", "kind", "action",
+                    "title", "summary", "risk", "dish", "hash", "meta_json"])
+        for e in self._audit_entries():
+            meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+            w.writerow([
+                "audit", _fmt_time(e.get("ts"))[:10], _fmt_time(e.get("ts")),
+                e.get("ts") or "", e.get("kind") or "", e.get("action") or "",
+                e.get("title") or "", e.get("summary") or "",
+                meta.get("risk") or e.get("risk") or "",
+                meta.get("dish") or "", e.get("hash") or "",
+                json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+            ])
+        for e in self._diet_entries():
+            nut = e.get("nutrition") if isinstance(e.get("nutrition"), dict) else {}
+            totals = nut.get("totals") if isinstance(nut.get("totals"), dict) else {}
+            w.writerow([
+                "diet", str(e.get("date") or today), _fmt_time(e.get("ts")),
+                e.get("ts") or "", "diet", "meal", e.get("dish") or "",
+                f"kcal≈{totals.get('kcal', 0)}", "", e.get("dish") or "",
+                e.get("hash") or "",
+                json.dumps({"totals": totals, "servings": e.get("servings")},
+                           ensure_ascii=False, separators=(",", ":")),
+            ])
+        return "\ufeff" + buf.getvalue()
+
+    def export_html_text(self) -> str:
+        try:
+            from scripts import audit_report
+        except Exception:  # noqa: BLE001 — 直接脚本运行时按路径加载
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "audit_report", ROOT / "scripts" / "audit_report.py")
+            mod = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(mod)
+            audit_report = mod
+        doc, _ = audit_report.build_html(
+            self.audit_path(), limit=200, title="灶灵 ZaoLing · 复盘报告")
+        return doc
+
+    # ---- simulator ----
+    def sim_action(self, action: str, payload: dict | None = None) -> dict:
+        return self.simulator.action(action, payload or {})
+
+    def sim_reset(self) -> dict:
+        return self.simulator.reset()
+
+    def sim_query(self) -> dict:
+        return self.simulator.query()
+
+    def authorize(self, path: str, headers) -> bool:
+        if not self.token:
+            return True
+        if str(headers.get("X-Console-Token") or "") == self.token:
+            return True
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        return (q.get("token") or [""])[0] == self.token
+
+
+# ---------------------------------------------------------------------------
+# Single-file HTML (inline CSS/JS, no external assets)
+# ---------------------------------------------------------------------------
+PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>灶灵 ZaoLing · 管理台</title>
+<style>
+:root{
+  --bg:#071c1b; --bg2:#0a2523; --panel:#0e302d; --panel2:#123a36;
+  --line:#1d4d48; --line2:#28635c; --text:#eef8f5; --muted:#9cbcb6;
+  --orange:#f29a4a; --orange2:#ffb56b; --teal:#35c2a8; --red:#ee5c64;
+  --amber:#ffc14d; --blue:#7db8ff; --shadow:0 10px 30px rgba(0,0,0,.28);
+  --radius:16px; --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.5}
+body{background:radial-gradient(1200px 600px at 85% -10%,#123b37 0%,var(--bg) 55%) fixed}
+a{color:inherit}
+button{font-family:inherit}
+.wrap{max-width:1080px;margin:0 auto;padding:18px 14px 48px}
+.top{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
+.brand{display:flex;gap:12px;align-items:center;min-width:0}
+.logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(145deg,var(--orange2),#e56f2f);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#0b2423;box-shadow:0 6px 18px rgba(242,154,74,.32);flex:0 0 auto}
+.brand h1{font-size:20px;line-height:1.2;margin:0;letter-spacing:.3px}
+.brand h1 span{font-size:12px;font-weight:600;color:var(--orange2);border:1px solid rgba(242,154,74,.42);padding:2px 7px;border-radius:99px;vertical-align:2px;margin-left:4px}
+.brand p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border-radius:99px;background:var(--panel);border:1px solid var(--line2);font-size:12.5px;white-space:nowrap}
+.pill i{width:8px;height:8px;border-radius:99px;background:var(--teal);box-shadow:0 0 0 3px rgba(53,194,168,.16);display:inline-block}
+.pill.sleep i{background:var(--blue)} .pill.warn i{background:var(--amber)} .pill.bad i{background:var(--red)}
+nav.tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scrollbar-width:none}
+nav.tabs::-webkit-scrollbar{display:none}
+.tab-btn{flex:0 0 auto;border:1px solid var(--line);background:rgba(14,48,45,.72);color:var(--muted);padding:10px 15px;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;transition:.15s}
+.tab-btn:hover{border-color:var(--line2);color:var(--text)}
+.tab-btn.active{background:linear-gradient(135deg,rgba(242,154,74,.2),rgba(53,194,168,.14));color:#fff;border-color:rgba(242,154,74,.55);box-shadow:inset 0 0 0 1px rgba(255,181,107,.1)}
+section.tab{display:none;animation:fade .18s ease}
+section.tab.active{display:block}
+@keyframes fade{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
+h2.sec{font-size:15px;margin:18px 0 10px;display:flex;align-items:center;gap:8px;color:#dff4ef}
+h2.sec small{font-size:12px;color:var(--muted);font-weight:500}
+.grid{display:grid;gap:10px}
+.grid.g6{grid-template-columns:repeat(6,minmax(0,1fr))}
+.grid.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (max-width:900px){.grid.g6{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:560px){.grid.g6{grid-template-columns:repeat(2,minmax(0,1fr))}.grid.g3,.grid.g2{grid-template-columns:1fr}.brand p{display:none}}
+.card{background:linear-gradient(160deg,rgba(18,58,54,.94),rgba(14,48,45,.94));border:1px solid var(--line);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
+.metric{min-height:106px;display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+.metric .k{color:var(--muted);font-size:12px;line-height:1.35}
+.metric .v{font-size:25px;font-weight:800;letter-spacing:.2px;line-height:1.1;word-break:break-word}
+.metric .v small{font-size:12px;font-weight:500;color:var(--muted);margin-left:3px}
+.metric .sub{font-size:11.5px;color:var(--muted);line-height:1.35}
+.metric.orange .v{color:var(--orange2)} .metric.teal .v{color:#5fe0c8} .metric.red .v{color:#ff8087}
+.metric.amber .v{color:var(--amber)} .metric.blue .v{color:var(--blue)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.spread{justify-content:space-between}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:9px 14px;border-radius:11px;border:1px solid var(--line2);background:var(--panel2);color:var(--text);font-weight:650;font-size:13.5px;cursor:pointer;text-decoration:none;transition:.15s}
+.btn:hover{filter:brightness(1.12);border-color:var(--teal)}
+.btn.primary{background:linear-gradient(135deg,var(--orange),#dd772f);border-color:transparent;color:#0b2423}
+.btn.ghost{background:transparent;color:var(--muted)}
+.btn.danger{background:rgba(238,92,100,.13);border-color:rgba(238,92,100,.5);color:#ff9aa0}
+.btn:disabled{opacity:.42;cursor:not-allowed;filter:none}
+.btn.sm{min-height:34px;padding:6px 10px;font-size:12.5px;border-radius:9px}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:99px;background:rgba(53,194,168,.12);border:1px solid rgba(53,194,168,.3);font-size:11.5px;color:#9ee9db;white-space:nowrap}
+.chip.orange{background:rgba(242,154,74,.13);border-color:rgba(242,154,74,.34);color:var(--orange2)}
+.chip.red{background:rgba(238,92,100,.13);border-color:rgba(238,92,100,.4);color:#ff9fa4}
+.chip.amber{background:rgba(255,193,77,.12);border-color:rgba(255,193,77,.38);color:var(--amber)}
+.chip.muted{background:rgba(255,255,255,.05);border-color:var(--line);color:var(--muted)}
+.chip.blue{background:rgba(125,184,255,.12);border-color:rgba(125,184,255,.35);color:var(--blue)}
+.events{display:flex;flex-direction:column;gap:8px}
+.event{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:start;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(7,28,27,.45)}
+.event .et{font-size:11.5px;color:var(--muted);white-space:nowrap;padding-top:2px}
+.event .etitle{font-weight:650;font-size:13.5px;margin:0 0 2px}
+.event .esum{font-size:12.5px;color:var(--muted);margin:0;overflow-wrap:anywhere}
+.empty{padding:22px 14px;text-align:center;color:var(--muted);border:1px dashed var(--line2);border-radius:12px;font-size:13px}
+.chain-ok{color:#7fe8d6} .chain-bad{color:#ff9aa0}
+.preset-card{display:flex;flex-direction:column;gap:10px;position:relative;overflow:hidden}
+.preset-card.active{border-color:var(--orange);box-shadow:0 0 0 1px rgba(242,154,74,.25),var(--shadow)}
+.preset-card .phead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.preset-card h3{margin:0;font-size:17px}
+.preset-card .tagline{color:var(--muted);font-size:12.5px;min-height:34px}
+.kv{display:grid;grid-template-columns:86px 1fr;gap:5px 10px;font-size:12.5px}
+.kv dt{color:var(--muted);margin:0} .kv dd{margin:0;overflow-wrap:anywhere}
+.preview-box{margin-top:10px;border-color:rgba(242,154,74,.45)}
+.preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (max-width:560px){.preview-grid{grid-template-columns:1fr}}
+.diff{font-size:12.5px;line-height:1.65;background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.diff b{color:var(--orange2);font-weight:650}
+.diff .to{color:#8ce7d7}
+.searchrow{display:flex;gap:8px;margin:10px 0}
+input[type=text]{flex:1;min-width:0;background:rgba(7,28,27,.65);border:1px solid var(--line2);border-radius:11px;color:var(--text);padding:10px 12px;font-size:14px;outline:none}
+input[type=text]:focus{border-color:var(--orange)}
+.recipe-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (max-width:620px){.recipe-list{grid-template-columns:1fr}}
+.recipe{padding:12px;border:1px solid var(--line);border-radius:13px;background:rgba(7,28,27,.42)}
+.recipe .rname{font-weight:700;font-size:14.5px;margin-bottom:4px;display:flex;justify-content:space-between;gap:8px}
+.recipe .rneed{color:var(--muted);font-size:12px;line-height:1.5}
+.poolwrap{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:12.5px;min-width:620px}
+th,td{padding:9px 10px;text-align:left;border-bottom:1px solid rgba(29,77,72,.65);vertical-align:top}
+th{color:var(--muted);font-weight:600;background:rgba(7,28,27,.45);position:sticky;top:0}
+tr:last-child td{border-bottom:0}
+.sim-wrap{display:grid;grid-template-columns:1.05fr .95fr;gap:12px}
+@media (max-width:760px){.sim-wrap{grid-template-columns:1fr}}
+.sim-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+@media (max-width:480px){.sim-buttons{grid-template-columns:1fr}}
+.sim-buttons .btn{min-height:48px;font-size:14px}
+.sim-status{display:flex;gap:7px;flex-wrap:wrap;margin:9px 0}
+.sim-reply{background:rgba(7,28,27,.65);border:1px solid var(--line2);border-left:4px solid var(--orange);border-radius:12px;padding:12px;font-size:13.5px;min-height:64px}
+.sim-state{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.sim-state .cell{background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12px}
+.sim-state .cell b{display:block;font-size:15px;margin-top:2px}
+.sim-log{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:270px;overflow:auto}
+.sim-log .lrow{font-size:12px;border-bottom:1px dashed rgba(29,77,72,.7);padding:6px 0;color:var(--muted)}
+.sim-log .lrow b{color:var(--text);font-weight:650}
+.notice{font-size:12px;color:var(--muted);background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:11px;padding:10px 12px;margin-top:10px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,18px);background:#123a36;border:1px solid var(--orange);color:#fff;padding:11px 16px;border-radius:12px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:20;max-width:90vw;box-shadow:var(--shadow)}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">灶</div>
+      <div>
+        <h1>灶灵 ZaoLing <span>管理台</span></h1>
+        <p>灶台边的 AI 值班员 · 离开厨房也盯着灶台</p>
+      </div>
+    </div>
+    <div id="statusPill" class="pill"><i></i><span>连接中…</span></div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="dashboard">今日看板</button>
+    <button class="tab-btn" data-tab="presets">场景预设</button>
+    <button class="tab-btn" data-tab="recipes">菜谱与食材</button>
+    <button class="tab-btn" data-tab="notify">通知与硬件</button>
+    <button class="tab-btn" data-tab="sim">模拟灶灵</button>
+  </nav>
+
+  <section class="tab active" id="tab-dashboard">
+    <div class="row spread">
+      <h2 class="sec" style="margin:0">今日看板 <small id="dashDate"></small></h2>
+      <div class="row">
+        <button class="btn sm ghost" id="btnRefresh">刷新数据</button>
+        <a class="btn sm" id="btnCsv" href="/api/export.csv">导出复盘 CSV</a>
+        <a class="btn sm primary" id="btnHtml" href="/api/export.html">导出复盘 HTML</a>
+      </div>
+    </div>
+    <div class="grid g6" id="metrics" style="margin-top:12px"></div>
+    <div class="card" id="chainBar" style="margin-top:10px"></div>
+    <h2 class="sec">最近事件 <small>哈希链证据（最新在前）</small></h2>
+    <div class="events" id="recentEvents"></div>
+  </section>
+
+  <section class="tab" id="tab-presets">
+    <div class="row spread">
+      <h2 class="sec" style="margin:0">场景预设 <small>一键换家庭：营养成员 / 忌口 / 音色 / 安全宽限 / 休眠</small></h2>
+      <button class="btn sm ghost" id="btnRestorePreset">恢复上一套</button>
+    </div>
+    <div class="grid g3" id="presetCards" style="margin-top:12px"></div>
+    <div id="presetPreview"></div>
+    <div class="notice" id="presetCurrent"></div>
+  </section>
+
+  <section class="tab" id="tab-recipes">
+    <h2 class="sec" style="margin-top:0">菜谱与食材 <small>本地真值库 · 不靠大模型自由发挥步骤</small></h2>
+    <div class="grid g3" id="recipeStats"></div>
+    <div class="searchrow">
+      <input type="text" id="recipeSearch" placeholder="搜菜名 / 食材 / 标签，如：西红柿、鸡蛋、辣">
+      <button class="btn primary" id="btnRecipeSearch">搜索</button>
+    </div>
+    <div class="recipe-list" id="recipeList"></div>
+    <h2 class="sec">食材池 <small id="poolMeta"></small></h2>
+    <div class="card"><div class="poolwrap" id="poolWrap"></div></div>
+  </section>
+
+  <section class="tab" id="tab-notify">
+    <h2 class="sec" style="margin-top:0">通知与硬件</h2>
+    <div class="grid g2">
+      <div class="card">
+        <h2 class="sec" style="margin-top:0">通知通道 <small id="notifyChannel"></small></h2>
+        <div id="notifyChannels" class="grid" style="gap:8px"></div>
+        <div class="notice">密钥只从环境变量读取，管理台不回显明文。未配置的通道如实标灰，不冒充已接通。</div>
+      </div>
+      <div class="card">
+        <h2 class="sec" style="margin-top:0">硬件状态与参数</h2>
+        <div id="hardwareInfo"></div>
+        <div class="notice" id="notifyVoice"></div>
+      </div>
+    </div>
+    <h2 class="sec">声 · 光 · 电 · 屏 反馈规范 <small>统一编码，触发写入 audit_log</small></h2>
+    <div class="tablewrap"><table id="feedbackTable">
+      <thead><tr><th>事件</th><th>补光灯</th><th>屏幕</th><th>提示音</th><th>语音提示</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <div class="notice" id="feedbackNote"></div>
+  </section>
+
+  <section class="tab" id="tab-sim">
+    <h2 class="sec" style="margin-top:0">模拟灶灵 <small>不接硬件，点按钮看状态机与回答</small></h2>
+    <div class="sim-wrap">
+      <div class="card">
+        <div class="row spread">
+          <div class="sim-status" id="simStatus"></div>
+          <span class="chip blue" id="simPreset">默认参数</span>
+        </div>
+        <div class="sim-buttons">
+          <button class="btn primary" data-sim="leave">离开厨房（我出门了）</button>
+          <button class="btn" data-sim="stove_on">灶台开火</button>
+          <button class="btn" data-sim="what_to_eat">今天吃什么</button>
+          <button class="btn" data-sim="ack">我在这里</button>
+          <button class="btn ghost" data-sim="return">回到厨房</button>
+          <button class="btn ghost" data-sim="stove_off">关火</button>
+          <button class="btn ghost" data-sim="advance" data-seconds="30">等 30 秒</button>
+          <button class="btn ghost" data-sim="advance" data-seconds="60">等 60 秒</button>
+        </div>
+        <div class="searchrow">
+          <input type="text" id="simIngredients" value="西红柿,鸡蛋,土豆" aria-label="模拟食材">
+          <button class="btn sm ghost" data-sim="what_to_eat">按这些食材推荐</button>
+          <button class="btn sm ghost" data-sim="reset">重置</button>
+        </div>
+        <div class="sim-reply" id="simReply"></div>
+        <div class="sim-state" id="simState"></div>
+        <div class="notice" id="simNote"></div>
+      </div>
+      <div class="card">
+        <h2 class="sec" style="margin-top:0">状态机记录 <small>最近 8 步</small></h2>
+        <div class="sim-log" id="simLog"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    灶灵 ZaoLing · 单文件管理台（Python 标准库 HTTP 服务，无第三方前端依赖）<br>
+    营养数据为日常粗估（±30%），非医疗诊断或营养处方；模拟器不写入真实审计链。
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null};
+function token(){ return new URLSearchParams(location.search).get('token') || ''; }
+function apiUrl(path){
+  const u = new URL(path, location.origin);
+  const t = token(); if(t) u.searchParams.set('token', t);
+  return u.toString();
+}
+function esc(v){
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg){
+  const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(window.__toastT); window.__toastT = setTimeout(()=>el.classList.remove('show'), 2600);
+}
+async function api(path, opts){
+  const headers = Object.assign({'Accept':'application/json'}, (opts && opts.headers) || {});
+  const t = token(); if(t) headers['X-Console-Token'] = t;
+  const r = await fetch(apiUrl(path), Object.assign({}, opts || {}, {headers}));
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('application/json') ? await r.json() : await r.text();
+  if(!r.ok){ throw new Error((data && data.error) || ('HTTP ' + r.status)); }
+  return data;
+}
+function setTab(name){
+  S.tab = name;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
+  if(name === 'dashboard') loadDashboard();
+  else if(name === 'presets') loadPresets();
+  else if(name === 'recipes') loadRecipes();
+  else if(name === 'notify') loadNotify();
+  else if(name === 'sim') loadSim();
+}
+document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
+document.getElementById('btnCsv').href = apiUrl('/api/export.csv');
+document.getElementById('btnHtml').href = apiUrl('/api/export.html');
+
+function metric(k, v, unit, sub, cls){
+  return '<div class="card metric ' + (cls || '') + '"><div class="k">' + esc(k) + '</div>' +
+    '<div class="v">' + esc(v) + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</div>' +
+    '<div class="sub">' + esc(sub || '') + '</div></div>';
+}
+function riskChip(risk){
+  const map = {safe:['安全','teal'], warn:['留意','amber'], danger:['危险','red'], unknown:['待判定','amber']};
+  const [lbl, cls] = map[risk] || [risk || '—','muted'];
+  return '<span class="chip ' + cls + '">' + esc(lbl) + '</span>';
+}
+async function loadDashboard(){
+  try{
+    const d = await api('/api/dashboard'); S.dashboard = d;
+    document.getElementById('dashDate').textContent = d.date || '';
+    const pill = document.getElementById('statusPill');
+    const st = d.device || {};
+    pill.className = 'pill ' + (st.state === 'sleep' || st.state === 'dim' ? 'sleep' : '');
+    pill.innerHTML = '<i></i><span>' + esc(st.label || '待机中') + '</span>';
+    const pf = d.prefilter || {};
+    const diet = d.diet || {};
+    document.getElementById('metrics').innerHTML =
+      metric('今日巡检', d.patrol_rounds, '轮', 'audit_log 今日 round 记录', 'teal') +
+      metric('风险 / 确认', d.risk_events + ' / ' + d.ack_count, '次', 'warn ' + (d.risk_by_level?.warn || 0) + ' · danger ' + (d.risk_by_level?.danger || 0) + ' · unknown ' + (d.risk_by_level?.unknown || 0), d.risk_events ? 'amber' : '') +
+      metric('VLM 调用', d.vlm_calls, '次', '预筛跳过 ' + (pf.skipped || 0) + ' 次 · 省 ' + (pf.skip_pct || 0) + '%', 'blue') +
+      metric('今日做菜', d.cook_started, '道', '完成 ' + d.cook_done + ' 道' + (d.dishes_today.length ? ' · ' + d.dishes_today.join('、') : ''), 'orange') +
+      metric('营养粗估', (diet.meals || 0) + ' 餐', (diet.kcal || 0) + ' 千卡', (diet.gap_labels && diet.gap_labels.length ? '缺口：' + diet.gap_labels.join('、') : '按已记录餐次统计 · ±30%粗估'), '') +
+      metric('设备状态', st.state === 'sleep' ? '休眠' : st.state === 'dim' ? '降亮' : st.state === 'active' ? '唤醒' : '待机', '', (st.time && st.time !== '-' ? '最近：' + st.time : '尚无上电事件'), st.state === 'sleep' ? 'blue' : 'teal');
+    const chainOk = d.chain && d.chain.ok;
+    document.getElementById('chainBar').innerHTML =
+      '<div class="row spread"><div><b class="' + (chainOk ? 'chain-ok' : 'chain-bad') + '">' +
+      (chainOk ? '哈希链 OK' : '哈希链异常') + '</b> · ' + (d.chain?.count || 0) +
+      ' 条记录' + (d.chain?.reason ? ' · ' + esc(d.chain.reason) : '') +
+      '</div><span class="chip muted">数据源 data/audit.jsonl</span></div>' +
+      (d.has_audit ? '' : '<div class="notice">还没有审计记录：在板端完成一轮巡检或做菜后这里会出现证据链。</div>');
+    const rec = d.recent_events || [];
+    document.getElementById('recentEvents').innerHTML = rec.length ? rec.map(e =>
+      '<div class="event"><div class="et">' + esc((e.time || '').slice(5)) + '</div>' +
+      '<div><p class="etitle">' + esc(e.title) + ' <span class="chip muted">' + esc(e.kind_label) + '</span> ' +
+      (e.risk ? riskChip(e.risk) : '') + (e.cue ? ' <span class="chip orange">' + esc(e.cue) + '</span>' : '') +
+      '</p><p class="esum">' + esc(e.summary) + '</p></div>' +
+      '<div class="et" title="' + esc(e.hash) + '">#' + esc(e.hash) + '</div></div>'
+    ).join('') : '<div class="empty">今日暂无事件记录</div>';
+  }catch(err){
+    document.getElementById('statusPill').innerHTML = '<i></i><span>连接失败</span>';
+    document.getElementById('metrics').innerHTML = '<div class="empty" style="grid-column:1/-1">读取失败：' + esc(err.message) + '</div>';
+  }
+}
+
+async function loadPresets(){
+  try{
+    const p = await api('/api/presets'); S.presets = p;
+    const cur = p.current || {};
+    const activeId = (cur.active || {}).id || '';
+    document.getElementById('btnRestorePreset').disabled = !cur.has_backup;
+    document.getElementById('presetCards').innerHTML = (p.presets || []).map(x => {
+      const active = x.id === activeId;
+      return '<div class="card preset-card ' + (active ? 'active' : '') + '">' +
+        '<div class="phead"><h3>' + esc(x.label) + '</h3>' + (active ? '<span class="chip orange">当前生效</span>' : '<span class="chip muted">' + esc(x.id) + '</span>') + '</div>' +
+        '<div class="tagline">' + esc(x.tagline) + '</div>' +
+        '<dl class="kv"><dt>营养成员</dt><dd>' + esc((x.member_labels || []).join('、')) + '</dd>' +
+        '<dt>忌口</dt><dd>' + esc((x.avoid_tags || []).concat(x.avoid_ingredients || []).join('、') || '无默认忌口') + '</dd>' +
+        '<dt>音色</dt><dd>巡检 ' + esc(x.voice_labels?.patrol || '') + ' / 菜谱 ' + esc(x.voice_labels?.recipe || '') + '</dd>' +
+        '<dt>安全宽限</dt><dd>在家 ' + esc(x.safety.person_grace_sec) + 's · 离开厨房 ' + esc(x.safety.away_return_grace_sec) + 's</dd>' +
+        '<dt>休眠</dt><dd>降亮 ' + esc(x.power.idle_dim_sec) + 's · 熄屏 ' + esc(x.power.idle_sleep_sec) + 's</dd></dl>' +
+        '<div class="row"><button class="btn sm" onclick="previewPreset(\'' + esc(x.id) + '\')">预览</button>' +
+        '<button class="btn sm primary" onclick="applyPreset(\'' + esc(x.id) + '\')">应用这套</button></div></div>';
+    }).join('');
+    const active = cur.active;
+    document.getElementById('presetCurrent').innerHTML = active
+      ? '当前生效：<b>' + esc(active.label) + '</b> · 成员 ' + esc((cur.member_labels || []).join('、')) +
+        ' · 忌口 ' + esc((active.avoid_tags || []).concat(active.avoid_ingredients || []).join('、') || '无') +
+        ' · 应用时间 ' + esc(active.applied_at ? new Date(active.applied_at * 1000).toLocaleString() : '-')
+      : '尚未应用场景预设：当前使用板端默认参数（巡检男声 / 菜谱女声，家 60s / 离开厨房 30s，降亮 30s / 休眠 90s）。';
+  }catch(err){ toast('读取预设失败：' + err.message); }
+}
+async function previewPreset(id){
+  try{
+    const r = await api('/api/presets/preview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({preset:id})});
+    const c = r.changes || {};
+    const row = (k, from, to) => '<div><b>' + esc(k) + '</b>：' + esc(from || '—') + ' → <span class="to">' + esc(to || '—') + '</span></div>';
+    document.getElementById('presetPreview').innerHTML =
+      '<div class="card preview-box"><div class="row spread"><h3 style="margin:0;font-size:15px">预览：' + esc(r.preset.label) + '</h3>' +
+      '<button class="btn sm primary" onclick="applyPreset(\'' + esc(r.preset.id) + '\')">应用这套</button></div>' +
+      '<div class="preview-grid" style="margin-top:10px"><div class="diff">' +
+      row('营养成员', (c.members?.from_labels || []).join('、'), (c.members?.to_labels || []).join('、')) +
+      row('忌口标签', (c.avoid_tags?.from || []).join('、'), (c.avoid_tags?.to || []).join('、')) +
+      row('忌口食材', (c.avoid_ingredients?.from || []).join('、'), (c.avoid_ingredients?.to || []).join('、')) +
+      '</div><div class="diff">' +
+      row('音色', c.voice?.from ? ('巡检 ' + (c.voice.from.patrol?.label || '默认') + ' / 菜谱 ' + (c.voice.from.recipe?.label || '默认')) : '默认：沉稳男声 / 亲切女声', '巡检 ' + (c.voice?.to?.patrol?.label || '') + ' / 菜谱 ' + (c.voice?.to?.recipe?.label || '')) +
+      row('安全宽限（在家/离开厨房/确认）', c.safety?.from ? [c.safety.from.person_grace_sec, c.safety.from.away_return_grace_sec, c.safety.from.ack_sec].join('/') + 's' : '默认 60/30/90s', [c.safety.to.person_grace_sec, c.safety.to.away_return_grace_sec, c.safety.to.ack_sec].join('/') + 's') +
+      row('休眠（降亮/熄屏）', c.power?.from ? c.power.from.idle_dim_sec + 's/' + c.power.from.idle_sleep_sec + 's' : '默认 30/90s', c.power.to.idle_dim_sec + 's/' + c.power.to.idle_sleep_sec + 's') +
+      '</div></div><div class="notice">预览不改盘；点「应用这套」会先保存上一套快照，可随时「恢复上一套」。</div></div>';
+  }catch(err){ toast('预览失败：' + err.message); }
+}
+async function applyPreset(id){
+  try{
+    await api('/api/presets/apply', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({preset:id})});
+    toast('已应用场景预设'); await loadPresets();
+  }catch(err){ toast('应用失败：' + err.message); }
+}
+document.getElementById('btnRestorePreset').addEventListener('click', async () => {
+  try{ await api('/api/presets/restore', {method:'POST'}); toast('已恢复上一套'); await loadPresets(); }
+  catch(err){ toast('恢复失败：' + err.message); }
+});
+
+async function loadRecipes(q){
+  try{
+    const query = q != null ? q : (document.getElementById('recipeSearch').value || '');
+    const r = await api('/api/recipes?q=' + encodeURIComponent(query)); S.recipes = r;
+    const cov = (r.coverage_ratio != null) ? (r.covered + '/' + r.pool + ' · ' + Math.round(r.coverage_ratio * 100) + '%') : (r.pool ? r.covered + '/' + r.pool : '—');
+    document.getElementById('recipeStats').innerHTML =
+      metric('菜谱总数', r.total, '道', '本地 recipes.json 真值库', 'orange') +
+      metric('食材池覆盖', cov, '', r.metrics_source, 'teal') +
+      metric('菜谱库体积', r.file_kb, 'KB', '单文件 JSON，无外部数据库', 'blue');
+    document.getElementById('recipeList').innerHTML = (r.items || []).length ? r.items.map(x =>
+      '<div class="recipe"><div class="rname"><span>' + esc(x.name) + '</span><span class="chip muted">' + esc(x.mins) + ' 分钟 · ' + esc(x.steps_count) + ' 步</span></div>' +
+      '<div class="rneed">主料：' + esc((x.primary_ingredients || []).join('、') || '—') + '<br>食材：' + esc((x.needs || []).join('、')) + '</div>' +
+      '<div class="poolwrap">' + (x.tags || []).map(t => '<span class="chip muted">' + esc(t) + '</span>').join('') + '</div></div>'
+    ).join('') : '<div class="empty" style="grid-column:1/-1">没有匹配「' + esc(query) + '」的菜谱</div>';
+    document.getElementById('poolMeta').textContent = r.pool ? (r.pool_names.length + ' 种常见食材，当前匹配 ' + r.matched + ' 道') : '';
+    document.getElementById('poolWrap').innerHTML = (r.pool_names || []).map(n => '<span class="chip">' + esc(n) + '</span>').join('') || '<span class="chip muted">暂无食材池</span>';
+  }catch(err){ toast('读取菜谱失败：' + err.message); }
+}
+document.getElementById('btnRecipeSearch').addEventListener('click', () => loadRecipes());
+document.getElementById('recipeSearch').addEventListener('keydown', e => { if(e.key === 'Enter') loadRecipes(); });
+
+async function loadNotify(){
+  try{
+    const n = await api('/api/notify'); S.notify = n;
+    document.getElementById('notifyChannel').textContent = n.channel ? '当前通道：' + n.channel : '当前未配置通道';
+    document.getElementById('notifyChannels').innerHTML = (n.channels || []).map(c =>
+      '<div class="row spread" style="padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:rgba(7,28,27,.4)">' +
+      '<div><b>' + esc(c.label) + '</b><div style="font-size:11.5px;color:var(--muted)">' + esc(c.detail) + '</div></div>' +
+      '<span class="chip ' + (c.ready ? 'teal' : 'muted') + '">' + (c.ready ? '已就绪' : '未配置/预留') + '</span></div>'
+    ).join('');
+    const st = n.device || {}, wake = n.wake_preview || {};
+    const wakeTxt = Object.keys(wake).length ? Object.entries(wake).map(([k,v]) => k + ' ' + v + 'ms').join(' · ') : '见板端测试数据';
+    document.getElementById('hardwareInfo').innerHTML =
+      '<dl class="kv"><dt>屏幕状态</dt><dd>' + esc(st.label || '未知') + '</dd>' +
+      '<dt>最近上电事件</dt><dd>' + esc(st.time || '—') + '</dd>' +
+      '<dt>背光</dt><dd>' + esc(st.backlight == null ? '—' : st.backlight) + '</dd>' +
+      '<dt>唤醒预览</dt><dd>' + esc(wakeTxt) + '</dd>' +
+      '<dt>安全阈值</dt><dd>灶热 ' + esc(n.safety.stove_hot_threshold) + ' · 在家 ' + esc(n.safety.person_grace_sec) + 's · 离开厨房 ' + esc(n.safety.away_return_grace_sec) + 's · 确认 ' + esc(n.safety.ack_sec) + 's（' + esc(n.safety.source) + '）</dd>' +
+      '<dt>闲时省电</dt><dd>降亮 ' + esc(n.power.idle_dim_sec) + 's · 熄屏 ' + esc(n.power.idle_sleep_sec) + 's</dd></dl>';
+    document.getElementById('notifyVoice').textContent = '音色：巡检 ' + (n.voice?.patrol?.label || '沉稳男声') + ' / 菜谱 ' + (n.voice?.recipe?.label || '亲切女声') + '（随场景预设写入）';
+    document.querySelector('#feedbackTable tbody').innerHTML = (n.feedback_spec || []).map(r =>
+      '<tr><td><b>' + esc(r.label) + '</b><br><span style="color:var(--muted)">' + esc(r.key) + '</span></td>' +
+      '<td>' + esc(r.light) + '</td><td><span class="chip" style="background:' + esc(r.screen) + '22;border-color:' + esc(r.screen) + '">' + esc(r.screen) + ' · ' + esc(r.screen_ms) + 'ms</span></td>' +
+      '<td>' + esc(r.sound) + '</td><td>' + esc(r.voice) + '</td></tr>'
+    ).join('');
+    document.getElementById('feedbackNote').textContent = n.feedback_note || '';
+  }catch(err){ toast('读取通知与硬件失败：' + err.message); }
+}
+
+async function loadSim(){
+  try{ renderSim(await api('/api/sim')); }catch(err){ toast('读取模拟器失败：' + err.message); }
+}
+function renderSim(s){
+  S.sim = s;
+  const riskCls = s.risk === 'danger' ? 'red' : s.risk === 'warn' || s.risk === 'unknown' ? 'amber' : 'teal';
+  document.getElementById('simStatus').innerHTML =
+    '<span class="chip ' + riskCls + '">' + esc(s.risk_label) + '</span>' +
+    '<span class="chip ' + (s.mode === 'away' ? 'blue' : '') + '">' + esc(s.mode_label) + '</span>';
+  document.getElementById('simPreset').textContent = '预设：' + (s.preset?.label || '默认参数');
+  document.getElementById('simReply').textContent = s.reply || '';
+  document.getElementById('simState').innerHTML =
+    '<div class="cell">灶台热度<b>' + esc(s.stove_hot) + '</b></div>' +
+    '<div class="cell">人在灶台边<b>' + (s.person_present ? '是' : '否') + '</b></div>' +
+    '<div class="cell">确认窗<b>' + (s.acked ? '有效' : '无') + '</b></div>' +
+    '<div class="cell">逻辑时间<b>' + esc((s.time || '').slice(11)) + '</b></div>' +
+    '<div class="cell" style="grid-column:1/-1">将触发动作<b>' + esc((s.actions || []).join(' → ') || '—') + '</b></div>' +
+    '<div class="cell" style="grid-column:1/-1">生效阈值<b>在家 ' + esc(s.limits?.person_grace_sec) + 's · 离开厨房 ' + esc(s.limits?.away_return_grace_sec) + 's · 确认 ' + esc(s.limits?.ack_sec) + 's · 灶热 ' + esc(s.limits?.stove_hot_threshold) + '</b></div>';
+  document.getElementById('simNote').textContent = s.note || '';
+  document.getElementById('simLog').innerHTML = (s.history || []).slice().reverse().map(h =>
+    '<div class="lrow"><b>' + esc((h.time || '').slice(11)) + ' · ' + esc(h.action) + '</b> ' + riskChip(h.risk) +
+    ' <span>' + esc(h.reply) + '</span></div>'
+  ).join('') || '<div class="empty">还没有操作</div>';
+}
+document.querySelectorAll('[data-sim]').forEach(b => b.addEventListener('click', async () => {
+  const act = b.dataset.sim;
+  if(act === 'reset'){ await simSend('reset', {}); return; }
+  const payload = {};
+  if(act === 'advance') payload.seconds = Number(b.dataset.seconds || 30);
+  if(act === 'what_to_eat') payload.ingredients = document.getElementById('simIngredients').value.split(/[,，]/).map(x=>x.trim()).filter(Boolean);
+  await simSend(act, payload);
+}));
+async function simSend(action, payload){
+  try{
+    const s = await api('/api/sim/action', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(Object.assign({action}, payload || {}))});
+    renderSim(s); if(action === 'reset') toast('模拟器已重置');
+  }catch(err){ toast('模拟失败：' + err.message); }
+}
+
+loadDashboard();
+setInterval(() => { if(S.tab === 'dashboard') loadDashboard(); }, 12000);
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# HTTP server (stdlib only)
+# ---------------------------------------------------------------------------
+class ConsoleHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address, app: ConsoleApp):
+        self.app = app
+        super().__init__(server_address, ConsoleHandler)
+
+
+class ConsoleHandler(BaseHTTPRequestHandler):
+    server_version = "ZaoLingConsole/1.0"
+
+    @property
+    def app(self) -> ConsoleApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # 静默/简洁：默认写到 stderr 即可
+        sys.stderr.write("[console] " + (fmt % args) + "\n")
+
+    # ---- helpers ----
+    def _send(self, code: int, body: bytes, ctype: str, extra_headers: dict | None = None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, code: int, obj: dict):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, data, "application/json; charset=utf-8")
+
+    def _err(self, code: int, msg: str):
+        self._json(code, {"ok": False, "error": msg})
+
+    def _authorized(self) -> bool:
+        if self.app.authorize(self.path, self.headers):
+            return True
+        if self.command == "GET" and urllib.parse.urlsplit(self.path).path == "/":
+            body = ("<!DOCTYPE html><meta charset=utf-8><title>灶灵管理台</title>"
+                    "<body style='font-family:sans-serif;padding:24px'>"
+                    "<h2>需要访问令牌</h2><p>请在地址后加 <code>?token=你的令牌</code> 重新打开。</p>"
+                    "</body>").encode("utf-8")
+            self._send(401, body, "text/html; charset=utf-8")
+        else:
+            self._err(401, "需要访问令牌：请在 URL 加 ?token=... 或带 X-Console-Token")
+        return False
+
+    def _read_json_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0:
+            return {}
+        if length > MAX_BODY:
+            raise ValueError("请求体过大")
+        raw = self.rfile.read(length)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("请求体不是合法 JSON")
+        if not isinstance(obj, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return obj
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self._authorized():
+            return
+        split = urllib.parse.urlsplit(self.path)
+        path = split.path
+        q = urllib.parse.parse_qs(split.query)
+        first = lambda k: (q.get(k) or [""])[0]
+        try:
+            if path in ("/", "/index.html"):
+                self._send(200, PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/dashboard":
+                self._json(200, self.app.dashboard())
+            elif path == "/api/presets":
+                self._json(200, self.app.presets_payload())
+            elif path == "/api/recipes":
+                self._json(200, self.app.recipes_payload(first("q")))
+            elif path == "/api/notify":
+                self._json(200, self.app.notify_payload())
+            elif path == "/api/sim":
+                self._json(200, self.app.sim_query())
+            elif path == "/api/export.csv":
+                body = self.app.export_csv_text().encode("utf-8")
+                day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
+                self._send(200, body, "text/csv; charset=utf-8",
+                           {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.csv"'})
+            elif path == "/api/export.html":
+                body = self.app.export_html_text().encode("utf-8")
+                day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
+                self._send(200, body, "text/html; charset=utf-8",
+                           {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.html"'})
+            elif path == "/favicon.ico":
+                self._send(204, b"", "image/x-icon")
+            else:
+                self._err(404, "未找到")
+        except Exception as e:  # noqa: BLE001 — 不让单个坏请求打崩管理台
+            self._err(500, f"{type(e).__name__}: {e}")
+
+    def do_POST(self):
+        if not self._authorized():
+            return
+        split = urllib.parse.urlsplit(self.path)
+        path = split.path
+        try:
+            body = self._read_json_body()
+            if path == "/api/presets/preview":
+                pid = str(body.get("preset") or "")
+                try:
+                    out = self.app.preview_preset(pid)
+                except KeyError as e:
+                    self._err(400, str(e)); return
+                self._json(200, out)
+            elif path == "/api/presets/apply":
+                pid = str(body.get("preset") or "")
+                try:
+                    out = self.app.apply_preset(pid)
+                except KeyError as e:
+                    self._err(400, str(e)); return
+                self._json(200, out)
+            elif path == "/api/presets/restore":
+                try:
+                    out = self.app.restore_preset()
+                except FileNotFoundError as e:
+                    self._err(409, str(e)); return
+                self._json(200, out)
+            elif path == "/api/sim/action":
+                action = str(body.get("action") or "")
+                payload = {k: v for k, v in body.items() if k != "action"}
+                try:
+                    out = self.app.sim_action(action, payload)
+                except KeyError as e:
+                    self._err(400, str(e)); return
+                self._json(200, dict(out, ok=True))
+            elif path == "/api/sim/reset":
+                self._json(200, dict(self.app.sim_reset(), ok=True))
+            else:
+                self._err(404, "未找到")
+        except ValueError as e:
+            self._err(400, str(e))
+        except Exception as e:  # noqa: BLE001
+            self._err(500, f"{type(e).__name__}: {e}")
+
+
+def make_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *,
+                data_dir: str | Path = "data",
+                recipes_path: str | Path | None = None,
+                now_fn=None, token: str = "") -> ConsoleHTTPServer:
+    app = ConsoleApp(data_dir, recipes_path=recipes_path, now_fn=now_fn, token=token)
+    return ConsoleHTTPServer((host, int(port)), app)
+
+
+def lan_ip() -> str:
+    """尽力获取本机局域网 IP（不真的发包；失败回退 127.0.0.1）。"""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("192.0.2.1", 9))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"

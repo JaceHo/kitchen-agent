@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kitchen import board, local_cv, omni_realtime, settings, social, vision, visual_verify  # noqa: E402
+from kitchen import household_presets, state as state_mod  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
 from kitchen.prefilter import PrefilterState  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
@@ -60,6 +61,10 @@ def _greet_ready(ui, seconds: float = 6.0, now: float | None = None) -> bool:
     try:
         ui.set_status(greeting)
         ui.set_notice(greeting, seconds=seconds)
+        # 唤醒/就绪统一反馈：1 次短闪 + 单短音 + 青绿边框（板端声光电屏规范）
+        _fb = getattr(ui, "emit_feedback", None)
+        if callable(_fb):
+            _fb("wake", source="greet", voice=greeting)
         ui.render()
         return True
     except Exception as e:  # noqa: BLE001 — 屏上问候失败不能拦住主循环
@@ -162,11 +167,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="随口说录音时长秒（默认 4）")
     ap.add_argument("--idle-dim-sec", type=float,
                     default=float(os.environ.get("KITCHEN_IDLE_DIM_SEC", "30")),
-                    help="无操作多少秒后屏幕降亮（默认 30；0=不降亮）")
+                    help="无操作多少秒后屏幕降亮（默认 30；0=不降亮；家庭预设可覆盖默认，CLI/env 优先）")
     ap.add_argument("--idle-sleep-sec", type=float,
                     default=float(os.environ.get("KITCHEN_IDLE_SLEEP_SEC", "90")),
-                    help="无操作多少秒后熄屏休眠（默认 90；0=关闭闲时休眠，"
-                         "仅安全巡检 safe 且无告警时生效）")
+                    help="无操作多少秒后熄屏休眠（默认 90；0=关闭闲时休眠；"
+                         "仅安全巡检 safe 且无告警时生效；家庭预设可覆盖默认，CLI/env 优先）")
     ap.add_argument("--idle-sleep-audio", action="store_true",
                     default=os.environ.get("KITCHEN_IDLE_SLEEP_AUDIO") == "1",
                     help="休眠时同时暂停常驻语音监听（默认保留 ASR 以便语音唤醒；"
@@ -175,7 +180,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     args = _build_parser().parse_args(argv)
+    # 显式 CLI 参数优先于家庭预设（用于演示/调试覆盖）
+    args._cli_idle_dim = any(a == "--idle-dim-sec" or a.startswith("--idle-dim-sec=")
+                             for a in raw_argv)
+    args._cli_idle_sleep = any(a == "--idle-sleep-sec" or a.startswith("--idle-sleep-sec=")
+                               for a in raw_argv)
 
     if args.env_file:
         load_env_file(args.env_file)
@@ -227,6 +238,29 @@ def _wait_first_preview(ui, cam, *, timeout: float = 2.5,
 def _run(args) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
+    # 家庭场景预设（管理台「场景预设」写入 log 同目录 household.json）：
+    # - 安全宽限：作用于状态机全局阈值（本次进程）
+    # - 音色：env 未显式覆盖时写入 VoxCPM2 指令前缀（巡检男声 / 菜谱女声预设）
+    # - 休眠：仅当 CLI 与 KITCHEN_IDLE_*_SEC 都未显式指定时作为默认值
+    household = household_presets.runtime_settings(Path(log_path).resolve().parent)
+    if household.get("preset_id"):
+        _s = household["safety"]
+        state_mod.apply_runtime_limits(
+            stove_hot_threshold=_s["stove_hot_threshold"],
+            person_grace_sec=_s["person_grace_sec"],
+            away_return_grace_sec=_s["away_return_grace_sec"],
+            ack_sec=_s["ack_sec"],
+        )
+        for _mode, _env_key in (("patrol", "KITCHEN_VOICE_PATROL_INSTRUCTION"),
+                                ("recipe", "KITCHEN_VOICE_RECIPE_INSTRUCTION")):
+            _inst = str((household.get("voice") or {}).get(_mode, {})
+                        .get("instruction") or "").strip()
+            if _inst and not os.environ.get(_env_key, "").strip():
+                os.environ[_env_key] = _inst
+        print(f"[kitchen] 家庭场景预设：{household.get('label')} · "
+              f"离开宽限 {_s['away_return_grace_sec']:g}s · "
+              f"降亮 {household['power']['idle_dim_sec']:g}s / "
+              f"休眠 {household['power']['idle_sleep_sec']:g}s", flush=True)
     state = load_state(args.state_file or None, args.mode)
     cam_lock = threading.Lock()
     realtime_cam = None
@@ -408,8 +442,17 @@ def _run(args) -> int:
                 "visual_risk_verify_fn": visual_verify.verify_risk,
             })
         # 闲时省电：屏幕/预览/可选语音分层休眠；0 关闭休眠时也关闭降亮。
-        idle_sleep = max(0.0, float(args.idle_sleep_sec or 0.0))
-        idle_dim = max(0.0, float(args.idle_dim_sec or 0.0)) if idle_sleep > 0 else 0.0
+        # 优先级：显式 CLI > 环境变量 KITCHEN_IDLE_*_SEC > 家庭预设 > 默认 30/90s。
+        _idle_dim_arg = args.idle_dim_sec
+        _idle_sleep_arg = args.idle_sleep_sec
+        _hp = household.get("power") if isinstance(household.get("power"), dict) else {}
+        if _hp:
+            if not getattr(args, "_cli_idle_sleep", False) and "KITCHEN_IDLE_SLEEP_SEC" not in os.environ:
+                _idle_sleep_arg = _hp.get("idle_sleep_sec", _idle_sleep_arg)
+            if not getattr(args, "_cli_idle_dim", False) and "KITCHEN_IDLE_DIM_SEC" not in os.environ:
+                _idle_dim_arg = _hp.get("idle_dim_sec", _idle_dim_arg)
+        idle_sleep = max(0.0, float(_idle_sleep_arg or 0.0))
+        idle_dim = max(0.0, float(_idle_dim_arg or 0.0)) if idle_sleep > 0 else 0.0
         upload_kwargs.update({
             "idle_dim_sec": idle_dim,
             "idle_sleep_sec": idle_sleep,

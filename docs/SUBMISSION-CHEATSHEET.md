@@ -1,9 +1,9 @@
 # 提交速查一页纸（R7 · 申请问卷可直接粘贴）
 
-> 2026-12-22 版（品牌更新为 灶灵 ZaoLing）；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 163 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
+> 2026-12-22 版（品牌更新为 灶灵 ZaoLing）；硬数字统一见 `docs/METRICS.md`（由 `scripts/metrics_report.py` 现场复算生成），`scripts/coverage_report.py` 可复算菜谱覆盖。
 
 ## 项目名称
-**灶灵 ZaoLing —— 一块板，两个专家：离家替你盯灶台，回家教你开小灶**
+**灶灵 ZaoLing —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶**
 
 ## 一句话
 别人在检查灶台，我们在替全家盯着灶台、顺手教你做菜：同一块松果CAM，双模式时序状态机做无人值守灶台盯防，确定性检索+语音做「灶台私厨」料理教学。
@@ -22,7 +22,7 @@
 每条 Event 落盘含 `source|verdict|confidence|score|actions|evidence|SHA-256链`（`kitchen/events.py`），无人工环节。
 
 ## 三个硬数字
-- 全量 pytest 1595 例（dev 实跑 1560 passed / 35 skipped）（`pytest --collect-only -q` 实数）全绿（感知/状态机/料理/管线守门/数据回归/旅程，见 `tests/` 与 `pytest --collect-only -q` 实数）；**163 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道；
+- 全量测试收集/通过数以 `docs/METRICS.md`（`pytest --collect-only -q` 现场解析）为准；**163 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道（`scripts/coverage_report.py`）；
 - **4–12s/帧** 本机 llama.cpp 单帧推理（≤800px）；板上 MAP 实测 p50 1.29s / max 1.62s（3/3）；局域网本地 MiniCPM-V 单样本 8.48s；据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
 
 ## 撞车结论（2026-12-18 终扫）

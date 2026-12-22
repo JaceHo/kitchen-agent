@@ -21,7 +21,7 @@ def test_patrol_single_primary_normal_and_danger(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "patrol"
 
-    # 正常态：只有「立即巡检」是亮绿主 CTA；「切到离家」退为深底亮蓝字次级
+    # 正常态：只有「立即巡检」是亮绿主 CTA；「切到离开厨房」退为深底亮蓝字次级
     ui.set_report({"ts": time.time(), "risk": "safe", "summary": "无异常", "detail": []})
     ui.render()
     rects = ui.button_rects()

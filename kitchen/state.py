@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""跨帧状态机 v2：离家 / 在家 双模式 × 灶热时序。
+"""跨帧状态机 v2：离开厨房(away) / 在家(home) 双模式 × 灶热时序。
 
 语义修正（2026-12-18，老板指出 + 对标 Stovyn）：
 - 「人不在厨房画面」≠「人离开家」——可能只是去拿调料、接电话；
@@ -8,13 +8,14 @@
 
 因此把「离人」拆成两个独立信号：
 - person_present：人在不在厨房画面（摄像头可见性）；
-- mode：全家在家 home / 全家离家 away（由语音「我出门了」/门磁/地理围栏切换）。
+- mode：在家 home / 离开厨房 away（无人值守；由语音「我出门了/我离开厨房了」/门磁/围栏切换；
+  「away」只表示厨房无人值守，不等于一定离开了整个家）。
 
 风险规则：
 - **人在灶台边 = safe（最高优先级）**：视觉是实时信号，模式是陈旧标签——
   2026-12-18 刁钻探针 C 暴露「人已折返站在灶台边、只因没喊『我回来了』仍报 danger」，
   属口径缺陷，已修（与 home 分支对称，Stovyn 同类逻辑以人在场为准）；
-- away 模式（无人）：灶仍热 = warn（折返宽限），超 AWAY_RETURN_GRACE_SEC = danger；
+- away 模式（离开厨房/无人值守）：灶仍热 = warn（折返宽限），超 AWAY_RETURN_GRACE_SEC = danger；
 - home 模式（无人）：warn（可能暂离），超 PERSON_GRACE_SEC 未归 = danger；
 - 任意模式：用户说「我在这里」→ acknowledge()，确认窗口内降级为 safe
   （人在环路确认，对齐 Stovyn 的 "I'm here" 与 NFPA unattended-cooking 防线）。
@@ -30,9 +31,52 @@ from dataclasses import dataclass, replace
 
 STOVE_HOT_THRESHOLD = 0.5      # 判定「灶仍热」的置信度线
 PERSON_GRACE_SEC = 60.0        # home 模式允许短暂离开（拿调料/接电话）
-AWAY_RETURN_GRACE_SEC = 30.0   # away 模式的折返宽限（说完「我出门了」又折返关火）
+AWAY_RETURN_GRACE_SEC = 30.0   # away 模式的折返宽限（离开厨房后折返关火）
 ACK_SEC = 90.0                 # 「我在这里」确认的静默时长
 HOT_DECAY_PER_MIN = 0.04       # 灶温每分钟衰减
+
+# 默认值快照：管理台家庭预设可在进程启动时调用 apply_runtime_limits() 覆盖，
+# 测试/多实例可显式 reset_runtime_limits() 还原（不隐式改全局）。
+_DEFAULT_LIMITS = {
+    "STOVE_HOT_THRESHOLD": STOVE_HOT_THRESHOLD,
+    "PERSON_GRACE_SEC": PERSON_GRACE_SEC,
+    "AWAY_RETURN_GRACE_SEC": AWAY_RETURN_GRACE_SEC,
+    "ACK_SEC": ACK_SEC,
+}
+
+
+def runtime_limits() -> dict:
+    """返回当前生效阈值（供管理台/启动日志展示）。"""
+    return {k: float(globals()[k]) for k in _DEFAULT_LIMITS}
+
+
+def apply_runtime_limits(*, stove_hot_threshold=None, person_grace_sec=None,
+                         away_return_grace_sec=None, ack_sec=None) -> dict:
+    """由家庭预设覆盖状态机阈值；只接受有限正数，脏值忽略并保持旧值。"""
+    def _pos(raw, default):
+        try:
+            v = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        return v if math.isfinite(v) and v > 0 else default
+
+    g = globals()
+    if stove_hot_threshold is not None:
+        g["STOVE_HOT_THRESHOLD"] = min(1.0, _pos(stove_hot_threshold, g["STOVE_HOT_THRESHOLD"]))
+    if person_grace_sec is not None:
+        g["PERSON_GRACE_SEC"] = _pos(person_grace_sec, g["PERSON_GRACE_SEC"])
+    if away_return_grace_sec is not None:
+        g["AWAY_RETURN_GRACE_SEC"] = _pos(away_return_grace_sec, g["AWAY_RETURN_GRACE_SEC"])
+    if ack_sec is not None:
+        g["ACK_SEC"] = _pos(ack_sec, g["ACK_SEC"])
+    return runtime_limits()
+
+
+def reset_runtime_limits() -> dict:
+    g = globals()
+    for k, v in _DEFAULT_LIMITS.items():
+        g[k] = v
+    return runtime_limits()
 
 
 @dataclass
@@ -198,7 +242,8 @@ RISK_TO_TIER = {"danger": "high", "warn": "mid", "safe": "low"}
 # 旧实现只认精确 "home"/"away"，"AWAY" 既不清 ack 窗又走 home 的 60s 宽限。
 _MODE_ALIASES = {
     "home": "home", "在家": "home", "回家": "home",
-    "away": "away", "离家": "away", "出门": "away", "外出": "away",
+    "away": "away", "离开厨房": "away", "离厨": "away", "离家": "away",
+    "出门": "away", "外出": "away",
 }
 
 

@@ -2,7 +2,7 @@
 """灶灵 ZaoLing · 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）—— 按 CRO 审计重构。
 
 页面（顶栏分段 Tab：巡检 / 菜谱 / 记录；退出二次确认防误触）：
-- 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
+- 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离开厨房/我在这里；
 - 菜谱页（灶台私厨）—— 统一食材池 + 用户确认闭环：
   · 没识别到食材（空状态）时给两个大按钮：「手机补图」+「随口说」（还有西红柿、鸡蛋）；
   · 相机实时台面（run_ui_loop(live_interval>0)）持续抓帧，画面/角度/食材变化时
@@ -26,6 +26,7 @@ import json
 import math
 import os
 import queue
+import shutil
 import tempfile
 import threading
 import time
@@ -40,6 +41,8 @@ from . import brand
 from . import camera as camera_mod
 from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
 from . import experience_memory
+from . import feedback as feedback_mod
+from . import state as state_mod
 from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
@@ -81,7 +84,7 @@ RISK_TEXT = {
     "danger": ("危险", DANGER),
     "unknown": ("待判定", MUTED),
 }
-MODE_TEXT = {"home": "在家", "away": "离家"}
+MODE_TEXT = {"home": "在家", "away": "离开厨房"}
 LAYOUT_VERSION = "edge-camera-first-v5"
 
 
@@ -118,7 +121,9 @@ class KitchenUI:
     """设备触屏界面（巡检页 + 菜谱页）。"""
 
     def __init__(self, _maix=None, font: str = board.BOARD_FONT, *,
-                 app_need_exit: Callable[[], bool] | None = None):
+                 app_need_exit: Callable[[], bool] | None = None,
+                 feedback_sound_fn: Callable[[object], None] | None = None,
+                 feedback_light_fn: Callable[[object], None] | None = None):
         self._maix = _maix
         self.font = font
         self._need_exit = app_need_exit
@@ -210,6 +215,15 @@ class KitchenUI:
         self.diet_updated_at: float = 0.0
         # 经验记忆（append-only 经验摘要；由 run_ui_loop 注入；None 表示未加载）
         self.experience_summary: dict | None = None
+        # 声光电屏统一反馈（cue 规范见 kitchen/feedback.py）：只记录最近事件，
+        # 屏幕边框/灯光/提示音为轻量附加层，不改变既有按钮/卡片布局。
+        self.feedback_events: list[dict] = []
+        self.feedback_active: dict | None = None
+        self.feedback_until: float = 0.0
+        self._feedback_sound_fn = feedback_sound_fn
+        self._feedback_light_fn = feedback_light_fn
+        self._feedback_light_gen = 0
+        self._feedback_light_lock = threading.Lock()
 
     # ------------------------------------------------------------ 初始化
     def _modules(self):
@@ -325,6 +339,155 @@ class KitchenUI:
             print(f"[kitchen] 唤醒恢复灯光失败：{type(e).__name__}: {e}",
                   file=__import__("sys").stderr)
 
+    # ------------------------------------------------------------ 声光电屏反馈
+    def feedback_meta(self, cue_or_key, *, source: str = "", voice: str = "",
+                      extra: dict | None = None) -> dict | None:
+        """生成可嵌入 audit_log meta.feedback 的规范快照（未知 cue 返回 None）。"""
+        cue = feedback_mod.resolve_cue(cue_or_key)
+        if cue is None:
+            return None
+        return cue.audit_meta(source=source, voice=voice, extra=extra)
+
+    def _pulse_aux_light(self, cue) -> None:
+        """补光灯脉冲语言：注入 hook 优先；真机 maix.light 异步闪；测试 fake 安全 no-op。"""
+        hook = self._feedback_light_fn
+        if callable(hook):
+            try:
+                hook(cue)
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] 反馈灯 hook 失败：{type(e).__name__}: {e}",
+                      file=__import__("sys").stderr)
+            return
+        if self._maix is not None:
+            return
+        import importlib.util
+        if importlib.util.find_spec("maix") is None:
+            return
+        with self._feedback_light_lock:
+            self._feedback_light_gen += 1
+            gen = self._feedback_light_gen
+
+        def _run() -> None:
+            lt = self._probe_aux_light()
+            if lt is None:
+                return
+            try:
+                was_on = bool(lt.is_on())
+            except Exception:  # noqa: BLE001
+                was_on = False
+            for i in range(max(0, int(cue.pulse_count))):
+                with self._feedback_light_lock:
+                    if gen != self._feedback_light_gen:
+                        return
+                try:
+                    lt.on()
+                except Exception:  # noqa: BLE001
+                    return
+                time.sleep(max(0.02, float(cue.pulse_on_s)))
+                try:
+                    lt.off()
+                except Exception:  # noqa: BLE001
+                    return
+                if i < int(cue.pulse_count) - 1:
+                    time.sleep(max(0.02, float(cue.pulse_off_s)))
+            try:
+                if was_on:
+                    lt.on()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_run, name="kitchen-feedback-light",
+                         daemon=True).start()
+
+    def _play_feedback_sound(self, cue) -> None:
+        """提示音：注入 hook 优先；真机用短 WAV + aplay；Mac/测试环境无 aplay 时安全 no-op。"""
+        hook = self._feedback_sound_fn
+        if callable(hook):
+            try:
+                hook(cue)
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] 反馈音 hook 失败：{type(e).__name__}: {e}",
+                      file=__import__("sys").stderr)
+            return
+        if self._maix is not None or not shutil.which("aplay"):
+            return
+        tones = tuple(cue.sound_tones or ())
+        if not tones:
+            return
+
+        def _run() -> None:
+            tmp = None
+            try:
+                fd, name = tempfile.mkstemp(prefix="kitchen_fb_", suffix=".wav")
+                os.close(fd)
+                tmp = Path(name)
+                feedback_mod.write_tone_wav(tmp, tones)
+                board.play_wav(tmp)
+            except Exception as e:  # noqa: BLE001 — 提示音失败不阻断主流程
+                print(f"[kitchen] 反馈提示音失败：{type(e).__name__}: {e}",
+                      file=__import__("sys").stderr)
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_run, name="kitchen-feedback-sound",
+                         daemon=True).start()
+
+    def emit_feedback(self, cue_or_key, *, source: str = "", voice: str = "",
+                      extra: dict | None = None, play_sound: bool = True,
+                      pulse_light: bool = True) -> dict | None:
+        """触发一次统一反馈（屏幕边框 + 补光灯脉冲 + 提示音）并记录事件。
+
+        返回事件 dict（含规范 meta 字段）；未知 cue 安全忽略并返回 None。
+        不直接写 audit.jsonl —— 调用方把 `feedback_meta()` 嵌入对应审计记录，
+        避免为同一次动作生成重复审计条目；事件同时保留在 `feedback_events`。
+        """
+        cue = feedback_mod.resolve_cue(cue_or_key)
+        if cue is None:
+            return None
+        now = time.time()
+        meta = cue.audit_meta(source=source, voice=voice, extra=extra)
+        event = dict(meta)
+        event["ts"] = now
+        event["ts_fmt"] = time.strftime("%H:%M:%S", time.localtime(now))
+        self.feedback_events.append(event)
+        self.feedback_events = self.feedback_events[-40:]
+        if not self.power_sleeping:
+            self.feedback_active = event
+            self.feedback_until = now + max(0.3, cue.screen_ms / 1000.0)
+            if pulse_light:
+                self._pulse_aux_light(cue)
+            if play_sound:
+                self._play_feedback_sound(cue)
+        return event
+
+    def feedback_payload(self) -> dict:
+        """给管理台/调试用的当前反馈状态快照（只读）。"""
+        return {
+            "active": self.feedback_active,
+            "until": self.feedback_until,
+            "events": list(self.feedback_events[-20:]),
+            "spec": feedback_mod.spec_rows(),
+        }
+
+    def _draw_feedback_border(self, c, image, w: int, h: int) -> None:
+        ev = self.feedback_active
+        if not ev:
+            return
+        if time.time() > self.feedback_until:
+            self.feedback_active = None
+            return
+        cue = feedback_mod.resolve_cue(ev.get("cue"))
+        if cue is None:
+            return
+        col = self._color(image, cue.screen_rgb)
+        for x, y, rw, rh in ((0, 0, w, 4), (0, h - 4, w, 4),
+                             (0, 0, 4, h), (w - 4, 0, 4, h)):
+            c.draw_rect(x, y, rw, rh, col, thickness=-1)
+
     def dim_screen(self) -> None:
         """一级省电：背光降到 25 左右，画面保持可扫读，触摸即可恢复。"""
         self.power_state = "dim"
@@ -338,6 +501,9 @@ class KitchenUI:
         """二级省电：停止 UI 重绘 + 背光 0 + 关闭辅助灯。巡检/语音唤醒仍运行。"""
         self.power_state = "sleep"
         self.power_sleeping = True
+        with self._feedback_light_lock:
+            self._feedback_light_gen += 1    # 取消进行中的反馈闪灯，避免睡着又亮灯
+        self.feedback_active = None
         self._aux_light_off()
         self.set_backlight(0.0)
 
@@ -483,6 +649,8 @@ class KitchenUI:
             label = SOURCE_LABELS.get(source, source)
             self.recipe_status = (f"新增 {len(added)} 样（{label}）"
                                   " · 核对后点「确认看推荐」")
+            self.emit_feedback("recognized", source=str(source or ""),
+                               voice=f"看到了：{'、'.join(added[:3])}。")
         else:
             self.recipe_status = "食材池已更新 · 核对后点「确认看推荐」"
         return added
@@ -1163,6 +1331,7 @@ class KitchenUI:
             self._render_recipe(c, image, w, h)
         else:
             self._render_patrol(c, image, w, h)
+        self._draw_feedback_border(c, image, w, h)
         self._disp.show(c)
 
     def _render_omni(self, c, image, w, h):
@@ -1285,7 +1454,7 @@ class KitchenUI:
                           self._color(image, MUTED), scale=0.64)
 
         rects = self.button_rects()
-        toggle_txt = "切到离家" if self.mode != "away" else "切到在家"
+        toggle_txt = "切到离开厨房" if self.mode != "away" else "切到在家"
         urgent = ((self.risk in ("danger", "warn") or bool(self.alert))
                   and not self.acknowledged)
         # 单一主 CTA 随状态切换：异常时「我在这里」优先（用户先确认安全），
@@ -2143,13 +2312,17 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     def _record_audit(kind: str, action: str, *, title: str = "",
                       summary: str = "", photo=None, meta: dict | None = None,
-                      recipe_photo: bool = False, ts: float | None = None):
-        """写一条复盘审计（带照片时归档副本，避免实时帧被下一帧覆盖）。"""
+                      recipe_photo: bool = False, ts: float | None = None,
+                      capture_photo: bool = True):
+        """写一条复盘审计（带照片时归档副本，避免实时帧被下一帧覆盖）。
+
+        capture_photo=False 用于纯反馈/状态事件（不抓实拍、不存界面快照）。
+        """
         if audit is None:
             return None
         tmp: Path | None = None
         target = photo
-        if target is None and kind != "diet":
+        if target is None and kind != "diet" and capture_photo:
             # 饮食记录是纯文本记忆：不自动附实时照片，避免把厨房画面存进饮食历史。
             target = _audit_live_photo(include_patrol=(kind == "patrol"))
             if target is None and recipe_photo:
@@ -2681,7 +2854,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                           summary="、".join(ing[:8]), photo=frame or None,
                           meta={"source": "camera", "ingredients": ing,
                                 "added": added,
-                                "active": ui.pool.active_names()})
+                                "active": ui.pool.active_names(),
+                                **({"feedback": ui.feedback_meta(
+                                    "recognized", source="camera")} if added else {})})
         else:
             ui.camera_message = "没看到食材——换个角度或换样食材"
             if not ui.pool.all_names():
@@ -4192,7 +4367,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                           summary="、".join(items),
                           meta={"source": event_source, "text": text,
                                 "ingredients": items, "added": added,
-                                "active": ui.pool.active_names()},
+                                "active": ui.pool.active_names(),
+                                **({"feedback": ui.feedback_meta(
+                                    "recognized", source="voice")} if added else {})},
                           recipe_photo=True)
             if removed:
                 _speak(f"好，去掉{'、'.join(removed)}，已加入{'、'.join(items)}。"
@@ -4643,10 +4820,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.alert = None
         ui.acknowledged = True
         ui.set_status("已确认：我在这里（90s 内降级）")
+        src = str((payload or {}).get("source") or "harness")
+        voice_ack = "好，记下了，我在这里。"
+        ui.emit_feedback("ack", source=src, voice=voice_ack)
         _append_ui_event(ui_log, "ack")
         _record_audit("patrol", "ack", title="我在这里",
                       summary="用户确认在场，90 秒内降级",
-                      meta={"mode": state.mode}, recipe_photo=True)
+                      meta={"mode": state.mode,
+                            "feedback": ui.feedback_meta(
+                                "ack", source=src, voice=voice_ack)},
+                      recipe_photo=True)
         ui.render()
         return {"executed": True, "acknowledged": True, "mode": state.mode}
 
@@ -4769,10 +4952,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 due_timers = ui.cook.tick()
                 if due_timers:
                     _user_activity("cook_timer")
+                    fired = [t.get("at") for t in due_timers if isinstance(t, dict)]
+                    ui.emit_feedback("timer_due", source="cook_timer",
+                                     voice="计时到了。")
                     _append_ui_event(
                         ui_log, "cook_timer",
-                        fired=[t.get("at") for t in due_timers
-                               if isinstance(t, dict)])
+                        fired=fired,
+                        feedback="timer_due")
+                    _record_audit("cook", "timer_due", title="计时到点",
+                                  summary=f"计时到点：{fired[:3]}",
+                                  capture_photo=False,
+                                  meta={"fired": fired,
+                                        "feedback": ui.feedback_meta(
+                                            "timer_due", source="cook_timer")})
             except Exception as e:  # noqa: BLE001 — 脏计时/异常不能打崩 UI 主循环
                 _append_ui_event(ui_log, "cook_timer_error",
                                  error=f"{type(e).__name__}: {e}"[:120])
@@ -4815,6 +5007,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if job["alerts"]:
                     ui.alert_sink(job["alerts"][-1])
                 ui.set_status("待机")
+                # 声光电屏反馈：只在风险等级跃变到 warn/danger/unknown 时触发，
+                # 避免持续 danger 每轮重复闪灯/响铃造成告警轰炸。
+                _risk_fb_meta = None
+                if risk in ("warn", "danger", "unknown") and risk != _prev_reported_risk:
+                    _cue = feedback_mod.cue_for_risk(risk)
+                    _fb_voice = str(report.get("summary") or "")[:80]
+                    ui.emit_feedback(_cue, source="patrol", voice=_fb_voice)
+                    _risk_fb_meta = ui.feedback_meta(
+                        _cue, source="patrol", voice=_fb_voice)
                 risk_label = RISK_TEXT.get(risk, ("待判定",))[0]
                 details = []
                 for item in (report.get("detail") or [])[:6]:
@@ -4833,7 +5034,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                               meta={"risk": risk,
                                     "abnormal": report.get("abnormal", []),
                                     "points": report.get("points"),
-                                    "detail": details, "mode": job.get("spawn_mode")})
+                                    "detail": details, "mode": job.get("spawn_mode"),
+                                    "prefilter": report.get("prefilter"),
+                                    "vlm_calls": report.get("vlm_calls"),
+                                    "feedback": _risk_fb_meta})
                 # 风险状态变化才触发按需画面复核（首轮 warn/danger 也算安全相关变化）
                 if ((_prev_reported_risk is not None and risk != _prev_reported_risk)
                         or (_prev_reported_risk is None and risk in ("warn", "danger"))):
@@ -5058,12 +5262,31 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 mode = "away" if mode == "home" else "home"
                 state.mode = mode
                 ui.mode = mode
+                if mode == "away":
+                    _grace = max(1.0, float(state_mod.AWAY_RETURN_GRACE_SEC))
+                    _msg = (f"好，已切到离开厨房模式。灶台还热的话，"
+                            f"{_grace:g} 秒内没看到人回来，我就升级告警并喊你；"
+                            "平时继续巡检，你不用守着屏幕。")
+                    _notice = "已切到离开厨房模式 · 灶台仍盯着"
+                    _cue_key = "mode_away"
+                else:
+                    _msg = ("好，回到在家模式。我就在灶台边守着，"
+                            "有明火离人或异常会马上提醒你。")
+                    _notice = "已切到在家模式 · 我继续盯着灶台"
+                    _cue_key = "mode_home"
                 ui.set_status(f"已切到{MODE_TEXT[mode]}")
-                _append_ui_event(ui_log, "mode_toggle", mode=mode)
+                ui.set_notice(_notice, seconds=4.0)
+                ui.emit_feedback(_cue_key, source="button", voice=_msg)
+                _speak(_msg, "patrol")
+                _append_ui_event(ui_log, "mode_toggle", mode=mode,
+                                 feedback=_cue_key)
                 _record_audit("patrol", "mode_toggle",
                               title=f"切到{MODE_TEXT[mode]}",
-                              summary="手动切换在家/离家",
-                              meta={"mode": mode}, recipe_photo=True)
+                              summary=f"手动切换：{MODE_TEXT[mode]}",
+                              meta={"mode": mode,
+                                    "feedback": ui.feedback_meta(
+                                        _cue_key, source="button", voice=_msg)},
+                              recipe_photo=True)
                 ui.render()
             elif act == "ack":
                 _ack_res = None
@@ -5077,10 +5300,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.alert = None
                     ui.acknowledged = True
                     ui.set_status("已确认：我在这里（90s 内降级）")
+                    _ack_voice = "好，记下了，我在这里。"
+                    ui.emit_feedback("ack", source="button", voice=_ack_voice)
                     _append_ui_event(ui_log, "ack")
                     _record_audit("patrol", "ack", title="我在这里",
                                   summary="用户确认在场，90 秒内降级",
-                                  meta={"mode": state.mode}, recipe_photo=True)
+                                  meta={"mode": state.mode,
+                                        "feedback": ui.feedback_meta(
+                                            "ack", source="button",
+                                            voice=_ack_voice)},
+                                  recipe_photo=True)
                 _harness_cycle("ack", trigger="button")
                 ui.render()
             elif act in ("pool_prev", "pool_next"):
@@ -5179,7 +5408,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                           meta={"source": "phone", "sources": sources,
                                                 "ingredients": recognized,
                                                 "added": added, "failed": failed,
-                                                "active": ui.pool.active_names()},
+                                                "active": ui.pool.active_names(),
+                                                **({"feedback": ui.feedback_meta(
+                                                    "recognized", source="phone")}
+                                                   if added else {})},
                                           recipe_photo=True)
                         else:
                             ui.upload_waiting = True

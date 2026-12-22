@@ -276,8 +276,8 @@ def test_e3_patrol_alert_stays_male_when_page_already_back_to_recipe(
         elif st == 3 and ui.risk == "danger" and ui.alert:
             track["page_when_alert"] = ui.page
             timer_ok = any("计时到了" in m for _, m in calls)
-            alert_ok = any("风险danger" in m and "离家" in m for _, m in calls)
-            push_ok = any("风险danger" in m and "离家" in m for m in pushed)
+            alert_ok = any("风险danger" in m and "离开厨房" in m for _, m in calls)
+            push_ok = any("风险danger" in m and "离开厨房" in m for m in pushed)
             if timer_ok and alert_ok and push_ok:
                 track["step_at"] = time.time()
                 track["stage"] = 4
@@ -316,9 +316,9 @@ def test_e3_patrol_alert_stays_male_when_page_already_back_to_recipe(
     patrol_calls = [(mode, m) for mode, m in calls if "回到巡检模式" in m]
     assert patrol_calls and all(mode == "patrol" for mode, _ in patrol_calls), patrol_calls
     alert_calls = [(mode, m) for mode, m in calls
-                   if "风险danger" in m and "离家" in m]
+                   if "风险danger" in m and "离开厨房" in m]
     assert alert_calls and all(mode == "patrol" for mode, _ in alert_calls), alert_calls
-    assert any("风险danger" in m and "离家" in m for m in pushed), pushed
+    assert any("风险danger" in m and "离开厨房" in m for m in pushed), pushed
     timer_msgs = [m for _, m in calls if "计时到了" in m]
     assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], calls
     ev = _events(tmp_path)

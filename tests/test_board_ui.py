@@ -140,7 +140,7 @@ def test_ui_renders_status_and_buttons(tmp_path):
     assert "灶灵" in texts and "退出" in texts
     assert "巡检" in texts and "菜谱" in texts
     assert "立即巡检" in texts and "我在这里" in texts
-    assert "切到离家" in texts and "模式：在家" in texts
+    assert "切到离开厨房" in texts and "模式：在家" in texts
     rects = ui.button_rects()
     assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn",
                           "patrol", "toggle_mode", "ack"}
@@ -160,7 +160,7 @@ def test_ui_report_preview_alert_and_snapshot(tmp_path):
     ui.render()
     c = ui._disp.last
     texts = [t[2] for t in c.texts]
-    assert "危险" in texts and "模式：离家" in texts
+    assert "危险" in texts and "模式：离开厨房" in texts
     assert any("灶台明火离人" in t for t in texts)
     assert any("[!] 灶台" in t for t in texts)
     assert c.images, "实拍帧应画进预览"

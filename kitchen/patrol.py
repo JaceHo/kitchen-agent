@@ -189,7 +189,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
            audio_events=None, local_probe_fn=None, prefilter=None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
-    state 传入上一轮状态时，按「离家/在家」双模式计算灶热×在场时序风险
+    state 传入上一轮状态时，按「离开厨房/在家」双模式计算灶热×在场时序风险
     （见 state.py）；mode="away"|"home" 可切换全家模式。
 
     降本/反脆弱：
@@ -206,6 +206,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     ids: set[str] = set()
     verdict_cache: dict = {}
     local_cache: dict = {}
+    vlm_calls = 0
     for target in targets:
         tid, label = _target_meta(target)
         if tid:
@@ -231,6 +232,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                     v = val
                 else:
                     try:
+                        vlm_calls += 1
                         v = analyze_fn(frame)
                     except Exception as e:
                         if frame_key is not None:
@@ -337,6 +339,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts,
+              "vlm_calls": vlm_calls,
               "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
     if prefilter is not None:
         report["prefilter"] = prefilter.summary()
@@ -390,7 +393,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 状态机真实算出的 warn/danger 做跃变升级，避免同轮重复告警。
         if (report["risk"] in ("warn", "danger")
                 and report["risk"] != prev_risk):
-            where = "离家" if new_state.mode == "away" else "家中"
+            where = "离开厨房期间" if new_state.mode == "away" else "厨房内"
             ev = Event(ts=now, source="patrol", position="kitchen",
                        scene=new_state.mode,
                        hazard=(f"风险{report['risk']}：{where}无人看管，"
@@ -417,7 +420,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 「今天家里一切正常」。风险结论优先，汇总如实点破风险。
         if (report["risk"] in ("warn", "danger")
                 and "一切正常" in report["summary"]):
-            where = "离家" if new_state.mode == "away" else "家中"
+            where = "离开厨房期间" if new_state.mode == "away" else "厨房内"
             tail = "请立即查看。" if report["risk"] == "danger" else "请留意。"
             report["summary"] = (
                 f"巡检目标均无异常，但当前风险为{report['risk']}："

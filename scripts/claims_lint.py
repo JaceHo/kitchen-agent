@@ -38,6 +38,10 @@ CLAIM_FILES = [
     "docs/MODEL-CONTRIBUTION.md",
     "docs/NUTRITION-MEMORY.md",
     "docs/HARNESS-MEMORY.md",
+    "docs/METRICS.md",
+    "docs/FEEDBACK-SPEC.md",
+    "docs/CONSOLE.md",
+    "docs/BRAND-2026-12-22.md",
 ]
 
 # 禁词：与链路事实矛盾，或无法复算的绝对化承诺
@@ -53,6 +57,11 @@ BANNED = [
     (r"500\+", "旧的宽泛测试数口径已过时：写精确收集数或“全量 pytest”"),
     (r"26\s*项单测|37\s*项", "旧测试数量口径已过时：写全量 pytest 实数"),
     (r"待填", "禁用「待填」占位：未测项写「未测」+原因，或给出实测数字"),
+    # 旧全量测试收集数（2026-12-22 口径清账）：统一引用 docs/METRICS.md / data/metrics.json
+    (r"\b(?:1560|1595|1639|1650|1685|1744|1768|1769|1770|1780|1803)\b",
+     "旧测试收集/通过数已过时：硬数字统一由 scripts/metrics_report.py 生成到 docs/METRICS.md"),
+    # 对外语义口径：不写「离家」，统一「离开厨房/无人值守」（旧口令兼容只在代码/输入层提及）
+    (r"离家", "对外语义口径用「离开厨房/无人值守」，不写「离家」", True),
     (r"手机上点[「“]我在这里[」”]|手机一键我在这里",
      "把规划中的手机远程确认写成已实现：当前仅设备旁语音/触屏确认，手机确认必须标规划中"),
     # 营养/饮食记忆边界（NUTRITION-MEMORY）：只做粗估与日常参考，不做医疗/精确承诺
@@ -89,7 +98,17 @@ REQUIRED = {
     "docs/MODEL-CONTRIBUTION.md": ["本地模型", "MAP"],
     "docs/NUTRITION-MEMORY.md": ["粗估", "非医疗", "中国居民膳食指南", "参考摄入"],
     "docs/HARNESS-MEMORY.md": ["粗估", "非医疗", "SHA-256", "observe"],
+    "docs/METRICS.md": ["metrics_report.py", "预筛", "粗估", "离开厨房"],
+    "docs/FEEDBACK-SPEC.md": ["feedback.py", "audit", "补光灯", "cue"],
+    "docs/CONSOLE.md": ["scripts/console.py", "--token", "模拟灶灵"],
 }
+# 硬数字入口：这几份对外材料必须把测试/实测数字指向 docs/METRICS.md，不手写散落计数
+METRICS_REF_FILES = [
+    "README.md",
+    "docs/SUBMISSION-CHEATSHEET.md",
+    "docs/JUDGE-QUICKSTART.md",
+    "docs/PROJECT.md",
+]
 
 
 def lint_texts(texts: dict[str, str]) -> dict:
@@ -112,6 +131,12 @@ def lint_texts(texts: dict[str, str]) -> dict:
                 violations.append({"file": rel, "line": line,
                                    "kind": "banned", "match": m.group(0),
                                    "why": why})
+    for rel in METRICS_REF_FILES:
+        text = texts.get(rel)
+        if text is not None and "METRICS.md" not in text:
+            violations.append({"file": rel, "line": 0, "kind": "missing_claim",
+                               "match": "METRICS.md",
+                               "why": "对外硬数字需指向 docs/METRICS.md（scripts/metrics_report.py 真源）"})
     for rel, needles in REQUIRED.items():
         text = texts.get(rel)
         if text is None:
@@ -141,6 +166,28 @@ def lint_recipe_total(texts: dict[str, str], total: int) -> list[dict]:
     return out
 
 
+def lint_test_counts(texts: dict[str, str], collected: int) -> list[dict]:
+    """对外材料里若写「全量/收集 N 例（或 N passed）」，必须等于 data/metrics.json 的收集数。"""
+    out = []
+    pats = [
+        r"(?:全量|收集)[^\n]{0,14}?(\d{3,6})\s*(?:例|passed)",
+        r"(\d{3,6})\s*(?:例|passed)[^\n]{0,12}?(?:全量|收集)",
+    ]
+    for rel, text in texts.items():
+        for i, line in enumerate(text.splitlines(), 1):
+            for pat in pats:
+                for m in re.finditer(pat, line):
+                    try:
+                        n = int(m.group(1))
+                    except ValueError:
+                        continue
+                    if n >= 500 and n != collected:
+                        out.append({"file": rel, "line": i, "kind": "stale_number",
+                                    "match": m.group(0),
+                                    "why": f"测试数写成 {n}，metrics.json 收集数为 {collected}；统一引用 docs/METRICS.md"})
+    return out
+
+
 def lint(root: Path | str = ROOT, recipe_total: int | None = None) -> dict:
     root = Path(root)
     texts = {}
@@ -162,7 +209,18 @@ def lint(root: Path | str = ROOT, recipe_total: int | None = None) -> dict:
     if recipe_total:
         res["violations"].extend(lint_recipe_total(texts, recipe_total))
         res["recipe_total"] = recipe_total
-        res["ok"] = not res["violations"]
+    mp = root / "data" / "metrics.json"
+    if mp.exists():
+        try:
+            metrics = json.loads(mp.read_text(encoding="utf-8"))
+            collected = ((metrics.get("tests") or {}).get("collected")
+                         if isinstance(metrics, dict) else None)
+            if isinstance(collected, int) and collected > 0:
+                res["violations"].extend(lint_test_counts(texts, collected))
+                res["tests_collected"] = collected
+        except Exception:                  # noqa: BLE001
+            pass
+    res["ok"] = not res["violations"]
     return res
 
 

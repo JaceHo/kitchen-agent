@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-22",
+  "host": "maixcam2-943c",
+  "hostkind": "board",
+  "source": "ssh camai live probe (pid 156852)",
+  "app": {
+    "pid": 156852,
+    "cmdline": "python3 /maixapp/apps/kitchen_agent/main.py",
+    "vm_rss_kb": 110244,
+    "vm_hwm_kb": 111684,
+    "vm_size_kb": 1414220,
+    "rss_mib": 107.7,
+    "note": "完整板端 App（相机/视觉/UI/语音等进程驻留）口径，不是纯管理后台；不与门店后台的 <=30MB 直接对比"
+  },
+  "recipes": {
+    "file": "kitchen/recipes.json",
+    "bytes": 85462,
+    "kib": 83.5,
+    "note": "板端部署文件 /maixapp/kitchen-agent/kitchen/recipes.json 实测大小"
+  },
+  "recommend": {
+    "queries": ["西红柿+鸡蛋", "胡萝卜+洋葱", "土豆+牛肉+青椒"],
+    "query_count": 3,
+    "rounds_per_query": 30,
+    "runs": 90,
+    "avg_ms": 26.57,
+    "p50_ms": 23.83,
+    "p95_ms": 43.7,
+    "note": "板端 cooking.recommend 本地确定性检索（不含 VLM/网络）"
+  },
+  "note": "各字段均为板端实测记录；scripts/metrics_report.py 会读取本文件并与其它实测文件汇总生成 docs/METRICS.md 与 data/metrics.json。"
+}

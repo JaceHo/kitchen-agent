@@ -1,0 +1,138 @@
+{
+  "schema": 1,
+  "git": {
+    "branch": "main",
+    "commit": "5911797",
+    "dirty": true
+  },
+  "recipes": {
+    "total": 163,
+    "file": "kitchen/recipes.json",
+    "file_bytes": 85462,
+    "file_kib": 83.5,
+    "coverage": {
+      "pool": 82,
+      "covered": 82,
+      "ratio": 1.0,
+      "target": 0.95,
+      "pass": true,
+      "underused": 0
+    },
+    "demo_high_freq": {
+      "ok": 20,
+      "total": 20,
+      "gap": []
+    },
+    "recompute": "python3 scripts/coverage_report.py"
+  },
+  "board_runtime": {
+    "source": "ssh camai live probe (pid 156852)",
+    "host": "maixcam2-943c",
+    "measured_at": "2026-12-22",
+    "app": {
+      "pid": 156852,
+      "cmdline": "python3 /maixapp/apps/kitchen_agent/main.py",
+      "vm_rss_kb": 110244,
+      "vm_hwm_kb": 111684,
+      "vm_size_kb": 1414220,
+      "rss_mib": 107.7,
+      "note": "完整板端 App（相机/视觉/UI/语音等进程驻留）口径，不是纯管理后台；不与门店后台的 <=30MB 直接对比"
+    },
+    "recipes": {
+      "file": "kitchen/recipes.json",
+      "bytes": 85462,
+      "kib": 83.5,
+      "note": "板端部署文件 /maixapp/kitchen-agent/kitchen/recipes.json 实测大小"
+    },
+    "recommend": {
+      "queries": [
+        "西红柿+鸡蛋",
+        "胡萝卜+洋葱",
+        "土豆+牛肉+青椒"
+      ],
+      "query_count": 3,
+      "rounds_per_query": 30,
+      "runs": 90,
+      "avg_ms": 26.57,
+      "p50_ms": 23.83,
+      "p95_ms": 43.7,
+      "note": "板端 cooking.recommend 本地确定性检索（不含 VLM/网络）"
+    }
+  },
+  "prefilter": {
+    "runs": [
+      {
+        "label": "bench",
+        "file": "data/board_prefilter_bench.json",
+        "total": 12,
+        "analyzed": 5,
+        "skipped": 7,
+        "save_pct": 58.3,
+        "threshold": 6.0
+      },
+      {
+        "label": "stove_view",
+        "file": "data/kitchen_real_prefilter_stove_view.json",
+        "total": 12,
+        "analyzed": 3,
+        "skipped": 9,
+        "save_pct": 75.0,
+        "threshold": 6.0
+      }
+    ],
+    "note": "预筛 = 16×16 灰度帧差命中则复用旧判定；省的是 VLM 调用次数，不是准确率"
+  },
+  "power": {
+    "source": "data/board_power_test.json",
+    "board": "maixcam2-943c",
+    "measured_at": "2026-12-22 13:17:19",
+    "wake_preview_ms": {
+      "touch": 156,
+      "voice": 267
+    },
+    "dim_backlight": 25.0,
+    "sleep_backlight": 0.0,
+    "initial_backlight": 49.47,
+    "config": {
+      "idle_dim_sec": 1.0,
+      "idle_sleep_sec": 1.8,
+      "idle_sleep_audio": false,
+      "asr_wake": "kept_running",
+      "camera_eco_interval_s": 1.0,
+      "camera_normal_interval_s": 0.25
+    },
+    "note": "唤醒预览时延=休眠中被触摸/语音唤醒到首帧预览刷新；音频保持监听（idle_sleep_audio=false）"
+  },
+  "map_latency": {
+    "source": "data/map_latency.json",
+    "model": "MiniCPM-V-4.7-1B",
+    "p50_s": 1.29,
+    "max_s": 1.62,
+    "ok": 3,
+    "total": 3,
+    "measured_at": "2026-12-20T21:54:15+08:00",
+    "note": "板端实测"
+  },
+  "feedback": {
+    "cues": 9,
+    "keys": [
+      "wake",
+      "recognized",
+      "warn",
+      "unknown",
+      "danger",
+      "ack",
+      "mode_away",
+      "mode_home",
+      "timer_due"
+    ],
+    "spec_doc": "docs/FEEDBACK-SPEC.md"
+  },
+  "tests": {
+    "collected": 1855,
+    "command": "python3 -m pytest --collect-only -q",
+    "ok": true
+  },
+  "generated_at": "2026-12-22T23:26:16+0800",
+  "recompute": "python3 scripts/metrics_report.py"
+}

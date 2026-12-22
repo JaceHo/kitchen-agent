@@ -98,7 +98,7 @@ python3 scripts/claims_lint.py
 - 新增模块单测：`test_agent_harness.py` 11 passed；`test_experience_memory.py` 10 passed；`test_visual_verify.py` 8 passed。
 - P1 关系索引/语音/UI：`test_relation_index.py` 5 passed；`test_relation_voice_ui.py` 6 passed（158 道菜全覆盖与延迟、确定性/共有食材/忌口过滤、同 group 替换与无候选诚实返回、Action Memory 计数、旧换菜/切步回归、相似推荐态替换、做菜中拦截、5 轮上限、替代提示不改池不改菜、审计链可复核）。
 - 新 UI 集成：`test_harness_ui_integration.py` 6 passed（含：语音记账 → 经验查询 → 经验清空生命周期与回复中的 Action Memory 口径；步骤切换/完成触发视觉复核而非每轮；无帧诚实跳过；风险变化只触发一次复核；异步验证不阻塞预览刷新；巡逻页「常吃什么」不被切页吞掉；`harness_cycle` 携带按页面动作视图）。
-- 全量回归：`1650 passed, 35 skipped`（改动前基线 `1639 passed, 35 skipped`，新增 11 例全部通过）。
+- 全量回归：统一见 `docs/METRICS.md`（由 `scripts/metrics_report.py` 现场复算收集/通过口径，不手写旧收集数）。
 - `scripts/relation_eval.py`：exit 0；158/158 菜谱可索引；158/158 有相似候选且 top-1 至少共享 1 样食材；同输入结果完全一致；忌口标签/食材过滤通过；替代候选同 group 且无候选返回空；本机实测构建约 `0.57ms`、平均查询约 `0.036ms`、最大单次约 `0.086ms`。
 - `scripts/claims_lint.py`：PASS（14 个对外口径文件已扫描，含本文档）。
 - 评测边界：本轮时间为 dev fake 硬件/Mock/确定性数据；时间衰减采用日期差权重（非学习参数）；动作记忆为本地聚合计数，不是用户画像或医疗判断；替代提示仅是本地菜谱搭配建议，不是营养等价。

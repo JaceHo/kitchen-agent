@@ -579,8 +579,8 @@ def test_c4_voice_patrol_switch_mid_cook_keeps_timer_and_danger_alert(tmp_path, 
     assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], voice_calls
     alert_voice = [s for s in voice_calls if "风险danger" in s]
     alert_push = [s for s in push_calls if "风险danger" in s]
-    assert alert_voice and "离家" in alert_voice[0], voice_calls
-    assert alert_push and "离家" in alert_push[0], push_calls
+    assert alert_voice and "离开厨房" in alert_voice[0], voice_calls
+    assert alert_push and "离开厨房" in alert_push[0], push_calls
     ev = _events(tmp_path)
     blocked = [e for e in ev if e["event"] == "omni_blocked"]
     assert blocked and blocked[0]["reason"] == "patrol_running"

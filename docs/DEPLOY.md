@@ -104,7 +104,7 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
   右下最新判定（`[OK]/[!] 目标：摘要`）、底部状态行、三个触摸按钮 + 右上「退出」。
 - 触摸按钮（`touchscreen.TouchScreen().read()` 上升沿触发，防连点）：
   - **立即巡检**：`next_due=0` 立刻跑一轮（每轮只实拍 1 张，多目标复用，预热一次）
-  - **切到离家/在家**：切换 `mode` 并更新状态机（回家/离家时序）
+  - **切到离开厨房/在家**：切换 `mode` 并更新状态机（离开厨房/回家时序；旧口令「我出门了」兼容）
   - **我在这里**：`acknowledge()` 开 90s 确认窗
   - **退出**：退出应用返回 launcher
 - 告警 sink 直接写 UI 红色告警条（`ui.alert_sink`），语音仍走 VoxCPM2 + aplay；
