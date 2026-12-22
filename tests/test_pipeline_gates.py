@@ -89,7 +89,8 @@ def test_p3_pick_texts_short_row_skipped():
 
 def _good():
     return {"name": "新菜", "needs": ["西红柿", "鸡蛋"],
-            "steps": ["打散", "切块", "下锅"], "mins": 10, "tags": ["家常"]}
+            "steps": ["西红柿切块，鸡蛋打散", "下锅翻炒", "出锅装盘"],
+            "mins": 10, "tags": ["家常"]}
 
 
 @pytest.mark.parametrize("mut,why", [

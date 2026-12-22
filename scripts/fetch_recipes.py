@@ -60,6 +60,8 @@ PROMPT = (
     "把下面的菜谱步骤文本结构化为 JSON："
     '{{"name":"菜名","steps":["分步操作"],"mins":总耗时,"tags":["标签"]}}\n'
     "规则：steps 按操作顺序拆成 3~8 步，每步一句话，**不得新增文本没有的操作**；"
+    "必须从处理食材写到出锅/完成，至少 4 步，必须包含真正的烹饪动作（炖/煮/炒/蒸/烤/煎/炸等），"
+    "不要只写前几步备菜；最后一步是完成/出锅；"
     "mins 估总耗时 5~60 整数；"
     f"tags 只能从 {('、'.join(TAGS_OK))} 选，≤2 个。只输出 JSON。\n\n"
     "菜名：{name}\n步骤文本：{text}")
@@ -136,9 +138,44 @@ def _dice(a: str, b: str) -> float:
     return 2 * len(A & B) / (len(A) + len(B))
 
 
+_SOURCE_META_RE = re.compile(r"准备好所有材料|今天做图中|食材集合|需要购买|购买食材")
+
+
+def _strip_source_meta(text: str) -> str:
+    """丢掉 UGC 文本开头的暖场/购物清单话术，别把「准备好所有材料」当成第一步。"""
+    parts = re.split(r"(?<=[。！？!?~～])", text)
+    kept = [p for p in parts if p.strip() and not _SOURCE_META_RE.search(p)]
+    return "".join(kept).strip() or text
+
+
+def _validate_candidate(out: dict) -> str:
+    """与合入门共用同一套真值闸：不合格的候选绝不落盘。"""
+    from scripts.validate_recipes import check
+    return check(out)
+
+
+def _deterministic_steps(text: str) -> list[str] | None:
+    """从原文确定性拆 3~8 步（仅作为模型只写备菜/截断时的兜底，不编造内容）。"""
+    clean = _strip_source_meta(text)
+    parts = [x.strip(" ，,；;~～") for x in re.split(r"[。！？!?\n]+", clean)]
+    parts = [x for x in parts if len(x) >= 2 and not _SOURCE_META_RE.search(x)]
+    if len(parts) < 3:
+        extra = []
+        for x in parts:
+            extra.extend([p.strip() for p in re.split(r"[，,；;]", x) if len(p.strip()) >= 2])
+        parts = extra
+    while len(parts) > 8:
+        i = min(range(len(parts) - 1), key=lambda j: len(parts[j]) + len(parts[j + 1]))
+        parts[i:i + 2] = [parts[i] + "，" + parts[i + 1]]
+    parts = [re.sub(r"[。！？!?~～]+$", "", x).strip() for x in parts]
+    parts = [x for x in parts if len(x) >= 2][:8]
+    return parts if 3 <= len(parts) <= 8 else None
+
+
 def structure(name: str, text: str) -> dict | None:
     if not isinstance(name, str) or not isinstance(text, str):
         return None
+    text = _strip_source_meta(text)
     # ① needs：本地关键词命中，绝不让模型经手（防虚构食材）
     blob = name + text
     # 先抠掉易误命中的调味/加工词（玉米油≠玉米、牛肉粉≠牛肉、爆香干辣椒≠香干）
@@ -195,7 +232,12 @@ def structure(name: str, text: str) -> dict | None:
             continue                     # 模型把 steps 写成整段字符串/数字：拒收重试，不逐字拆
         if not all(isinstance(s, str) for s in raw_steps):
             continue                     # 混入 null/数字/对象：不能变成 "None" 步骤
-        steps = [s.strip() for s in raw_steps if s.strip()][:8]
+        try:
+            from scripts.validate_recipes import is_meta_step
+        except Exception:
+            is_meta_step = lambda x: False  # noqa: E731
+        steps = [s.strip() for s in raw_steps
+                 if s.strip() and not is_meta_step(s)][:8]
         if not (3 <= len(steps) <= 8):
             continue
         # 步骤漂移防线：拆步是改写、不是创作；与原文大字节重合度过低 = 串行，拒收
@@ -227,7 +269,24 @@ def structure(name: str, text: str) -> dict | None:
                "_src": "cookery1.csv"}
         if extra_needs:
             out["extra_needs"] = extra_needs
-        return out
+        if _validate_candidate(out) == "":
+            return out
+        # 小模型常只写前 3 步备菜就收尾（如「冰糖雪梨」只给切块/去皮/对半切）；
+        # 只要步骤仍忠实于原文（上面的 Dice 已过），用原文句子确定性兜底拆步，
+        # 不新增任何原文没有的操作，再送同一套真值闸。
+        fb_steps = _deterministic_steps(text)
+        if fb_steps:
+            fb = dict(out)
+            fb["steps"] = fb_steps
+            fb_timers = []
+            for i, st in enumerate(fb_steps, 1):
+                m = re.search(r"(\d+)\s*分钟", st)
+                if m:
+                    fb_timers.append({"at": i, "sec": int(m.group(1)) * 60})
+            fb["timers"] = fb_timers
+            if _validate_candidate(fb) == "":
+                return fb
+        continue
     return None
 
 

@@ -987,9 +987,10 @@ def test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail(tmp_pat
                 str(st), 588, 134, scales=(1.0, 0.94, 0.88, 0.82))
             assert len(board_ui.board._wrap_text(str(st), mc2)) <= ml2, (r["name"], st)
 
-    long_dish = next(r for r in recipes if r["name"] == "冰糖雪梨")
-    long_step = long_dish["steps"][4]
-    assert len(long_step) >= 70 and long_step.endswith("按照自己喜好来！")
+    long_dish = max(recipes, key=lambda r: max(len(str(st)) for st in r.get("steps", [])))
+    long_step = max(long_dish["steps"], key=lambda st: len(str(st)))
+    assert len(long_step) >= 40
+    tail = str(long_step)[-8:]
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
     live = tmp_path / "live.jpg"
@@ -997,23 +998,23 @@ def test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail(tmp_pat
     dish = {"name": long_dish["name"], "mins": long_dish.get("mins", 30),
             "needs": list(long_dish.get("needs", [])), "missing": [],
             "steps": list(long_dish["steps"])}
-    ui.add_ingredients(["雪梨", "枇杷"], "camera")
-    ui.set_recipe(["雪梨", "枇杷"], [dish], frame=str(live))
+    ings = list(long_dish.get("needs", []))[:2]
+    ui.add_ingredients(ings, "camera")
+    ui.set_recipe(ings, [dish], frame=str(live))
     ui.recipe_confirmed = True
     ui.set_live_frame(str(live), now=1.0)
-    ui.cook_next()
-    for _ in range(4):
+    for _ in range(list(long_dish["steps"]).index(long_step) + 1):
         ui.cook_next()
     assert ui.cook_step == long_step
     ui.render()
     drawn = "".join(t[2] for t in ui._canvas.texts)
-    assert "按照自己喜好来！" in drawn, drawn
+    assert tail in drawn, drawn
     # 无实时整宽分支同样完整
     ui.set_live_frame("", now=2.0)
     ui.live_frame = ""
     ui.render()
     drawn_wide = "".join(t[2] for t in ui._canvas.texts)
-    assert "按照自己喜好来！" in drawn_wide, drawn_wide
+    assert tail in drawn_wide, drawn_wide
 
 
 def test_edge_cro_omni_preview_camera_first_and_badge_honest(tmp_path):

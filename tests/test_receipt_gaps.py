@@ -237,7 +237,7 @@ def test_i5_replay_tolerates_null_and_numeric_receipt_fields(tmp_path, capsys):
 
 def _good_recipe() -> dict:
     return {"name": "新菜", "needs": ["西红柿", "鸡蛋"],
-            "steps": ["打散蛋液", "切块下锅", "翻炒出锅"],
+            "steps": ["西红柿切块，鸡蛋打散", "下锅翻炒", "翻炒出锅"],
             "mins": 10, "tags": ["家常"], "timers": [{"at": 1, "sec": 60}]}
 
 

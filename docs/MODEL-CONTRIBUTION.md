@@ -11,7 +11,7 @@
 | 安全语音输入 | SenseVoiceSmall ONNX / 板端 `maix.sensevoice` | 板端本地 | 语音口令 → 模式切换/食材入池/CookSession/“我在这里”确认 | `tests/test_voice_flow.py`、`docs/EVAL.md`、真机六角度测试 |
 | 人在场旁证 | YOLO11 Pose（`yolo11s_pose.mud`） | 板端本地 NPU | VLM 漏字段/失败时补 `person_present`；冲突只记 `local_person_conflict`，不覆盖云判定 | `data/board_offline_failure.json`（真实厨房断网：local_yolo 补字段，risk=unknown，manual_confirm） |
 | 降本预筛 | 16×16 灰度帧差（确定性） | 板端本地 | 静止帧跳过 VLM 调用、复用旧判定；坏帧/unknown 强制分析；状态机仍按时间推进 | `data/board_prefilter_bench.json`：真实厨房静态 12→5（58.3%）；`kitchen_real_prefilter_stove_view.json`：12→3（75.0%） |
-| 菜谱推荐/步骤 | 本地确定性模板检索（162 道） | 板端本地（非模型生成） | 推荐两菜、分步语音/屏幕/计时 | `scripts/coverage_report.py`；`kitchen/recipes.json` |
+| 菜谱推荐/步骤 | 本地确定性模板检索（163 道） | 板端本地（非模型生成） | 推荐两菜、分步语音/屏幕/计时 | `scripts/coverage_report.py`；`kitchen/recipes.json` |
 | 风险升级/证据链 | 状态机 + SHA-256 哈希链 | 板端本地 | safe/warn/danger 分级动作；可复核审计 | `data/*.json`、`data/events*.jsonl` |
 
 ## 本地模型贡献的三个硬事实

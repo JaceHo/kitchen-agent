@@ -26,7 +26,7 @@
 | 胜负手 | 本包里的落点 | 状态 |
 |---|---|---|
 | W1 一句机制主张 | 判定本地闭环 + 证据哈希链 + 告警分级动作（§1 F1 行即机制证据） | PASS |
-| W2 可复算数字 | 菜谱 162 道，池覆盖 82/82（ratio 1.0，pass=True）；pytest 1595 例；板上延迟 p50=1.29s / max=1.62s（3/3 成功） | PASS(dev+board) |
+| W2 可复算数字 | 菜谱 163 道，池覆盖 82/82（ratio 1.0，pass=True）；pytest 1595 例；板上延迟 p50=1.29s / max=1.62s（3/3 成功） | PASS(dev+board) |
 | W3 10 分钟故事 | 黄金路径脚本 + `docs/DEMO-SCRIPT.md`；视频 PENDING | PASS(dev)/PENDING |
 | W4 传播钩子 | `docs/PITCH.md` / `docs/STRATEGY-DISTRIBUTION.md` | PASS |
 | W5 隐私一处不漏 | claims_lint ok=True；隐私精确版见 `docs/PITCH.md` §0.1 | PASS |
@@ -35,7 +35,7 @@
 ## 3. 实测数字（dev）
 
 - 测试：pytest 收集 **1595** 例；黄金路径日志 9 条事件，SHA-256 链 ok=True
-- 菜谱：162 道；常见食材池覆盖 82/82 (1.0)；underused=[]
+- 菜谱：163 道；常见食材池覆盖 82/82 (1.0)；underused=[]
 - 简报输出：今天厨房巡检9次，有2次需要留意：明火离人、灶台判定失败转人工、风险danger：离家无人看管，灶台热度0.95。详情已发到手机，你抽空看一眼；厨房我继续替你盯着。
 - MAP `--live` 实测（板端；MiniCPM-V-4.7-1B @ https://api.modelbest.cn/v1）：API 成功 3/3，p50=1.29s，max=1.62s，平均覆盖=0.67
 - 覆盖 <1 如实记录：小模型中文约束下仍偶发英文输出（EVAL 已知限制），板上用官方模型+严格重试复测；不把它藏进平均值。

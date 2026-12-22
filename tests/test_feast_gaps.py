@@ -141,7 +141,8 @@ def test_l3_timer_announcement_names_dish_and_uses_say():
 
 def test_l3_last_step_no_say_does_not_urge_next_step():
     voices: list[str] = []
-    s = CookSession(_recipe("凉拌苦菊"), _sinks(voices))  # 3 步，最后一步 timer 60s 无 say
+    rec = _dish("凉拌苦菊", ["洗苦菊", "调汁", "拌匀"], [{"at": 3, "sec": 60}])
+    s = CookSession(rec, _sinks(voices))  # 3 步，最后一步 timer 60s 无 say
     s.start(now=0.0)
     for _ in range(3):
         s.next(now=0.0)

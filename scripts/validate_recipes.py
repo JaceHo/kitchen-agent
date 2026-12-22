@@ -11,15 +11,46 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from kitchen.cooking import (COMMON_INGREDIENTS, EXTRA_RECIPE_INGREDIENTS,  # noqa: E402
-                             PANTRY, coverage_stats, load_recipes, _norm)
+                             PANTRY, coverage_stats, load_recipes, _match_norm, _norm,
+                             recipe_has_ingredient_evidence, recipe_needs)
 
 from kitchen.cooking import RECIPE_TAGS, TAG_ALIASES  # 单一真源（P1）
+
+
+_META_STEP_RE = re.compile(r"购买|食材集合|准备好所有材料|今天做图中|^使用[^，。]*粉$")
+_COOK_ACTION_RE = re.compile(r"炒|煮|炖|蒸|烤|煎|炸|烧|拌|焖|熬|焯|腌|烹|卤|烩|淋|煸|爆香|收汁|颠勺|调汁|打散|煮开|下锅|出锅|回锅|过油")
+_DANGLING_LAST_RE = re.compile(r"(随|和|或|与|至|到|再|先|后|；|，|、|（|\()$")
+
+
+def is_meta_step(text: str) -> bool:
+    """是不是「购物清单/暖场话术」而不是真正烹饪步骤。"""
+    return bool(_META_STEP_RE.search(str(text).strip()))
+
+
+def _steps_quality(steps: list) -> str:
+    """步骤文本质量闸：防截断、防购物清单冒充步骤、防纯备菜无烹饪动作。"""
+    if not (3 <= len(steps) <= 8):
+        return "bad_steps"
+    if any(not isinstance(s, str) or len(s.strip()) < 2 for s in steps):
+        return "bad_steps"
+    if any(is_meta_step(s) for s in steps):
+        return "bad_steps_meta"
+    joined = " ".join(str(s) for s in steps)
+    if not _COOK_ACTION_RE.search(joined):
+        return "bad_steps_no_cook_action"
+    last = str(steps[-1]).strip()
+    if last.count("（") != last.count("）") or last.count("(") != last.count(")"):
+        return "bad_steps_truncated"
+    if _DANGLING_LAST_RE.search(last):
+        return "bad_steps_truncated"
+    return ""
 
 
 def check(r: dict) -> str:
@@ -63,6 +94,26 @@ def check(r: dict) -> str:
         # 探针：旧实现 str(s) 包装把 None/数字/字典都变成"合格"步骤，
         # 入库后用户做菜会听到「第2步，None」；先校验内层必须是字符串。
         return "bad_steps"
+    step_err = _steps_quality(steps)
+    if step_err:
+        return step_err
+    # 数据真实性：合并后的 needs+extra_needs 至少一样，且每样都能在菜名/步骤里核对到；
+    # 可选 primary_ingredients 必须非空且落在合并后的食材集合内（主料不能凭空写）。
+    all_needs = recipe_needs(r)
+    if not all_needs:
+        return "no_needs"
+    for ing in all_needs:
+        if not recipe_has_ingredient_evidence(r, ing):
+            return f"unverified_need:{ing}"
+    raw_primary = r.get("primary_ingredients")
+    if raw_primary is not None:
+        if (not isinstance(raw_primary, (list, tuple)) or not raw_primary
+                or any(not isinstance(x, str) or not x.strip() for x in raw_primary)):
+            return "bad_primary_ingredients"
+        allowed = {_match_norm(x) for x in all_needs}
+        for x in raw_primary:
+            if _match_norm(x) not in allowed:
+                return f"primary_not_in_needs:{x}"
     raw_mins = r.get("mins", 0)
     if isinstance(raw_mins, bool):
         return "bad_mins"

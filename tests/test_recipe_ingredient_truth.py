@@ -59,7 +59,7 @@ def test_recipe_needs_pass_validator_and_coverage_with_extras():
     assert bad == [], bad
     assert cooking.coverage_stats(recs)["pass"] is True
     ok = {"name": "探针鱿鱼", "needs": ["洋葱"], "extra_needs": ["鱿鱼"],
-          "steps": ["切块", "下锅", "出锅"], "mins": 10, "tags": ["家常"]}
+          "steps": ["洋葱和鱿鱼切块", "下锅翻炒", "出锅装盘"], "mins": 10, "tags": ["家常"]}
     assert vr.check(ok) == ""
     bad_needs = dict(ok, needs=["鱿鱼"])
     assert vr.check(bad_needs) == "bad_needs:鱿鱼"

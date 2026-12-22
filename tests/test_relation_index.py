@@ -22,7 +22,7 @@ def _ts(y, m, d, hh=12):
 def test_index_covers_all_recipes_and_perf_budget():
     recipes = cooking.load_recipes()
     total = len(recipes)
-    assert total == 162
+    assert total == 163
     t0 = time.perf_counter()
     idx = RelationIndex(recipes)
     build_ms = (time.perf_counter() - t0) * 1000.0
