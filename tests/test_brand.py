@@ -76,11 +76,64 @@ def test_board_icon_lottie_is_rlottie_shape_only_and_animated():
         return False
 
     assert has_keyframes(doc["layers"])
-    # 循环首尾必须闭合（3s 循环无跳帧）
+    # 循环首尾必须闭合（2.4s 循环无跳帧）
     rot = next(l for l in doc["layers"] if l["nm"] == "ZaoLing mascot")["ks"]
     assert rot["r"]["a"] == 1 and rot["s"]["a"] == 1
     assert rot["r"]["k"][0]["s"] == rot["r"]["k"][-1]["s"]
     assert rot["s"]["k"][0]["s"] == rot["s"]["k"][-1]["s"]
+
+
+def test_board_icon_lottie_animation_is_visible_at_launcher_size():
+    """防回归：图标在 160px launcher 上必须明显灵动，而不是几乎静止的呼吸。"""
+    import json
+
+    doc = json.loads((ROOT / "board_app" / "icon.json").read_text(encoding="utf-8"))
+    layers = {layer["nm"]: layer for layer in doc["layers"]}
+    assert doc["fr"] == 30 and doc["op"] == 72      # 72 帧 / 2.4s 循环
+    for nm in ("sparkle 1", "sparkle 2", "ember 1", "ember 2", "ember 3", "ember 4", "ember 5"):
+        assert nm in layers, nm
+
+    def values(anim):
+        assert anim["a"] == 1 and len(anim["k"]) >= 2
+        return [kf["s"] for kf in anim["k"]]
+
+    # 主体：明显起跳（>24px）+ 挤压拉伸（squash/stretch 突破 95–105%），首尾闭合
+    mk = layers["ZaoLing mascot"]["ks"]
+    ys = [v[1] for v in values(mk["p"])]
+    assert max(ys) - min(ys) >= 24, (min(ys), max(ys))
+    sx = [v[0] for v in values(mk["s"])]
+    sy = [v[1] for v in values(mk["s"])]
+    assert min(sx) <= 97 and max(sx) >= 104 and min(sy) <= 95 and max(sy) >= 106
+    assert mk["p"]["k"][0]["s"] == mk["p"]["k"][-1]["s"]
+
+    # 锅盖：独立弹起（>=20px）+ 明显倾斜 + 回弹，不是旧版的 5px 微动
+    dome = layers["lid_dome"]["ks"]
+    dy = [v[1] for v in values(dome["p"])]
+    dr = [v[0] for v in values(dome["r"])]
+    assert max(dy) - min(dy) >= 20, (min(dy), max(dy))
+    assert max(dr) - min(dr) >= 8, (min(dr), max(dr))
+    assert layers["lid_dome"]["parent"] == layers["ZaoLing mascot"]["ind"]
+    assert layers["lid_rim"]["parent"] == layers["ZaoLing mascot"]["ind"]
+
+    # 表情：眼睛有眨眼（scaleY 压到 <=20%），笑脸有开合
+    mascot_grps = {g.get("nm"): g for g in layers["ZaoLing mascot"]["shapes"] if isinstance(g, dict)}
+    eyes_tr = next(it for it in mascot_grps["eyes"]["it"] if it.get("ty") == "tr")
+    eye_sy = [v[1] for v in values(eyes_tr["s"])]
+    assert min(eye_sy) <= 20, eye_sy
+    smile_tr = next(it for it in mascot_grps["smile"]["it"] if it.get("ty") == "tr")
+    smile_sx = [v[0] for v in values(smile_tr["s"])]
+    assert max(smile_sx) - min(smile_sx) >= 10, smile_sx
+
+    # 火星/星光：有独立透明度与位移关键帧，首尾透明
+    for nm in ("sparkle 1", "sparkle 2", "ember 1", "ember 5"):
+        ks = layers[nm]["ks"]
+        op = values(ks["o"])
+        assert op[0] == [0] and op[-1] == [0] and max(op) == [100], (nm, op)
+        assert ks["s"]["a"] == 1 and ks["s"]["k"][0]["s"] == ks["s"]["k"][-1]["s"], nm
+    for nm in ("ember 1", "ember 5"):
+        pk = layers[nm]["ks"]["p"]
+        assert pk["a"] == 1 and pk["k"][0]["s"] == pk["k"][-1]["s"], nm
+        assert len({tuple(v) for k in pk["k"] for v in [k["s"]]}) >= 3, nm
 
 
 def test_brand_assets_exist():
