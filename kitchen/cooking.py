@@ -741,7 +741,8 @@ class CookSession:
             self.done = False
         if self.idx >= len(self.steps):
             self.done = True
-            msg = f"{dish_name(self.dish)}做好了，趁热吃。"
+            msg = (f"{dish_name(self.dish)}做好了，趁热吃。"
+                   "今天也辛苦啦，慢慢享用；明天想吃什么，再来叫我。")
             self._emit(msg, "完成")
             return {"voice": msg, "screen": "完成", "done": True, "step": None}
         step = self.steps[self.idx]

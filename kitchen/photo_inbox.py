@@ -54,7 +54,7 @@ UPLOAD_PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f4f6f8">
-<title>补拍上传</title><style>
+<title>帮厨房记食材</title><style>
 :root{--bg:#f4f6f8;--card:#fff;--ink:#14181f;--muted:#5f6b7a;--line:#e3e8ee;
   --accent:#0f8f7b;--ok:#15803d;--err:#b91c1c;--soft:#f1f5f9}
 *{box-sizing:border-box}
@@ -140,13 +140,13 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
   font-size:18px;font-weight:700;cursor:pointer}
 </style></head><body>
 <header class="hero">
-  <p class="eyebrow">松果 CAM · 手机补图</p>
-  <h1>补拍上传</h1>
-  <p class="lead">拍冰箱或橱柜内腔，传回板子自动拼进盘点。仅在同一可信局域网内使用。</p>
+  <p class="eyebrow">松果 CAM · 家人协作</p>
+  <h1>帮忙补张照片</h1>
+  <p class="lead">拍一张冰箱或橱柜里面的照片，传回来我帮你记进今晚的食材本。只在家里局域网使用，放心拍。</p>
   <ol class="steps" aria-label="上传步骤">
-    <li id="s1" class="on"><b>1</b>拍照 / 选图</li>
-    <li id="s2"><b>2</b>上传照片</li>
-    <li id="s3"><b>3</b>回板子点收补图</li>
+    <li id="s1" class="on"><b>1</b>拍一张</li>
+    <li id="s2"><b>2</b>传给我</li>
+    <li id="s3"><b>3</b>回板子收下</li>
   </ol>
 </header>
 <main>
@@ -166,27 +166,27 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
   <button id="b" class="primary" onclick="up()" disabled>上传照片</button>
   <div id="msg" role="status" aria-live="polite"></div>
   <div id="done" role="status">
-    <div class="hd">✓ 已传到板子，还差一步</div>
-    <p>现在回到松果 CAM 屏幕，点「收补图」把照片并进盘点。</p>
+    <div class="hd">✓ 收到啦，谢谢你</div>
+    <p>回到松果 CAM 屏幕点「收补图」，我就把照片记进今晚的食材本。</p>
     <button type="button" id="again" onclick="resetShot()">再拍一张（冰箱 / 橱柜）</button>
   </div>
 </section>
 <section class="card" aria-labelledby="statusTitle">
-  <h2 id="statusTitle">板子收图状态 <small id="stBadge"></small></h2>
+  <h2 id="statusTitle">家里的食材本 <small id="stBadge"></small></h2>
   <p class="status-main" id="st">读取中…</p>
   <p class="status-sub" id="ev">正在读取上传记录…</p>
   <div id="waitWrap" style="display:none">
-    <p class="wait-cap">已收到，等板子收图（点图看大图）：</p>
+    <p class="wait-cap">这些已经收到啦，等板子点「收补图」就记进食材本（点图看大图）：</p>
     <div id="waitRows"></div>
   </div>
   <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
 </section>
 <section class="card" aria-labelledby="histTitle">
-  <h2 id="histTitle">已并入盘点的照片 <small>最近 30 张 · 只读</small></h2>
+  <h2 id="histTitle">已经记进食材本的照片 <small>最近 30 张 · 只读</small></h2>
   <div id="hist"><p class="empty">加载中…</p></div>
 </section>
 </main>
-<footer>照片只在本地局域网流转，不上传公网。上传后请在板端点「收补图」。</footer>
+<footer>照片只在家里局域网流转，不上传公网；回板子点「收补图」，我就记进今晚的食材本。</footer>
 <div id="viewer" onclick="if(event.target===this)closeView()">
   <button type="button" onclick="closeView()" aria-label="关闭">✕</button>
   <img id="viewerImg" alt="已并入照片大图">
@@ -310,7 +310,7 @@ function renderPending(rows){
   var pq=TOKEN?('?token='+encodeURIComponent(TOKEN)):'';
   (rows||[]).forEach(function(x){
     if(!x||!x.photo)return;
-    var img=document.createElement('img'); img.loading='lazy'; img.alt='已上传，待板子收图';
+    var img=document.createElement('img'); img.loading='lazy'; img.alt='等板子收下的照片';
     img.src='/photo/'+encodeURIComponent(x.photo)+pq;
     img.onclick=(function(src){return function(){openView(src)}})(img.src);
     box.appendChild(img);
@@ -325,26 +325,26 @@ function loadStatus(){
     var dup=Number(j.duplicates||0), rej=Number(j.rejected||0);
     var st=$('st'), ev=$('ev'), badge=$('stBadge');
     if(pending>0){
-      st.textContent='已收到 '+pending+' 张，等板子收图';
-      ev.textContent='回到松果 CAM 屏幕点「收补图」，照片才会并入盘点。';
+      st.textContent='已收到 '+pending+' 张，等板子点「收补图」';
+      ev.textContent='回到松果 CAM 屏幕点「收补图」，我就把这些照片记进食材本。';
       badge.textContent='待收 '+pending+' 张';
       renderPending(j.waiting_rows||[]);
     }else if(merged>0){
-      st.textContent='已并入盘点 '+merged+' 张';
-      ev.textContent='板子已经用上这些照片；下一顿可继续补拍。';
+      st.textContent='已记进食材本 '+merged+' 张';
+      ev.textContent='板子已经记下这些食材啦，下一顿缺什么再拍给我。';
       badge.textContent='已同步';
       renderPending([]);
     }else{
-      st.textContent='还没有照片并入盘点';
-      ev.textContent='拍冰箱或橱柜内腔，上传后再回板子点「收补图」。';
+      st.textContent='食材本里还没有新照片';
+      ev.textContent='拍一张冰箱或橱柜里面的照片，传回来再回板子点「收补图」。';
       badge.textContent='';
       renderPending([]);
     }
-    if(rej>0)ev.textContent+=' 有 '+rej+' 张被拒绝，展开下方技术计数看原因。';
+    if(rej>0)ev.textContent+=' 有 '+rej+' 张没认出来，展开下面的技术计数看原因。';
     $('raw').textContent='请求 '+req+' · 收到 '+rec+' · 重复 '+dup+' · 拒绝 '+rej+' · 合并 '+merged;
   }).catch(function(){
-    $('st').textContent='状态暂时读不到（不影响上传）';
-    $('ev').textContent='上传完成后可直接回板子点「收补图」。';
+    $('st').textContent='暂时没读到状态，不影响你传照片';
+    $('ev').textContent='传好后回松果 CAM 屏幕点「收补图」就行。';
     $('stBadge').textContent='';
     renderPending([]);
   });
@@ -357,7 +357,7 @@ function loadHistory(){
     var rows=Array.isArray(j.rows)?j.rows:[];
     if(!rows.length){
       var p=document.createElement('p'); p.className='empty';
-      p.textContent='还没有已并入的照片'; h.appendChild(p); return;
+      p.textContent='食材本里还没有照片'; h.appendChild(p); return;
     }
     rows.forEach(function(x){
       var row=document.createElement('div'); row.className='hist-row';
@@ -402,16 +402,16 @@ async function up(){
       {method:'POST',headers:hdr,body:buf});
     var j=await r.json();
     if(j.ok){
-      if(j.duplicate){show('同一张已收到，回板子点「收补图」','ok')}
+      if(j.duplicate){show('这张已经收到啦，回板子点「收补图」','ok')}
       else{show('上传成功，回板子点「收补图」','ok')}
       setStep(3);
       $('done').style.display='block';
       $('shot').style.display='none';
       $('b').style.display='none';
       if(previewUrl && f!==((inp&&inp.files&&inp.files[0])||null)){
-        $('fsize').textContent='已优化 · 已上传 · 回板子点「收补图」';
+        $('fsize').textContent='已优化 · 已传好 · 回板子点「收补图」';
       }else{
-        $('fsize').textContent='已上传 · 回板子点「收补图」';
+        $('fsize').textContent='已传好 · 回板子点「收补图」';
       }
       loadStatus(); loadHistory();
     }else{

@@ -89,13 +89,16 @@ def render_briefing(summary: dict, risk: str = "safe",
     if risk == "danger":
         if n == 0:
             voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
-                     f"{day_label}还没有巡检记录，请尽快回去查看。")
+                     f"{day_label}还没有巡检记录，请尽快回去查看。"
+                     "路上别急，注意安全，我在这儿继续替你盯着。")
         else:
             voice = (f"注意，{day_label}厨房目前有持续异常：人离开但灶台还热。"
-                     f"今天共巡检{n}次，请尽快回去查看。")
+                     f"今天共巡检{n}次，请尽快回去查看。"
+                     "路上别急，注意安全，我在这儿继续替你盯着。")
         return voice, screen
     if n == 0:
-        voice = f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
+        voice = (f"{day_label}还没有巡检记录，要不要现在巡逻一下？"
+                 "你说一声就开始，我在呢。")
         return voice, "今日无记录"
     items = "、".join(hazards[:3]) or "有小状况"
     # 当前 warn/unknown 不能说成「一切正常」（探针 L2）：屏幕写着状态：warn，
@@ -104,18 +107,20 @@ def render_briefing(summary: dict, risk: str = "safe",
         tail = (f"今天共巡检{n}次，有{high}次需要留意：{items}。" if high
                 else f"今天共巡检{n}次。")
         voice = (f"注意，{day_label}厨房当前有预警：灶台还热且暂时无人看管。"
-                 f"{tail}请留意。")
+                 f"{tail}请留意，我会继续盯着，有变化马上叫你。")
         return voice, screen
     if risk == "unknown":
         tail = (f"有{high}次需要留意：{items}。" if high
                 else "没有高置信异常记录。")
         voice = (f"{day_label}巡检{n}次，但当前状态未知（没有有效证据）。"
-                 f"{tail}请确认灶台。")
+                 f"{tail}请确认灶台，我再确认一轮，你先别让灶台离开视线。")
         return voice, screen
     if high == 0:
-        voice = f"{day_label}厨房一切正常，共巡检{n}次，没有需要处理的事。"
+        voice = (f"{day_label}厨房一切正常，共巡检{n}次，没有需要处理的事。"
+                 "你放心忙你的，厨房我替你看着，明天这个点我再来报平安。")
     else:
-        voice = f"{day_label}厨房巡检{n}次，有{high}次需要留意：{items}。详情已发到手机。"
+        voice = (f"{day_label}厨房巡检{n}次，有{high}次需要留意：{items}。"
+                 "详情已发到手机，你抽空看一眼；厨房我继续替你盯着。")
     return voice, screen
 
 

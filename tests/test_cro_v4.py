@@ -224,16 +224,16 @@ def test_upload_page_cro_flow_hooks_and_legacy_contracts():
     assert "/upload?name=" in page and "arrayBuffer" in page
     assert "TOKEN=\"tok123\"" in page and "__TOKEN__" not in page
     assert "上传照片" in page and "上传成功" in page
-    assert "冰箱或橱柜" in page and "<h1>补拍上传</h1>" in page
+    assert "冰箱或橱柜" in page and "<h1>帮忙补张照片</h1>" in page
     # CRO v4：三步任务、拍照入口、预览、成功下一步、友好状态、可回溯历史
-    assert "拍照 / 选图" in page and "回板子点收补图" in page
+    assert "拍一张" in page and "回板子收下" in page
     assert "拍冰箱 / 橱柜" in page and 'for="f"' in page
     assert "prevWrap" in page and "URL.createObjectURL" in page
     assert "已选好照片" in page and "重选" in page
-    assert "已传到板子，还差一步" in page and "再拍一张" in page
-    assert "板子收图状态" in page and "技术计数（排障用）" in page
-    assert "已并入盘点的照片" in page and "已并入" in page
-    assert "状态暂时读不到（不影响上传）" in page
+    assert "收到啦，谢谢你" in page and "再拍一张" in page
+    assert "家里的食材本" in page and "技术计数（排障用）" in page
+    assert "已经记进食材本的照片" in page and "已并入" in page
+    assert "暂时没读到状态，不影响你传照片" in page
     assert "AbortController" in page and "resetShot" in page
     # 历史列表不再把后端口令/哈希文件名直接拼进 innerHTML
     assert "textContent=nm" in page.replace(" ", "")

@@ -51,6 +51,22 @@ def load_env_file(path: str | Path) -> dict[str, str]:
     return loaded
 
 
+READY_GREETING = "我在呢，说「今晚吃什么」或「开始巡检」"
+
+
+def _greet_ready(ui, seconds: float = 6.0) -> bool:
+    """语音监听就绪后的社交化开场：状态栏 + 高对比提示，告诉用户怎么开口。"""
+    try:
+        ui.set_status(READY_GREETING)
+        ui.set_notice(READY_GREETING, seconds=seconds)
+        ui.render()
+        return True
+    except Exception as e:  # noqa: BLE001 — 屏上问候失败不能拦住主循环
+        print(f"[kitchen] 就绪问候上屏失败：{type(e).__name__}: {e}",
+              file=sys.stderr)
+        return False
+
+
 def resolve_log() -> str:
     raw = str(settings.get("log", "") or "").strip()
     if not raw:
@@ -276,6 +292,7 @@ def _run(args) -> int:
                 print("[kitchen] 常驻语音模型已就绪" if local_dev
                       else "[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）",
                       flush=True)
+                _greet_ready(ui)
             else:
                 print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
             if local_dev and not args.no_voice:

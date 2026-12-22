@@ -50,11 +50,11 @@ def test_upload_page_v7_uses_waiting_and_renders_pending_thumbnails():
     page = UPLOAD_PAGE.replace("__TOKEN__", "tok123")
     assert "waiting_rows" in page and "j.waiting!==undefined" in page
     assert "id=\"waitWrap\"" in page and "id=\"waitRows\"" in page
-    assert "已收到，等板子收图（点图看大图）" in page
+    assert "等板子点「收补图」就记进食材本（点图看大图）" in page
     assert "function renderPending(rows)" in page
     assert "renderPending(j.waiting_rows||[])" in page
     assert "renderPending([])" in page
     # 仍走 /photo/ 并带 token；安全用 DOM API
     assert "'/photo/'+encodeURIComponent(x.photo)+pq" in page
-    assert "img.alt='已上传，待板子收图'" in page
+    assert "img.alt='等板子收下的照片'" in page
     assert "TOKEN=\"tok123\"" in page

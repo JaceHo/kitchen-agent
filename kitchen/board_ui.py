@@ -49,6 +49,7 @@ BG = (13, 18, 29)
 CARD = (24, 32, 46)
 CARD_LIGHT = (34, 44, 62)
 FG = (244, 249, 255)
+COOK_DONE_NOTICE = "开饭啦 · 慢慢享用，今天也辛苦啦"
 MUTED = (136, 150, 168)
 ACCENT = (41, 174, 152)
 BLUE = (110, 180, 255)
@@ -462,7 +463,8 @@ class KitchenUI:
         if res.get("done"):
             self.cook_step = f"{dish.get('name', '')} 做好了，趁热吃。"
             self.cook_idx = self.cook_total = len(self.cook.steps)
-            self.recipe_status = "完成"
+            self.recipe_status = "完成 · 开饭啦"
+            self.set_notice(COOK_DONE_NOTICE, seconds=4.0)
         else:
             self.cook_total = len(self.cook.steps)
             self.cook_idx = self.cook.idx
@@ -2148,7 +2150,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if cook.done or (isinstance(res, dict) and res.get("done")):
             ui.cook_step = f"{name} 做好了，趁热吃。"
             ui.cook_idx = ui.cook_total = len(cook.steps)
-            ui.recipe_status = "完成"
+            ui.recipe_status = "完成 · 开饭啦"
         else:
             ui.cook_total = len(cook.steps)
             ui.cook_idx = cook.idx
@@ -2232,6 +2234,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
                 dname = str(dish.get("name", "") if isinstance(dish, dict) else "") or "这道菜"
                 if ui.cook.done and not before_done:
+                    ui.set_notice(COOK_DONE_NOTICE, seconds=4.0)
                     _record_audit("cook", "done", title=f"做好了 · {dname}",
                                   summary=ui.cook_step,
                                   meta={"dish": dname, "idx": ui.cook_idx,

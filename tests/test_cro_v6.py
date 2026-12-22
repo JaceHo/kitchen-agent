@@ -17,7 +17,7 @@ def test_upload_page_v6_compresses_large_photos_and_keeps_contracts():
     assert 'type="file"' in page and "capture=" in page
     assert "/upload?name=" in page and "arrayBuffer" in page
     assert "TOKEN=\"tok123\"" in page and "__TOKEN__" not in page
-    assert "已传到板子，还差一步" in page and "重选" in page
+    assert "收到啦，谢谢你" in page and "重选" in page
     # v6：>2.5MB 走 canvas 压到最长边 1600px / JPEG 0.82，压缩结果优先上传
     assert "MAX_EDGE=1600" in page and "COMPRESS_OVER=2500000" in page
     assert "compressImage" in page and "createElement('canvas')" in page
