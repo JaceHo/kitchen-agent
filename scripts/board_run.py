@@ -158,6 +158,17 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="关闭 MiniCPM-o 实时问答（进程内会话 + 官方应用交接）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
                     help="随口说录音时长秒（默认 4）")
+    ap.add_argument("--idle-dim-sec", type=float,
+                    default=float(os.environ.get("KITCHEN_IDLE_DIM_SEC", "30")),
+                    help="无操作多少秒后屏幕降亮（默认 30；0=不降亮）")
+    ap.add_argument("--idle-sleep-sec", type=float,
+                    default=float(os.environ.get("KITCHEN_IDLE_SLEEP_SEC", "90")),
+                    help="无操作多少秒后熄屏休眠（默认 90；0=关闭闲时休眠，"
+                         "仅安全巡检 safe 且无告警时生效）")
+    ap.add_argument("--idle-sleep-audio", action="store_true",
+                    default=os.environ.get("KITCHEN_IDLE_SLEEP_AUDIO") == "1",
+                    help="休眠时同时暂停常驻语音监听（默认保留 ASR 以便语音唤醒；"
+                         "开启后只能触摸唤醒）")
     return ap
 
 
@@ -385,7 +396,20 @@ def _run(args) -> int:
             upload_kwargs.update({
                 "live_interval": args.live_interval,
                 "live_frame_fn": realtime_cam.latest,
+                "eco_preview_fn": realtime_cam.set_power_eco,
             })
+        # 闲时省电：屏幕/预览/可选语音分层休眠；0 关闭休眠时也关闭降亮。
+        idle_sleep = max(0.0, float(args.idle_sleep_sec or 0.0))
+        idle_dim = max(0.0, float(args.idle_dim_sec or 0.0)) if idle_sleep > 0 else 0.0
+        upload_kwargs.update({
+            "idle_dim_sec": idle_dim,
+            "idle_sleep_sec": idle_sleep,
+            "idle_sleep_audio": bool(args.idle_sleep_audio),
+        })
+        if idle_sleep > 0:
+            print(f"[kitchen] 闲时省电已启用：降亮 {idle_dim:g}s / 熄屏 {idle_sleep:g}s"
+                  f"（语音唤醒{'关闭，仅触摸' if args.idle_sleep_audio else '保持'}）",
+                  flush=True)
         run_result = None
         try:
             with board.busy_lock(args.lock or None):

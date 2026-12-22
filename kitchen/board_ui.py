@@ -41,6 +41,7 @@ from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
 from .patrol import KITCHEN_TARGETS, patrol
+from .power import IdlePowerPolicy
 from .state import KitchenState, acknowledge
 from .voice_flow import (classify_intent, classify_mode_command,
                          classify_recipe_choice, is_change_dish_command)
@@ -178,6 +179,15 @@ class KitchenUI:
         self.was_pressed = False
         self._fonts_ready = False
         self._colors: dict[tuple[int, int, int], object] = {}
+        # 闲时省电：active | dim | sleep（由 run_ui_loop 驱动；这里只管屏幕/背光/灯光）
+        self.power_state = "active"
+        self.power_sleeping = False
+        self.backlight_nominal: float | None = None
+        self.backlight_current: float | None = None
+        self.backlight_dim_level: float = 25.0
+        self._aux_light = None
+        self._aux_light_probed = False
+        self._aux_light_was_on = False
 
     # ------------------------------------------------------------ 初始化
     def _modules(self):
@@ -202,6 +212,7 @@ class KitchenUI:
         self.w = int(self._disp.width())
         self.h = int(self._disp.height())
         self._canvas = image.Image(self.w, self.h, bg=self._color(image, BG))
+        self._read_backlight()
 
     def _color(self, image, rgb):
         if self._maix is not None and not hasattr(image, "Color"):
@@ -211,6 +222,111 @@ class KitchenUI:
             c = image.Color.from_rgb(*rgb)
             self._colors[rgb] = c
         return c
+
+    # ------------------------------------------------------------ 闲时省电（屏幕/背光/灯光）
+    def _read_backlight(self) -> None:
+        """读取当前背光作为唤醒恢复值（真机实测初始值可能是 49.47）。"""
+        if self._disp is None:
+            return
+        fn = getattr(self._disp, "get_backlight", None)
+        if not callable(fn):
+            return
+        try:
+            val = float(fn())
+        except Exception as e:  # noqa: BLE001 — fake/旧固件无背光接口不阻断 UI
+            print(f"[kitchen] 读取背光失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+            return
+        self.backlight_current = val
+        if self.backlight_nominal is None:
+            # 若上次异常退出把背光留在 0，回退到 100，避免唤醒仍黑屏。
+            self.backlight_nominal = val if val > 0.5 else 100.0
+
+    def set_backlight(self, level: float) -> bool:
+        """设置屏幕背光 0–100（真实硬件调用；fake/无接口时安全降级）。"""
+        if self._disp is None:
+            try:
+                self._ensure()
+            except Exception as e:  # noqa: BLE001
+                print(f"[kitchen] 屏幕初始化失败：{type(e).__name__}: {e}",
+                      file=__import__("sys").stderr)
+                return False
+        level = max(0.0, min(100.0, float(level)))
+        fn = getattr(self._disp, "set_backlight", None)
+        if not callable(fn):
+            self.backlight_current = level
+            return False
+        try:
+            fn(level)
+            self.backlight_current = level
+            return True
+        except Exception as e:  # noqa: BLE001 — 背光写失败不崩主循环
+            print(f"[kitchen] 设置背光 {level} 失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+            return False
+
+    def _probe_aux_light(self):
+        """补光/指示灯（maix.light.Light，松果CAM 真机实测 pin B25）。"""
+        if self._aux_light_probed:
+            return self._aux_light
+        self._aux_light_probed = True
+        if self._maix is not None:
+            return None
+        try:
+            from maix import light as maix_light  # type: ignore
+            self._aux_light = maix_light.Light()
+        except Exception as e:  # noqa: BLE001 — 无灯光硬件/接口则忽略
+            print(f"[kitchen] 辅助灯不可用（忽略）：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+            self._aux_light = None
+        return self._aux_light
+
+    def _aux_light_off(self) -> None:
+        lt = self._probe_aux_light()
+        if lt is None:
+            return
+        try:
+            if lt.is_on():
+                self._aux_light_was_on = True
+                lt.off()
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 休眠关灯失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+
+    def _aux_light_restore(self) -> None:
+        if not self._aux_light_was_on or self._aux_light is None:
+            return
+        try:
+            self._aux_light.on()
+            self._aux_light_was_on = False
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 唤醒恢复灯光失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+
+    def dim_screen(self) -> None:
+        """一级省电：背光降到 25 左右，画面保持可扫读，触摸即可恢复。"""
+        self.power_state = "dim"
+        self.power_sleeping = False
+        nominal = (self.backlight_nominal
+                   if self.backlight_nominal is not None else 100.0)
+        level = max(5.0, min(float(nominal), float(self.backlight_dim_level)))
+        self.set_backlight(level)
+
+    def enter_sleep_screen(self) -> None:
+        """二级省电：停止 UI 重绘 + 背光 0 + 关闭辅助灯。巡检/语音唤醒仍运行。"""
+        self.power_state = "sleep"
+        self.power_sleeping = True
+        self._aux_light_off()
+        self.set_backlight(0.0)
+
+    def wake_screen(self) -> None:
+        """恢复主动态：背光恢复进入前的标称值，恢复辅助灯；由调用方触发重绘。"""
+        self.power_state = "active"
+        self.power_sleeping = False
+        self._aux_light_restore()
+        nominal = (self.backlight_nominal
+                   if self.backlight_nominal is not None else 100.0)
+        self.set_backlight(nominal)
 
     # ------------------------------------------------------------ 数据更新
     def set_report(self, report: dict, *, frame: str | None = None,
@@ -970,6 +1086,9 @@ class KitchenUI:
 
     # ------------------------------------------------------------ 渲染
     def render(self):
+        # 休眠时跳过整套画布绘制（640×480 软件渲染约耗 CPU）；唤醒时由主循环立即重绘。
+        if self.power_sleeping:
+            return
         if self._disp is None:
             self._ensure()
         image = self._modules()[1]
@@ -1605,7 +1724,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 prefilter=None,
                 omni_available: bool | None = None,
                 omni_start_fn: Callable[[dict], dict] | None = None,
-                omni_stop_fn: Callable[[], None] | None = None) -> dict:
+                omni_stop_fn: Callable[[], None] | None = None,
+                idle_dim_sec: float = 0.0,
+                idle_sleep_sec: float = 0.0,
+                idle_sleep_audio: bool = False,
+                eco_preview_fn: Callable[[bool], None] | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -1646,6 +1769,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     next_live = 0.0
     next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
+    # 闲时省电：active -> dim -> sleep；默认 0 关闭（板端入口显式传 30/90s）。
+    power_policy = IdlePowerPolicy(dim_after=idle_dim_sec, sleep_after=idle_sleep_sec)
+    power_state = "active"
+    power_stats = {"dim": 0, "sleep": 0, "wake": 0, "max_wake_ms": 0}
     # 复盘审计：与 events.jsonl 同目录的 audit.jsonl（照片归档到 audit_photos/）
     audit = None
     if log_path:
@@ -1663,6 +1790,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     voice_callout = _voice_sink if callable(_voice_sink) else None
     voice_out_q: queue.Queue = queue.Queue()
     voice_out_thread: threading.Thread | None = None
+    voice_playing = {"active": False}
     if voice_callout is not None:
         def _voice_out_loop() -> None:
             while True:
@@ -1677,12 +1805,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         watch_pause_fn()
                     except Exception:
                         pass
+                voice_playing["active"] = True
                 try:
                     _voice_callout_for_mode(voice_callout, msg, mode)
                 except Exception as e:  # noqa: BLE001 — 播报失败不中断 UI/对讲
                     print(f"[kitchen] 语音播报失败：{type(e).__name__}: {e}",
                           file=__import__("sys").stderr)
                 finally:
+                    voice_playing["active"] = False
                     time.sleep(0.35)   # 留出扬声器尾音/混响衰减，再恢复监听
                     if callable(watch_resume_fn):
                         try:
@@ -1719,6 +1849,99 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             voice_out_q.put((text, resolved))
 
     ui.voice_out = _speak
+
+    def _activity(reason: str = "") -> None:
+        power_policy.note_activity(reason=reason)
+
+    def _set_power(new_state: str, reason: str, *, now: float | None = None) -> None:
+        """执行电源状态切换（背光/预览帧率/语音监听）并写省电埋点。"""
+        nonlocal power_state, next_live
+        if new_state == power_state:
+            return
+        old_state = power_state
+        t0 = time.time()
+        if new_state == "dim":
+            ui.dim_screen()
+            if callable(eco_preview_fn):
+                try:
+                    eco_preview_fn(True)
+                except Exception:
+                    pass
+            power_stats["dim"] += 1
+            _append_ui_event(
+                ui_log, "power_dim",
+                idle_s=round(power_policy.idle_sec(now or t0), 2),
+                backlight=ui.backlight_current, eco=True)
+        elif new_state == "sleep":
+            ui.enter_sleep_screen()
+            if callable(eco_preview_fn):
+                try:
+                    eco_preview_fn(True)
+                except Exception:
+                    pass
+            audio_paused = False
+            if idle_sleep_audio and callable(watch_pause_fn):
+                try:
+                    watch_pause_fn()
+                    audio_paused = True
+                except Exception:
+                    pass
+            power_stats["sleep"] += 1
+            _append_ui_event(
+                ui_log, "power_sleep",
+                idle_s=round(power_policy.idle_sec(now or t0), 2),
+                backlight=ui.backlight_current, eco=True,
+                audio_paused=audio_paused, asr_wake=not audio_paused)
+            next_live = 0.0
+        elif new_state == "active":
+            ui.wake_screen()
+            if old_state in ("dim", "sleep"):
+                if callable(eco_preview_fn):
+                    try:
+                        eco_preview_fn(False)
+                    except Exception:
+                        pass
+                if idle_sleep_audio and callable(watch_resume_fn):
+                    try:
+                        watch_resume_fn()
+                    except Exception:
+                        pass
+                next_live = 0.0
+                wake_ms = int(round((time.time() - t0) * 1000))
+                power_stats["wake"] += 1
+                power_stats["max_wake_ms"] = max(power_stats["max_wake_ms"], wake_ms)
+                _append_ui_event(
+                    ui_log, "power_wake", reason=reason, from_state=old_state,
+                    wake_ms=wake_ms, backlight=ui.backlight_current)
+            ui.render()
+        power_state = new_state
+
+    def _user_activity(reason: str) -> None:
+        _activity(reason)
+        if power_state != "active":
+            _set_power("active", reason)
+
+    def _power_block_reason() -> str:
+        """只有在安全巡检 safe、无未确认告警、无交互/播报/做菜忙碌时才允许休眠。"""
+        if ui.risk != "safe":
+            return f"risk:{ui.risk}"
+        if ui.alert and not ui.acknowledged:
+            return "alert_pending"
+        if ui.omni_state:
+            return "omni_active"
+        if ui.voice_state:
+            return "voice_active"
+        if ui.recipe_busy:
+            return "recipe_busy"
+        if ui.cook is not None:
+            return "cooking"
+        if ui.camera_scanning:
+            return "camera_scanning"
+        if not voice_out_q.empty() or voice_playing["active"]:
+            return "voice_out"
+        if handoff_req["app"]:
+            return "handoff"
+        return ""
 
     def _audit_live_photo(include_patrol: bool = True) -> str | None:
         """当前可用于证据的照片：实时台面 > 菜谱帧（菜谱事件不拿旧巡检帧冒充）。"""
@@ -2604,6 +2827,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.exit_confirm = False
                 ui.set_status("待机")
                 ui.render()
+        if voice_queue is not None:
+            try:
+                voice_pending = not voice_queue.empty()
+            except Exception:
+                voice_pending = False
+            if voice_pending:
+                # 语音口令是最快的人工唤醒路径：先恢复屏幕/后台预览，再处理文本。
+                _user_activity("voice")
         _poll_cam_result()
         _drain_voice_queue()
         _drain_omni_events()
@@ -2618,6 +2849,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             try:
                 due_timers = ui.cook.tick()
                 if due_timers:
+                    _user_activity("cook_timer")
                     _append_ui_event(
                         ui_log, "cook_timer",
                         fired=[t.get("at") for t in due_timers
@@ -2634,6 +2866,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             job["thread"] = None
             err = job["error"]
             if err:
+                _user_activity("patrol_failed")
                 _append_ui_event(ui_log, "patrol_failed", error=str(err)[:120])
                 _record_audit("patrol", "failed", title="巡检失败",
                               summary=str(err)[:160],
@@ -2654,10 +2887,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         on_state(state)
                 last_report = report
                 ui.set_report(report, frame=cap.frame, state=state)
+                risk = str(report.get("risk") or "unknown")
+                # 安全告警/失败/unknown 必须唤醒屏幕；正常 safe 巡检在休眠中静默完成。
+                if job["alerts"] or risk in ("warn", "danger", "unknown"):
+                    _user_activity("patrol_alert" if job["alerts"] else "patrol_risk")
                 if job["alerts"]:
                     ui.alert_sink(job["alerts"][-1])
                 ui.set_status("待机")
-                risk = str(report.get("risk") or "unknown")
                 risk_label = RISK_TEXT.get(risk, ("待判定",))[0]
                 details = []
                 for item in (report.get("detail") or [])[:6]:
@@ -2724,7 +2960,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             th.start()
         # 实时台面预览：巡检页与菜谱页都刷新（不再只在菜谱页）；
         # 菜谱页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
-        if live_interval > 0 and time.time() >= next_live:
+        if (live_interval > 0 and time.time() >= next_live
+                and power_state == "active"):
             try:
                 frame = _live_grab()
                 if frame:
@@ -2746,6 +2983,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             next_live = time.time() + max(0.05, live_interval)
         pt = ui.consume_touch()
         if pt:
+            was_inactive = power_state != "active"
+            _user_activity("touch")
+            if was_inactive:
+                # 暗屏/休眠第一下只负责点亮，避免盲触误触按钮。
+                continue
             act = ui.hit(pt)
             if act is None:
                 continue
@@ -3125,7 +3367,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             next_omni_render = time.time() + 0.2
+        changed = power_policy.evaluate(time.time(), _power_block_reason())
+        if changed == "active":
+            reason = "blocked" if power_policy.blocked_reason else "auto"
+            _set_power("active", reason)
+        elif changed:
+            _set_power(changed, "idle")
         time.sleep(0.05)
+    if power_state != "active":
+        try:
+            _set_power("active", "loop_exit")
+        except Exception:
+            pass
     if omni_session["id"] is not None and callable(omni_stop_fn):
         try:
             omni_stop_fn()

@@ -955,6 +955,26 @@ class LiveFrameGrabber:
                 time.sleep(0.1)
                 slept += 0.1
 
+    def set_power_eco(self, enabled: bool) -> None:
+        """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
+
+        True：预览发布间隔拉到 eco_interval（默认 1s）、读帧 sleep 加大；
+        False（唤醒）：立刻允许发布下一帧，缩短背光点亮后的预览恢复延迟。
+        """
+        enabled = bool(enabled)
+        with self._lock:
+            if self._eco == enabled:
+                return
+            self._eco = enabled
+            if not enabled:
+                self._next_save = min(self._next_save, time.time())
+
+    def power_state(self) -> dict:
+        with self._lock:
+            return {"eco": bool(self._eco),
+                    "interval": self.eco_interval if self._eco else self.save_interval,
+                    "seq": self._seq}
+
     def latest(self) -> str | None:
         with self._lock:
             return self._latest
@@ -985,7 +1005,8 @@ class RealtimeCamera:
                  save_interval: float = 0.33, frame_sleep: float = 0.02,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
-                 warm_small_first: bool = False, _maix=None):
+                 warm_small_first: bool = False, eco_interval: float = 1.0,
+                 eco_frame_sleep: float = 0.12, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)
@@ -994,6 +1015,10 @@ class RealtimeCamera:
         self.warmup_sec = max(0.0, float(warmup_sec))
         self.save_interval = max(0.02, float(save_interval))
         self.frame_sleep = max(0.0, float(frame_sleep))
+        # 闲时省电：预览发布降到 ~1fps、读帧间隔拉长，巡检仍复用最新帧做安全判定。
+        self.eco_interval = max(self.save_interval, float(eco_interval))
+        self.eco_frame_sleep = max(float(frame_sleep), float(eco_frame_sleep))
+        self._eco = False
         self.capture_timeout = max(0.1, float(capture_timeout))
         self.should_run = should_run or (lambda: True)
         self._maix = _maix
@@ -1144,6 +1169,7 @@ class RealtimeCamera:
                         self._cam = self._open_cam()
                         self._opened_at = time.time()
                         self._next_save = self._opened_at + self.warmup_sec
+                    eco = self._eco
                     img = self._cam.read(True)
                     now = time.time()
                     if now >= self._next_save:
@@ -1151,9 +1177,11 @@ class RealtimeCamera:
                         data = bytes(jpg.to_bytes()) if hasattr(jpg, "to_bytes") else bytes(jpg)
                         if data:
                             self._publish(data)
-                        self._next_save = now + self.save_interval
-                    if self.frame_sleep > 0:
-                        time.sleep(self.frame_sleep)
+                        interval = self.eco_interval if eco else self.save_interval
+                        self._next_save = now + interval
+                    frame_sleep = self.eco_frame_sleep if eco else self.frame_sleep
+                    if frame_sleep > 0:
+                        time.sleep(frame_sleep)
                 except Exception as e:  # noqa: BLE001 — 记错并重试，保留上一帧
                     with self._lock:
                         self._error = f"{type(e).__name__}: {e}"
@@ -1166,6 +1194,26 @@ class RealtimeCamera:
         finally:
             self._close_cam()
             self._idle_ev.set()
+
+    def set_power_eco(self, enabled: bool) -> None:
+        """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
+
+        True：预览发布间隔拉到 eco_interval（默认 1s）、读帧 sleep 加大；
+        False（唤醒）：立刻允许发布下一帧，缩短背光点亮后的预览恢复延迟。
+        """
+        enabled = bool(enabled)
+        with self._lock:
+            if self._eco == enabled:
+                return
+            self._eco = enabled
+            if not enabled:
+                self._next_save = min(self._next_save, time.time())
+
+    def power_state(self) -> dict:
+        with self._lock:
+            return {"eco": bool(self._eco),
+                    "interval": self.eco_interval if self._eco else self.save_interval,
+                    "seq": self._seq}
 
     def latest(self) -> str | None:
         with self._lock:
@@ -1203,4 +1251,4 @@ class RealtimeCamera:
     def status(self) -> dict:
         with self._lock:
             return {"latest": self._latest, "ts": self._ts,
-                    "error": self._error, "seq": self._seq}
+                    "error": self._error, "seq": self._seq, "eco": bool(self._eco)}
