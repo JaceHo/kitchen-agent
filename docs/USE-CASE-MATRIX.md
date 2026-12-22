@@ -125,9 +125,9 @@ live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patro
 | 角度 | 类型 | 覆盖的用户现实 | 测试文件 `tests/test_ui_voice_omni_angles.py` |
 |---|---|---|---|
 | A 厨房计时承诺 | 厨房时序 | 菜谱步骤带计时 → UI 主循环必须 tick 到点播报且只响一次；换一道菜后旧菜计时不得再响 | `test_angle_a_ui_loop_ticks_cook_timer_and_speaks_once` / `test_angle_a_switching_dish_drops_old_cook_timer` |
-| B 做菜中切页 | 用户旅程 | 做菜中语音「开始巡检」→ 巡检页看家 → 计时仍到点 → 语音「菜谱模式」回原菜，步骤不丢、可继续下一步 | `test_angle_b_voice_switch_pages_mid_cook_keeps_step_and_timer` |
+| B 做菜中切页 | 用户旅程 | 做菜中语音「开始巡检」→ 巡检页看家 → 计时仍到点 → 语音「烹饪模式」回原菜，步骤不丢、可继续下一步 | `test_angle_b_voice_switch_pages_mid_cook_keeps_step_and_timer` |
 | C 问AI 全屏 | 用户×系统时序 | 做菜中点「问AI」：上下文带菜名/步骤/食材；问答期间旧语音丢弃、计时让路不顺播；退出后恢复、计时补响、本地语音继续生效 | `test_angle_c_omni_pauses_voice_timer_and_restores_cooking` |
-| D 巡检慢任务并发 | 系统时序 | 慢巡检进行中：问AI 被拦（`omni_blocked patrol_running`）；语音仍可切菜谱；后台危险判定收尾的告警/推送不丢失且不抢页面 | `test_angle_d_slow_patrol_blocks_omni_but_voice_switch_and_alert_survive` |
+| D 巡检慢任务并发 | 系统时序 | 慢巡检进行中：问AI 被拦（`omni_blocked patrol_running`）；语音仍可切烹饪；后台危险判定收尾的告警/推送不丢失且不抢页面 | `test_angle_d_slow_patrol_blocks_omni_but_voice_switch_and_alert_survive` |
 | E 退出语音收尾 | 系统时序 | 退出时未开始的 TTS backlog 丢弃（`voice_out_dropped`），在播一条不阻塞退出；播报前 pause 监听、结束后 resume | `test_angle_e_exit_drops_pending_tts_backlog_without_blocking` |
 | F 口误/噪声/重复 | 用户时序 | 做菜中 ASR 噪声、否定句、状态询问、重复、连说两次「下一步」：不跳步、不误完成、只推进一次且重复被标记 deduped | `test_angle_f_noise_negation_and_duplicate_do_not_skip_steps` |
 
@@ -135,7 +135,7 @@ live 组（真模型端到端）在 `tests/test_journeys.py::test_live_e2e_patro
 1. `run_ui_loop` 从未调用 `ui.cook.tick()` —— 做菜页语音说“计时 5 秒到点叫你”但永远不会响；
    现主循环周期 tick（omni/手动录音期间让路，退出后按墙钟补响），并落 `cook_timer` 事件。
 2. 实时问答退出边界未清空 `voice_queue` —— 问答期间/停前一瞬到达的本地旧口令会在退出后延迟生效
-   （可能把用户从菜谱页切走）；现在进入错误/结束/点击停止时统一 `_flush_voice_queue()`。
+   （可能把用户从烹饪页切走）；现在进入错误/结束/点击停止时统一 `_flush_voice_queue()`。
 3. 退出时未播 TTS 仍会继续 backlog；现在退出前清空未开始队列并记 `voice_out_dropped`，正在播的一条自然收尾不阻塞退出。
 
 复跑：
@@ -196,7 +196,7 @@ Mimic：VLM 识别、推荐 LLM、手机补图、MiniCPM-o（不烧远端模型�
 | H1 随口说真麦口述 | 场景/故事 | 按「随口说」调真实 `LocalVoiceInput.listen`：USB 麦听到扬声器播的「还有西红柿、鸡蛋」→ 真 ASR → 食材池 → 确认 → mock 推荐 | `test_h1_real_usb_mic_manual_voice_adds_pool_then_mock_recommend` |
 | H2 计时到点撞上「下一步」 | 厨房时序 + 用户×系统时序 | 5s 计时到点与真 ASR「下一步」同轮到达：只响一次、步骤只进一次；每次板子播报前 pause 监听、尾音后 resume 防自听回环 | `test_h2_real_voice_next_step_races_cook_timer_and_guards_self_echo` |
 | H3 真 ASR 口误/否定/重复 | 用户时序 | 真声学「先别继续 / 还要多久 / 下一步 / 下一步」：不跳步、不误完成、重复被 deduped，第 2 步只播一次 | `test_h3_real_asr_negation_question_duplicate_do_not_skip_steps` |
-| H4 慢巡检中真语音切页 | 系统时序 | mock VLM 慢巡检占线程时：问 AI 被拦；真 ASR「菜谱模式」切页；后台危险告警语音/推送不丢、不改回页面 | `test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert` |
+| H4 慢巡检中真语音切页 | 系统时序 | mock VLM 慢巡检占线程时：问 AI 被拦；真 ASR「烹饪模式」切页；后台危险告警语音/推送不丢、不改回页面 | `test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert` |
 | H5 多源食材池 + 做饭闲聊 | 用户旅程 | 相机 mock + 手机补图 mock + 真语音口述去重合并；确认后才推荐；做菜中真 ASR「还有牛肉」不得悄悄改食材池 | `test_h5_camera_phone_real_voice_pool_dedupe_and_cook_ambient_guard` |
 | H6 真扬声器播报中退出 | 系统时序/收尾 | Mac 扬声器正在真实播长句时连点退出：主循环 <2.2s 返回、丢弃未播 backlog、结束后 resume 监听 | `test_h6_exit_during_real_speaker_playback_drops_backlog_and_unblocks` |
 

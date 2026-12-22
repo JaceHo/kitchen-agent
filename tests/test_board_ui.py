@@ -138,7 +138,7 @@ def test_ui_renders_status_and_buttons(tmp_path):
     assert ui.w == 640 and ui.h == 480
     texts = [t[2] for t in canvas.texts]
     assert "灶灵" in texts and "退出" in texts
-    assert "巡检" in texts and "菜谱" in texts
+    assert "巡检" in texts and "烹饪" in texts
     assert "立即巡检" in texts and "我在这里" in texts
     assert "切到离开厨房" in texts and "模式：在家" in texts
     rects = ui.button_rects()
@@ -164,7 +164,7 @@ def test_ui_report_preview_alert_and_snapshot(tmp_path):
     assert any("灶台明火离人" in t for t in texts)
     assert any("[!] 灶台" in t for t in texts)
     assert c.images, "实拍帧应画进预览"
-    # 巡检页与菜谱页统一相机优先几何：预览 368×276（57.5% 宽）
+    # 巡检页与烹饪页统一相机优先几何：预览 368×276（57.5% 宽）
     assert c.images[0][2].resized == (368, 276)
     assert c.images[0][0:2] == (16, 58)
 
@@ -562,7 +562,7 @@ def test_run_ui_loop_recipe_live_capture(tmp_path):
     assert grabs and ui.live_frame == str(live), (grabs, ui.live_frame)
 
 def test_recipe_layout_preview_is_main_view_and_text_rail_narrow(tmp_path):
-    """SOTA 边缘屏布局：菜谱页 4:3 实时台面是主视图（≥55% 宽），文字/食材池只占右侧窄栏。"""
+    """SOTA 边缘屏布局：烹饪页 4:3 实时台面是主视图（≥55% 宽），文字/食材池只占右侧窄栏。"""
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
     live = tmp_path / "live.jpg"
@@ -607,7 +607,7 @@ def test_recipe_layout_preview_is_main_view_and_text_rail_narrow(tmp_path):
 
 
 def test_voice_btn_switches_between_patrol_and_recipe_with_log(tmp_path):
-    """v2a：巡检/菜谱两页都能用语音口令切换；每次写 voice_mode_switch + page_view。"""
+    """v2a：巡检/烹饪两页都能用语音口令切换；每次写 voice_mode_switch + page_view。"""
     import json
     ui, _ = _make_ui(tmp_path)
     vb = ui.button_rects()["voice_btn"]
@@ -618,7 +618,7 @@ def test_voice_btn_switches_between_patrol_and_recipe_with_log(tmp_path):
     def press(pt):
         return [(pt[0], pt[1], True), (pt[0], pt[1], False)]
 
-    answers = iter(["菜谱模式", "开始巡检", "今天吃什么", "结束菜谱模式"])
+    answers = iter(["烹饪模式", "开始巡检", "今天吃什么", "结束烹饪模式"])
     ui._touch.events = sum((press(vpt) for _ in range(4)), []) + press(expt) + press(expt)
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True},
@@ -634,8 +634,8 @@ def test_voice_btn_switches_between_patrol_and_recipe_with_log(tmp_path):
         encoding="utf-8").splitlines() if x]
     switches = [e for e in ev if e["event"] == "voice_mode_switch"]
     assert [(e["text"], e["target"]) for e in switches] == [
-        ("菜谱模式", "recipe"), ("开始巡检", "patrol"),
-        ("今天吃什么", "recipe"), ("结束菜谱模式", "patrol")]
+        ("烹饪模式", "recipe"), ("开始巡检", "patrol"),
+        ("今天吃什么", "recipe"), ("结束烹饪模式", "patrol")]
     page_views = [e for e in ev if e["event"] == "page_view" and e.get("source") == "voice"]
     assert [e["page"] for e in page_views] == ["recipe", "patrol", "recipe", "patrol"]
 
@@ -646,7 +646,7 @@ def test_ambient_voice_queue_consumes_commands_and_ignores_chatter(tmp_path):
     import queue
     ui, _ = _make_ui(tmp_path)
     q = queue.Queue()
-    q.put("菜谱模式")
+    q.put("烹饪模式")
     q.put("今天天气不错")       # 闲聊：不切页
     q.put("今天吃什么")         # 已在菜谱：记录 changed=False
     q.put("开始巡检")
@@ -663,7 +663,7 @@ def test_ambient_voice_queue_consumes_commands_and_ignores_chatter(tmp_path):
         encoding="utf-8").splitlines() if x]
     switches = [e for e in ev if e["event"] == "voice_mode_switch"]
     assert [(e["text"], e["target"], e["changed"], e["source"]) for e in switches] == [
-        ("菜谱模式", "recipe", True, "ambient"),
+        ("烹饪模式", "recipe", True, "ambient"),
         ("今天吃什么", "recipe", False, "ambient"),
         ("开始巡检", "patrol", True, "ambient"),
     ]
@@ -671,7 +671,7 @@ def test_ambient_voice_queue_consumes_commands_and_ignores_chatter(tmp_path):
 
 
 def test_food_tendency_phrases_switch_and_confirm_pool_like_what_to_eat(tmp_path):
-    """新增找饭吃/做饭倾向口语：切菜谱页，且在食材池待确认时可直接确认出推荐。"""
+    """新增找饭吃/做饭倾向口语：切烹饪页，且在食材池待确认时可直接确认出推荐。"""
     import json
     import queue
     phrases = ("想吃点东西", "做点什么吃呢？", "早餐吃什么", "来点吃的", "推荐个菜")
@@ -718,7 +718,7 @@ def test_patrol_voice_overlay_shows_mode_prompt_and_hides_bottom_ctas(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "patrol"
     ui.voice_state = "listening"
-    ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天吃什么 / 结束菜谱模式"
+    ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天吃什么 / 结束烹饪模式"
     rects = ui.button_rects()
     assert set(rects) == {"exit", "tab_patrol", "tab_recipe", "voice_btn"}
     ui.render()
@@ -746,7 +746,7 @@ def test_patrol_ambient_voice_is_only_output_and_mode_switch_speaks(tmp_path):
     q = queue.Queue()
     q.put("今天天气不错")
     q.put("我出门了")           # 安全唤醒词也不能被 UI 语音队列当指令执行
-    q.put("菜谱模式")
+    q.put("烹饪模式")
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True},
         targets=[{"id": "stove", "label": "灶台"}],
@@ -757,7 +757,7 @@ def test_patrol_ambient_voice_is_only_output_and_mode_switch_speaks(tmp_path):
     )
     assert ui.page == "recipe"
     assert ui.pool.all_names() == [] and ui.cook is None
-    assert _wait_spoken(lambda: any("进入菜谱模式" in s for s in spoken)), spoken
+    assert _wait_spoken(lambda: any("进入烹饪模式" in s for s in spoken)), spoken
     ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
         encoding="utf-8").splitlines() if x]
     heard = [e["text"] for e in ev if e["event"] == "voice_heard"]
@@ -799,7 +799,7 @@ def test_voice_callout_pauses_ambient_watch_around_tts(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "patrol"
     q = queue.Queue()
-    q.put("菜谱模式")
+    q.put("烹饪模式")
     calls = []
     spoken = []
 
@@ -819,13 +819,13 @@ def test_voice_callout_pauses_ambient_watch_around_tts(tmp_path):
         need_exit=lambda: q.empty() and bool(spoken), live_interval=0,
     )
     time.sleep(0.6)
-    assert spoken, "切到菜谱页应播报"
+    assert spoken, "切到烹饪页应播报"
     assert calls[0] == "pause" and calls[-1] == "resume", calls
     assert calls.index("pause") < calls.index("speak") < calls.index("resume")
 
 
 def test_recipe_ambient_voice_adds_ingredients_and_speaks(tmp_path):
-    """菜谱页 ambient 口述食材入池（输入）并用 voice_callout 播报（输出）。"""
+    """烹饪页 ambient 口述食材入池（输入）并用 voice_callout 播报（输出）。"""
     import json
     import queue
     ui, _ = _make_ui(tmp_path)
@@ -1042,7 +1042,7 @@ def test_edge_cro_omni_preview_camera_first_and_badge_honest(tmp_path):
 
 
 def test_edge_cro_patrol_live_badge_and_risk_color_bar(tmp_path):
-    """巡检页与菜谱页几何一致：368×276 预览 + 228 窄栏 + 风险左侧色条 + 实时徽标。"""
+    """巡检页与烹饪页几何一致：368×276 预览 + 228 窄栏 + 风险左侧色条 + 实时徽标。"""
     ui, _ = _make_ui(tmp_path)
     live = tmp_path / "live.jpg"
     live.write_bytes(b"L")

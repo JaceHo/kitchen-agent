@@ -17,7 +17,7 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 
 - **SessionContext**：页面/模式/当前风险/告警确认态/当前菜与步骤/食材池/待确认记账/家庭档案/今日粗估/忌口偏好/经验摘要。支持 `to_dict()` / `from_any()`，便于事件回放与测试。
 - **动作注册表**：`start_cook`、`cook_next`、`log_meal`、`gap_recommend`、`acknowledge_alert`、`verify_visual`、`remember_experience`。统一 `dispatch(name, payload)` 返回 `{ok, action, result, error}`；未绑定动作返回 `skipped/executed=false/reason=unbound_action`，未知动作返回 `unknown_action`。
-- **按页面/模式裁剪动作**：`ActionRegistry.describe(names=[...])` 只返回当前动作 schema；`KitchenAgentHarness.available_actions(context)` 做确定性裁剪——菜谱页未开做暴露 `start_cook/log_meal/gap_recommend`，做菜中收起 `start_cook` 并暴露 `cook_next`，巡逻页只有告警/`warn`/`danger`/`unknown` 才暴露 `acknowledge_alert`；`verify_visual/remember_experience` 作为内部动作不暴露给语音/LLM 提示词。`harness_ready` / `harness_cycle` 事件记录 `public_actions`、`available_actions` 与 `action_views`，这是「按需加载工具 schema」在确定性边缘 Agent 上的轻量落点，不引入动态加载框架。
+- **按页面/模式裁剪动作**：`ActionRegistry.describe(names=[...])` 只返回当前动作 schema；`KitchenAgentHarness.available_actions(context)` 做确定性裁剪——烹饪页未开做暴露 `start_cook/log_meal/gap_recommend`，做菜中收起 `start_cook` 并暴露 `cook_next`，巡逻页只有告警/`warn`/`danger`/`unknown` 才暴露 `acknowledge_alert`；`verify_visual/remember_experience` 作为内部动作不暴露给语音/LLM 提示词。`harness_ready` / `harness_cycle` 事件记录 `public_actions`、`available_actions` 与 `action_views`，这是「按需加载工具 schema」在确定性边缘 Agent 上的轻量落点，不引入动态加载框架。
 - **单轮循环**：`observe → decide → act → 重新 observe → verify → remember`。`decide` 仅在事件属于 `step_change | user_done | risk_change` 时产生 `verify_visual`；仅在饮食/偏好/档案/告警/风险变化事件产生 `remember_experience`。
 - **诚实语义**：`verify` 对未检查（`checked=False`）、`skipped/error/pending` 或 `scheduled/no_frame` 不宣称已确认；`mismatch/unknown/action_failed` 以 `issues` 暴露，不静默吞掉。
 - **边界**：Harness 不负责重写业务逻辑；板端 UI 把按钮、语音、巡检、饮食/偏好变化映射为事件，业务动作仍调用原 `cook_next()`、`diet_ctrl.handle()`、`acknowledge()`，失败才走原有 fallback。
@@ -46,7 +46,7 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 - **只追加**：仅在摘要变化时向 `experience_log.jsonl` 追加 `experience_snapshot`；复用 `audit_log.append_audit` 的 SHA-256 哈希链，文件权限 `0600`。
 - **可解释/可删除**：`remove_last()` 删除最近快照；`clear()` 只清经验摘要，不动饮食日志/审计/档案；`latest(strict=True)` 遇到坏链拒读而非使用旧摘要；`refresh()` 遇坏链抛 `experience_chain_broken`。
 - **隐私**：只存菜名、份数、缺口键与聚合统计；不存照片、音频或自由文本原文。
-- **语音控制**：`我的饮食习惯 / 常吃什么 / 最近口味变化 / 提醒确认率 / 清空经验记录` 等由 `diet_dialogue` 路由；窄经验口令优先于宽「菜谱模式」切页，避免「常吃什么」被吞；经验回复会在有数据时补充「常用2人份 / 步骤按钮x/语音y / 换菜n次 / 语音成功x/y」等紧凑口径。
+- **语音控制**：`我的饮食习惯 / 常吃什么 / 最近口味变化 / 提醒确认率 / 清空经验记录` 等由 `diet_dialogue` 路由；窄经验口令优先于宽「烹饪模式」切页，避免「常吃什么」被吞；经验回复会在有数据时补充「常用2人份 / 步骤按钮x/语音y / 换菜n次 / 语音成功x/y」等紧凑口径。
 
 ### P1 轻量关系索引（显式「换一道类似的」/ 食材替代提示）
 

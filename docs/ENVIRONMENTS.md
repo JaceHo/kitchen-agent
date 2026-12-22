@@ -58,7 +58,7 @@ export KITCHEN_VOICE_INPUT_DEVICE="UGREEN USB MIC-CM564"    # asr_record_pcm wor
 python3 -m pytest tests/test_hardware_dev_angles.py -q      # 真扬声器↔USB 麦六角度（约 47s；缺硬件自动 skip）
 ```
 
-  dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。按模式分音色见 `docs/VOICE-PROFILES-2026-12-21.md`：巡检/告警沉稳男声、菜谱亲切女声，dev/qa/prod 三套 `voice.profiles` 同用 VoxCPM2 Voice Design 文本前缀，可用 `KITCHEN_VOICE_PATROL_INSTRUCTION` / `KITCHEN_VOICE_RECIPE_INSTRUCTION` 覆盖。
+  dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。按模式分音色见 `docs/VOICE-PROFILES-2026-12-21.md`：巡检/告警沉稳男声、烹饪亲切女声，dev/qa/prod 三套 `voice.profiles` 同用 VoxCPM2 Voice Design 文本前缀，可用 `KITCHEN_VOICE_PATROL_INSTRUCTION` / `KITCHEN_VOICE_RECIPE_INSTRUCTION` 覆盖。
 - **dev 全 mimic（`KITCHEN_DEV_MIMIC=full`）**：把全部运行时 I/O 都切到 `~/code/ai` 本机模型替身 + 虚拟设备，任何云端出口重开都会被 audit 判 FAIL。
 
 ```bash

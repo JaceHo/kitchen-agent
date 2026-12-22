@@ -470,7 +470,7 @@ def test_f5_audit_memory_continuity_on_real_voice_switch_and_no_fabrication(
     def done():
         return (time.time() - t0 > 6.0
                 or (ui.page == "recipe"
-                    and any("已进入菜谱模式" in s for s in spoken)))
+                    and any("已进入烹饪模式" in s for s in spoken)))
 
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True},
@@ -484,7 +484,7 @@ def test_f5_audit_memory_continuity_on_real_voice_switch_and_no_fabrication(
     assert "上次做了「清蒸鱼」" in ui.recipe_status, ui.recipe_status
     assert "今天想换一道吗" in ui.recipe_status
     assert "放食材到镜头下" in ui.recipe_status
-    assert any("清蒸鱼" in s and "已进入菜谱模式" in s for s in spoken), spoken
+    assert any("清蒸鱼" in s and "已进入烹饪模式" in s for s in spoken), spoken
     assert not ui.pool.active_names() and not ui.dishes and ui.cook is None
     assert audit_mod.verify_audit_chain(tmp_path / "audit.jsonl")["ok"]
     ev = _events(tmp_path)
@@ -508,7 +508,7 @@ def test_f5_audit_memory_continuity_on_real_voice_switch_and_no_fabrication(
     def done2():
         return (time.time() - t1 > 6.0
                 or (ui2.page == "recipe"
-                    and any("已进入菜谱模式" in s for s in spoken2)))
+                    and any("已进入烹饪模式" in s for s in spoken2)))
 
     board_ui.run_ui_loop(
         ui2, lambda t: "", lambda p: {"normal": True},
@@ -520,7 +520,7 @@ def test_f5_audit_memory_continuity_on_real_voice_switch_and_no_fabrication(
     )
     assert ui2.page == "recipe"
     assert ui2.recipe_status == \
-        "已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材"
+        "已进入烹饪模式 · 放食材到镜头下，或直接说还有哪些食材"
     joined = ui2.recipe_status + " " + " ".join(spoken2)
     assert "上次做了" not in joined and "清蒸鱼" not in joined, joined
     assert "旧菜" not in joined and "不算" not in joined, joined
@@ -574,7 +574,7 @@ def test_f6_power_sleep_voice_wake_restores_screen_and_runs_command(
                 and ui.page == "recipe"
                 and ui.power_state == "active"
                 and disp.get_backlight() == 61.5
-                and any("已进入菜谱模式" in s for s in spoken))
+                and any("已进入烹饪模式" in s for s in spoken))
 
     board_ui.run_ui_loop(
         ui, lambda t: str(frame), analyze,
@@ -600,8 +600,8 @@ def test_f6_power_sleep_voice_wake_restores_screen_and_runs_command(
     assert ui.power_state == "active"
     assert disp.get_backlight() == 61.5
     assert ui.page == "recipe"
-    assert "已进入菜谱模式" in ui.recipe_status or "今晚吃什么" in ui.recipe_status
-    assert any("已进入菜谱模式" in s for s in spoken), spoken
+    assert "已进入烹饪模式" in ui.recipe_status or "今晚吃什么" in ui.recipe_status
+    assert any("已进入烹饪模式" in s for s in spoken), spoken
     assert True in eco and False in eco, eco
 
     ev = _events(tmp_path)

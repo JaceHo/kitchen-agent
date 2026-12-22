@@ -255,7 +255,7 @@ def test_angle_b_voice_switch_pages_mid_cook_keeps_step_and_timer(tmp_path):
             state["stage"] = 2
         elif (state["stage"] == 2 and ui.page == "patrol"
               and any("计时到了" in s for s in spoken)):
-            q.put("菜谱模式")
+            q.put("烹饪模式")
             state["stage"] = 3
         elif state["stage"] == 3 and ui.page == "recipe":
             rect = ui.button_rects()["recipe_step"]
@@ -406,7 +406,7 @@ def test_angle_d_slow_patrol_blocks_omni_but_voice_switch_and_alert_survive(tmp_
               and any(e["event"] == "omni_blocked" for e in _events(tmp_path))):
             track["blocked_seen"] = True
             # 但语音口令切菜谱仍应生效
-            q.put("菜谱模式")
+            q.put("烹饪模式")
             track["stage"] = 2
         elif track["stage"] == 2 and ui.page == "recipe":
             # 切走后，让后台慢巡检收尾（危险仍要告警）

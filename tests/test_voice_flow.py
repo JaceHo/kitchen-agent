@@ -31,7 +31,7 @@ def test_classify_intent_cmd_exit_safety_unknown():
 
 
 def test_food_tendency_phrases_unify_recipe_mode_and_cook_start():
-    """用户列出的找饭吃/做饭倾向口语：同一真源同时命中菜谱模式与 cook_start。"""
+    """用户列出的找饭吃/做饭倾向口语：同一真源同时命中烹饪模式与 cook_start。"""
     positives = (
         "今晚吃什么？", "今天吃什么？", "早餐吃什么？", "午餐吃什么？",
         "晚餐吃什么？", "早上吃什么？", "吃点什么呢？", "想吃点东西。",
@@ -220,15 +220,18 @@ def test_make_live_inventory_helper_wires_capture_to_recognize(monkeypatch):
 def test_classify_mode_command_user_examples_and_variants():
     for text in ("巡检", "开始巡检", "巡检模式", "巡检一下", "这巡检。", "切换到巡检"):
         assert classify_mode_command(text) == "patrol", (text, classify_mode_command(text))
-    for text in ("菜谱", "菜谱模式", "开始菜谱", "今天吃什么", "今晚吃什么",
+    for text in ("烹饪", "烹饪模式", "开始烹饪", "切换到烹饪", "切到烹饪模式",
+                 "菜谱", "菜谱模式", "开始菜谱", "今天吃什么", "今晚吃什么",
                  "想吃点什么", "打开菜谱", "爱股模式"):
         assert classify_mode_command(text) == "recipe", (text, classify_mode_command(text))
-    # 显式结束/退出优先于子串：「结束菜谱模式」必须回巡检，不能被「菜谱」抢走
-    for text in ("结束菜谱模式", "退出菜谱", "退出菜谱模式", "关闭做菜", "不做了",
-                 "结束模式", "从菜谱切到巡检"):
+    # 显式结束/退出优先于子串：结束烹饪模式（以及旧别名菜谱模式/退出菜谱）必须回巡检
+    for text in ("结束烹饪模式", "退出烹饪", "退出烹饪模式",
+                 "结束菜谱模式", "退出菜谱", "退出菜谱模式", "关闭做菜", "不做了",
+                 "结束模式", "从菜谱切到巡检", "从烹饪切到巡检"):
         assert classify_mode_command(text) == "patrol", (text, classify_mode_command(text))
     assert classify_mode_command("结束巡检模式") == "recipe"
     assert classify_mode_command("从巡检切到菜谱") == "recipe"
+    assert classify_mode_command("从巡检切到烹饪") == "recipe"
     # 否定/无关闲聊/空不猜
     for text in ("不要切菜谱", "别巡检", "今天天气不错", "我出门了", "", "   "):
         assert classify_mode_command(text) is None, (text, classify_mode_command(text))

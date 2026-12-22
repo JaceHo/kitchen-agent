@@ -1,4 +1,4 @@
-"""按模式分音色（巡检男声 / 菜谱女声）的配置、路由与缓存测试。"""
+"""按模式分音色（巡检男声 / 烹饪女声）的配置、路由与缓存测试。"""
 from __future__ import annotations
 
 import queue
@@ -39,7 +39,7 @@ def test_voice_profile_env_override_and_prefixing(monkeypatch):
     assert voice_profiles.apply_voice_instruction("你好", "recipe") == "(自定义测试女声) 你好"
     # 已显式带括号音色描述的文本不重复叠加
     assert voice_profiles.apply_voice_instruction("(童声) 你好", "recipe") == "(童声) 你好"
-    # 页面归一：home/away/audit 全是巡检男声，recipe/菜谱全是菜谱女声
+    # 页面归一：home/away/audit 全是巡检男声，recipe/菜谱全是烹饪女声
     assert voice_profiles.normalize_voice_mode("away") == "patrol"
     assert voice_profiles.normalize_voice_mode("audit") == "patrol"
     assert voice_profiles.normalize_voice_mode("recipe") == "recipe"
@@ -203,7 +203,7 @@ def test_run_ui_loop_switch_speaks_with_target_mode(tmp_path):
     while not calls and time.time() < deadline:
         time.sleep(0.02)
     assert calls and calls[-1][0] == "recipe"
-    assert "菜谱模式" in calls[-1][1]
+    assert "烹饪模式" in calls[-1][1]
 
 
 def test_pin_voice_mode_pins_patrol_even_on_recipe_page():

@@ -920,7 +920,7 @@ class ConsoleApp:
     def review_payload(self, *, kind: str = "all", review: str = "all",
                        only_photo: bool = False, limit: int = 24,
                        offset: int = 0) -> dict:
-        """记录与报告：审计证据时间线 + 完整性校验 + 巡检/菜谱截图 + 复核标记。"""
+        """记录与报告：审计证据时间线 + 完整性校验 + 巡检/烹饪截图 + 复核标记。"""
         entries = self._audit_entries()
         audit_file = self.audit_path()
         try:
@@ -997,9 +997,9 @@ class ConsoleApp:
              "level": ("ok" if (not patrol_rounds or patrol_with_photo == len(patrol_rounds)) else "warn"),
              "detail": f"{patrol_with_photo}/{len(patrol_rounds)} 轮巡检带有效截图" + (
                  f" · 风险巡检 {risk_rounds} 次 · 我在这里确认 {ack_count} 次" if patrol_rounds else " · 还没有巡检轮次")},
-            {"id": "recipe", "label": "菜谱步骤带图证据",
+            {"id": "recipe", "label": "烹饪步骤带图证据",
              "level": ("ok" if (not recipe_rows or recipe_with_photo == len(recipe_rows)) else "warn"),
-             "detail": (f"{recipe_with_photo}/{len(recipe_rows)} 条菜谱事件带有效截图 · 做菜 {cook_with_photo}/{len(cook_rows)} 条带图"
+             "detail": (f"{recipe_with_photo}/{len(recipe_rows)} 条烹饪事件带有效截图 · 做菜 {cook_with_photo}/{len(cook_rows)} 条带图"
                         if recipe_rows else "还没有食材池 / 选菜 / 做菜事件")},
             {"id": "report", "label": "报告可导出",
              "level": "ok" if (total == 0 or (chain.get("ok") and photos.get("ok"))) else "warn",
@@ -1014,7 +1014,7 @@ class ConsoleApp:
                           "detail": f"完整性检查未通过：{checks[0]['detail']}；{checks[1]['detail']}"}
         elif any(c["level"] == "warn" for c in checks):
             conclusion = {"ok": False, "level": "warn", "label": "有缺图项，建议人工复核",
-                          "detail": f"哈希链与照片校验通过，但存在未带截图的巡检/菜谱事件；待复核 {rev_counts['pending']} 条"}
+                          "detail": f"哈希链与照片校验通过，但存在未带截图的巡检/烹饪事件；待复核 {rev_counts['pending']} 条"}
         else:
             conclusion = {"ok": True, "level": "ok", "label": "证据链完整 · 可复核",
                           "detail": f"哈希链 {total} 条通过 · 截图证据 {with_photo}/{total} 条通过校验 · 待复核 {rev_counts['pending']} 条"}
@@ -1176,7 +1176,7 @@ class ConsoleApp:
             lines.append("- 今日暂无事件记录。")
         lines += ["", "## 说明", "",
                   "- 复核标记在管理台 `记录与报告` 中维护，存放在 `audit_reviews.json`，不写回 `audit.jsonl`、不改变审计哈希链。",
-                  "- 巡检/菜谱截图来自设备审计归档 `audit_photos/`，按内容 SHA-256 去重与校验。", ""]
+                  "- 巡检/烹饪截图来自设备审计归档 `audit_photos/`，按内容 SHA-256 去重与校验。", ""]
         return "\n".join(lines)
 
     def dashboard(self) -> dict:
@@ -1943,7 +1943,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 
   <section class="tab" id="tab-audit">
     <div class="row spread">
-      <h2 class="sec" style="margin:0">记录与报告 <small>巡检 / 菜谱截图证据 · 哈希链复核 · 可导出报告</small></h2>
+      <h2 class="sec" style="margin:0">记录与报告 <small>巡检 / 烹饪截图证据 · 哈希链复核 · 可导出报告</small></h2>
       <div class="row">
         <button class="btn sm" id="btnAuditRefresh" type="button">刷新复核</button>
         <a class="btn sm" id="btnAuditHtml" href="/api/export.html">导出复盘 HTML</a>
@@ -2372,7 +2372,7 @@ async function loadPresets(){
       ? '当前生效：<b>' + esc(active.label) + '</b> · 成员 ' + esc((cur.member_labels || []).join('、')) +
         ' · 忌口 ' + esc((active.avoid_tags || []).concat(active.avoid_ingredients || []).join('、') || '无') +
         ' · 应用时间 ' + esc(active.applied_at ? new Date(active.applied_at * 1000).toLocaleString() : '-')
-      : '尚未应用场景预设：当前使用板端默认参数（巡检男声 / 菜谱女声，家 60s / 离开厨房 30s，降亮 30s / 休眠 90s）。';
+      : '尚未应用场景预设：当前使用板端默认参数（巡检男声 / 烹饪女声，家 60s / 离开厨房 30s，降亮 30s / 休眠 90s）。';
   }catch(err){ toast('读取预设失败：' + err.message); }
 }
 async function previewPreset(id){
@@ -2503,7 +2503,7 @@ document.addEventListener('keydown', e => {
   else if(document.getElementById('recipeModal')?.classList.contains('open')) closeRecipe();
 });
 
-/* ---------- 记录与报告：巡检/菜谱截图证据 + 哈希链复核 + 报告导出 ---------- */
+/* ---------- 记录与报告：巡检/烹饪截图证据 + 哈希链复核 + 报告导出 ---------- */
 function auditPhotoUrl(name){ return apiUrl('/api/audit/photo/' + encodeURIComponent(name)); }
 function reviewChip(x){
   const rv = x.review;

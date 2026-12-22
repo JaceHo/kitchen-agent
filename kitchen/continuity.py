@@ -455,7 +455,7 @@ def _ctx(state) -> dict | None:
 
 
 def resume_offer_text(state, *, now: float | None = None) -> str:
-    """进入菜谱页/被问「上次做到哪」时的自然提示；带保存年龄，不猜断电多久。"""
+    """进入烹饪页/被问「上次做到哪」时的自然提示；带保存年龄，不猜断电多久。"""
     c = _ctx(state)
     if c is None:
         return "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
@@ -475,7 +475,7 @@ def resume_offer_text(state, *, now: float | None = None) -> str:
 
 
 def resume_status_line(state, *, now: float | None = None) -> str:
-    """菜谱页状态栏/高对比提示条用的短句（带年龄/确认提示，尽量 ≤44 字符）。"""
+    """烹饪页状态栏/高对比提示条用的短句（带年龄/确认提示，尽量 ≤44 字符）。"""
     c = _ctx(state)
     if c is None:
         return ""

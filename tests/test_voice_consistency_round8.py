@@ -112,11 +112,12 @@ def test_change_dish_never_steals_explicit_step_switches():
 def test_mode_and_food_tendency_variants_stay_aligned():
     for text in ("看厨房", "监控厨房", "看看厨房", "厨房巡检"):
         assert classify_mode_command(text) == "patrol", text
-    for text in ("食谱", "食谱模式", "开炒", "开做", "开始做菜"):
+    for text in ("烹饪", "烹饪模式", "食谱", "食谱模式", "开炒", "开做", "开始做菜"):
         assert classify_mode_command(text) == "recipe", text
-    for text in ("退出", "结束", "关闭", "退出模式", "结束菜谱模式", "不做了"):
+    for text in ("退出", "结束", "关闭", "退出模式", "结束烹饪模式", "结束菜谱模式", "不做了"):
         assert classify_mode_command(text) == "patrol", text
     assert classify_mode_command("结束巡检模式") == "recipe"
+    assert classify_mode_command("别结束烹饪模式") is None
     assert classify_mode_command("别结束菜谱模式") is None
     assert is_food_tendency("开始做菜") is True
     assert classify_intent("开始做菜") == "cook_start"

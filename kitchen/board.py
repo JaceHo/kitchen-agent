@@ -353,7 +353,7 @@ class VoiceSink:
                     or os.environ.get("KITCHEN_TTS_MODEL")
                     or settings.get("voice.model", "") or "voxcpm2").strip()
         if profile is not None:
-            # 音色属于缓存身份：同一文本巡检男声/菜谱女声不能互相复用
+            # 音色属于缓存身份：同一文本巡检男声/烹饪女声不能互相复用
             material = (f"v2\0{model}\0{profile.id}\0"
                         f"{profile.instruction}\0{str(msg)}")
         else:
@@ -908,7 +908,7 @@ class BoardVoiceInput:
 class LiveFrameGrabber:
     """后台实时抓帧器：抓帧/预热在独立线程，主 UI 触摸循环不被 1.8s 预热卡住。
 
-    只在 should_run() 为真时抓（如菜谱页）；抓到的帧经 latest() 非阻塞取用。
+    只在 should_run() 为真时抓（如烹饪页）；抓到的帧经 latest() 非阻塞取用。
     与巡检共享相机时由调用方加同一把锁（board_run 的 cam_lock）串行化。
     """
 

@@ -280,7 +280,7 @@ def test_ui_recap_crosses_mode_and_keeps_original_memory(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "patrol"
     q = queue.Queue()
-    q.put("菜谱模式")
+    q.put("烹饪模式")
     q.put("刚才说什么了")
     spoken = []
     board_ui.run_ui_loop(
@@ -292,11 +292,11 @@ def test_ui_recap_crosses_mode_and_keeps_original_memory(tmp_path):
     )
     assert ui.page == "recipe"
     assert ui.recipe_status.startswith("刚才我说的是") or "刚才我说的是" in ui.recipe_status
-    assert "进入菜谱模式" in ui.recipe_status
+    assert "进入烹饪模式" in ui.recipe_status
     ev = _events(tmp_path)
     rec = [e for e in ev if e["event"] == "voice_recap"]
     assert rec and rec[0]["found"] is True and rec[0]["from_source"] == "tts"
-    assert ui.dialogue_ledger.last()["text"].find("进入菜谱模式") >= 0
+    assert ui.dialogue_ledger.last()["text"].find("进入烹饪模式") >= 0
     assert "刚才我说的是" not in ui.dialogue_ledger.last()["text"]
 
 

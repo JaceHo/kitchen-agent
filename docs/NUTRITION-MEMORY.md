@@ -77,14 +77,14 @@
 - `kitchen/nutrition.py`：菜谱估算、当日/多日汇总、缺口审计、缺口推荐、中文播报文案；
 - `kitchen/diet_memory.py`：`diet_log.jsonl` + `diet_profile.json` 持久化、原子写/0600、哈希链、30 天滚动、改份数/删除/清空；
 - `kitchen/diet_dialogue.py`：营养口令分类、回复、避免抢占既有意图；
-- `kitchen/board_ui.py`：接入营养对话（菜谱页/巡检页都可问；`还能吃什么` 仅在今日有记录时优先答缺口，未记账时保留原菜谱模式行为）、「今日粗估」条（仅在有记录时叠在菜谱页实时台面底部上方，不遮主 CTA）、审计 `diet` kind（无照片）与「饮食」筛选、`diet_*` UI 事件；启动校验哈希链，坏链拒读并只允许显式清空重开干净账本；
+- `kitchen/board_ui.py`：接入营养对话（烹饪页/巡检页都可问；`还能吃什么` 仅在今日有记录时优先答缺口，未记账时保留原烹饪模式行为）、「今日粗估」条（仅在有记录时叠在烹饪页实时台面底部上方，不遮主 CTA）、审计 `diet` kind（无照片）与「饮食」筛选、`diet_*` UI 事件；启动校验哈希链，坏链拒读并只允许显式清空重开干净账本；
 - 测试：`tests/test_nutrition_memory.py`（内核 183 passed / 2 skipped，含口语变体与多轮追问）+ `tests/test_nutrition_ui_integration.py`（UI/主循环集成 15 passed）；
 - CRO 审计与 UI 修复记录：`docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md`。
 
 ## 6. 验证状态
 
 - 内核：`/opt/homebrew/bin/pytest tests/test_nutrition_memory.py -q` → **183 passed, 2 skipped**（2 skipped 为参数化菜名库中不存在的菜，估算返回 unknown 时跳过）；覆盖 82/82 食材、±30% 区间、油盐估算、家庭目标、缺口推荐、哈希链、0600、坏文件、prune、改份数/删除/清空、全部对话意图、口语改写、疑问句防误记与多轮追问。
-- UI/主循环集成：`/opt/homebrew/bin/pytest tests/test_nutrition_ui_integration.py -q` → **15 passed**；覆盖菜谱页语音「记一下这顿→今天营养怎么样→还能吃什么→改成1人份→今天吃了什么→清空饮食记录」全链路、完成前「吃完了」不抢语义、完成后「开饭」记当前菜、巡检页窄口令 vs 闲聊 only-output、今日条仅在有意记录时显示、diet 审计无照片且可筛选、坏链拒读与显式清空恢复、家庭档案跨重启、缺口推荐用食材池与忌口、不抢「今天吃什么/换一道/我不吃辣」。
+- UI/主循环集成：`/opt/homebrew/bin/pytest tests/test_nutrition_ui_integration.py -q` → **15 passed**；覆盖烹饪页语音「记一下这顿→今天营养怎么样→还能吃什么→改成1人份→今天吃了什么→清空饮食记录」全链路、完成前「吃完了」不抢语义、完成后「开饭」记当前菜、巡检页窄口令 vs 闲聊 only-output、今日条仅在有意记录时显示、diet 审计无照片且可筛选、坏链拒读与显式清空恢复、家庭档案跨重启、缺口推荐用食材池与忌口、不抢「今天吃什么/换一道/我不吃辣」。
 - dev 演示脚本：`/opt/homebrew/bin/python3 scripts/diet_memory_demo.py` 已跑通（空态→记一顿→汇总→缺口推荐→加老人→档案→改份数→查记录→删除→清空），输出为 dev/内存生成，不代替真机实测。
 - 全量测试与口径守卫：提交前运行 `KITCHEN_TEST_HARDWARE=0 pytest tests/ -q` 与 `scripts/claims_lint.py`（结果见 REVIEW-PACKET；`NUTRITION-MEMORY.md` 已纳入 claims_lint 医疗/精确承诺禁词守卫）。
-- 真机：已部署到 `maixcam2-943c` 并通过板端 import 检查；真实 640×480 菜谱页渲染「今日粗估：369千卡 · 蛋白16/60g · 蔬菜300g」条（`data/board_nutrition_ui.png`；脚本预置 1 顿、无实时帧占位）验证不遮主 CTA；厨房实景下的 ASR 语音识别/真实做菜完成记账仍未在本轮验证。
+- 真机：已部署到 `maixcam2-943c` 并通过板端 import 检查；真实 640×480 烹饪页渲染「今日粗估：369千卡 · 蛋白16/60g · 蔬菜300g」条（`data/board_nutrition_ui.png`；脚本预置 1 顿、无实时帧占位）验证不遮主 CTA；厨房实景下的 ASR 语音识别/真实做菜完成记账仍未在本轮验证。

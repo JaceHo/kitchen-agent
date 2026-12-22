@@ -151,7 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--photo-inbox", default="",
                     help="补拍收件箱目录；设置后启用「手机补图」")
     ap.add_argument("--live-interval", type=float, default=0.0,
-                    help="菜谱页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.25≈4fps；只喂预览不触发识别）")
+                    help="烹饪页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.25≈4fps；只喂预览不触发识别）")
     ap.add_argument("--no-voice-input", action="store_true",
                     help="关闭板载「随口说」语音输入（SenseVoice）")
     ap.add_argument("--no-local-cv", action="store_true",
@@ -240,7 +240,7 @@ def _run(args) -> int:
     log_path = args.log or resolve_log()
     # 家庭场景预设（管理台「场景预设」写入 log 同目录 household.json）：
     # - 安全宽限：作用于状态机全局阈值（本次进程）
-    # - 音色：env 未显式覆盖时写入 VoxCPM2 指令前缀（巡检男声 / 菜谱女声预设）
+    # - 音色：env 未显式覆盖时写入 VoxCPM2 指令前缀（巡检男声 / 烹饪女声预设）
     # - 休眠：仅当 CLI 与 KITCHEN_IDLE_*_SEC 都未显式指定时作为默认值
     household = household_presets.runtime_settings(Path(log_path).resolve().parent)
     if household.get("preset_id"):

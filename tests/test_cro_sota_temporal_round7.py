@@ -6,7 +6,7 @@
 1. 记录 `cook_saved_at`（进度实际保存时间），只改偏好/重复保存不刷新它；
 2. `resume_age()` 输出「约X分钟/小时/天前」、年龄桶与 stale（>=24h）；缺失/
    时钟回拨标 unknown 并按保守提示处理，绝不输出负数年龄；
-3. 新鲜/过期/未知三种话术与菜谱页状态栏；stale 只提示「先确认食材和火候」，
+3. 新鲜/过期/未知三种话术与烹饪页状态栏；stale 只提示「先确认食材和火候」，
    不静默过期、不阻止「继续做」，计时仍按确认时刻重挂；
 4. 事件 `resume_loaded` / `resume_offer_shown` / `resume_status_query` /
    `resume_continue` 与审计 `cook/resume` 带 `stale` / `age_bucket`。

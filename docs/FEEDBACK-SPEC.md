@@ -74,7 +74,7 @@
 - **屏幕**：`render()` 在原有布局完成后叠加 4px 边框（只画边框，不改按钮/卡片/文字几何），持续 `screen_ms` 后自动失效；
 - **补光灯**：真机（`_maix is None` 且存在 `maix.light.Light`）后台线程按脉冲参数 `on()/off()`，结束时恢复原状态；测试/假硬件/无 maix 环境安全 no-op；
 - **提示音**：`feedback.write_tone_wav()` 纯标准库生成 16kHz 单声道 WAV；真机调用 `board.play_wav()`（`aplay plughw:0,1`）；Mac/测试无 `aplay` 时安全 no-op；支持注入 `feedback_sound_fn` / `feedback_light_fn` 供测试断言；
-- **语音**：由既有 VoxCPM2 语音链按模式播报（巡检固定沉稳男声、菜谱固定亲切女声，见 `kitchen/voice_profiles.py`）；本规范只定义文案提示，不绕过既有播报队列。
+- **语音**：由既有 VoxCPM2 语音链按模式播报（巡检固定沉稳男声、烹饪固定亲切女声，见 `kitchen/voice_profiles.py`）；本规范只定义文案提示，不绕过既有播报队列。
 
 ## 6. 复算与测试
 

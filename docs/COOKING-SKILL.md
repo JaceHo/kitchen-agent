@@ -111,8 +111,8 @@
 | 环节 | 做法 |
 |---|---|
 | 源①（2026-12-18） | HuggingFace `wh1223/Chinese_Recipe_small`（`cookery1.csv`：菜名 + UGC 一段式做法，2501 行 / 50 道唯一菜，同菜约 50 条变体）；经 hf-mirror 镜像拉取。**已榨干**（28 道全合入） |
-| 源②（2026-12-19） | 美食天下 `m.meishichina.com` UGC 菜谱页 + 网易号美食号（真实 UGC 文本，逐页抓取当日在线版本）。选页标准：主料/辅料明细表完整、步骤编号清晰；只对原文做压缩转录（不改写做法），每道的来源 URL 记在 `~/cowork/scratch/zaoling/candidates.web*.jsonl` |
-| 源③（2026-12-22） | 下厨房 UGC 菜谱页补齐胡萝卜/洋葱主菜与单品菜：清炒胡萝卜丝 `https://m.xiachufang.com/recipe/107637872/`、胡萝卜炒鸡蛋 `https://hanwuji.xiachufang.com/recipe/107637390/`、凉拌洋葱 `https://www.xiachufang.com/recipe/103412177/`、洋葱炒肉 `https://mip.xiachufang.com/recipe/1043847/`；每道 `source` 入库。同步把 `泡椒凤爪` 步骤改写到逐项写明胡萝卜、青椒、莴笋、洋葱，保证 needs 与步骤可核对；2026-12-22 全面数据真值修复：按 `cookery1.csv` 原始文本重写 麻辣豆腐/酒酿蛋/凉拌苦菊/白灼菜心/排骨豆角焖面/羊肉炖萝卜/蒜蓉金针菇/蒜蓉粉丝娃娃菜/辣炒年糕/炒蒜苗/炒牛肉/炖蛋/焖牛腩/焖鸡/煎鱼/爆炒牛肉/青椒塞肉/醋溜白菜/冰糖雪梨/紫菜蛋花汤 的截断或错菜步骤，`炒牛肉` 移除由「玉米淀粉」误识别的 `玉米`，`焖牛腩` 去重 `牛肉/牛腩`，并补 `玉米炒虾仁`（下厨房 `https://www.xiachufang.com/recipe/104071909/`）；`validate_recipes.py` 新增 needs 文本证据、主料字段、步骤质量闸 |
+| 源②（2026-12-19） | 美食天下 `m.meishichina.com` UGC 烹饪页 + 网易号美食号（真实 UGC 文本，逐页抓取当日在线版本）。选页标准：主料/辅料明细表完整、步骤编号清晰；只对原文做压缩转录（不改写做法），每道的来源 URL 记在 `~/cowork/scratch/zaoling/candidates.web*.jsonl` |
+| 源③（2026-12-22） | 下厨房 UGC 烹饪页补齐胡萝卜/洋葱主菜与单品菜：清炒胡萝卜丝 `https://m.xiachufang.com/recipe/107637872/`、胡萝卜炒鸡蛋 `https://hanwuji.xiachufang.com/recipe/107637390/`、凉拌洋葱 `https://www.xiachufang.com/recipe/103412177/`、洋葱炒肉 `https://mip.xiachufang.com/recipe/1043847/`；每道 `source` 入库。同步把 `泡椒凤爪` 步骤改写到逐项写明胡萝卜、青椒、莴笋、洋葱，保证 needs 与步骤可核对；2026-12-22 全面数据真值修复：按 `cookery1.csv` 原始文本重写 麻辣豆腐/酒酿蛋/凉拌苦菊/白灼菜心/排骨豆角焖面/羊肉炖萝卜/蒜蓉金针菇/蒜蓉粉丝娃娃菜/辣炒年糕/炒蒜苗/炒牛肉/炖蛋/焖牛腩/焖鸡/煎鱼/爆炒牛肉/青椒塞肉/醋溜白菜/冰糖雪梨/紫菜蛋花汤 的截断或错菜步骤，`炒牛肉` 移除由「玉米淀粉」误识别的 `玉米`，`焖牛腩` 去重 `牛肉/牛腩`，并补 `玉米炒虾仁`（下厨房 `https://www.xiachufang.com/recipe/104071909/`）；`validate_recipes.py` 新增 needs 文本证据、主料字段、步骤质量闸 |
 | 选本 | 同一菜名的多条文本确定性选一条（数字/量词信号最强、长度居中），规则可复算 |
 | 结构化 | **needs 不经模型**（实测小模型会虚构食材）：本地关键词命中（文本∪菜名 ∩ 常见食材池），子串去重、别名显式归一（`ALIAS` 表）；模型只把文本拆成步骤 + 估时 + 打标签，并有「与原文大字节重合度 ≥0.2」的漂移防线 |
 | 守门 | 合入走 `validate_recipes.py`：结构规则硬拒（needs⊆池、steps 3~8、mins/tags 合法）；coverage 默认软警告（`--require-coverage` 恢复硬拒绝），`--write` 才落盘 |
@@ -131,12 +131,12 @@
 
 ## 十、板端触屏入口（2026-12-21 统一食材池重构）
 
-菜谱页已接入 `kitchen/board_ui.py`：巡检页右上角 **「菜谱」** 按钮进入。
+烹饪页已接入 `kitchen/board_ui.py`：巡检页右上角 **「菜谱」** 按钮进入。
 当前交互闭环（替代旧的空态全宽「拍一下盘点」与询问态）：
 - **空状态**：底部并排「手机补图」（发请求→变「收补图」→ 再点收货入池）与「随口说」
   （板载 SenseVoice 听 4 秒；`parse_spoken_ingredients` 解析「还有西红柿、鸡蛋」，否定分句
   跳过，闲聊不猜）；
-- **实时相机**：菜谱页后台抓帧 + `frame_signature/signature_diff`，画面变化才重新识别；
+- **实时相机**：烹饪页后台抓帧 + `frame_signature/signature_diff`，画面变化才重新识别；
   结果按来源 `camera` 并入；换角度/换食材再识别；失败如实提示、下帧重试；
 - **统一食材池**（`kitchen/ingredient_pool.py`）：三源（相机/手机/口述）按别名折叠去重并保留来源；
   确认页 3×4 chips 点选去掉误识别/已用完；用户点掉的不被后续识别重新激活；

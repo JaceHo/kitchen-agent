@@ -74,7 +74,7 @@
 - **真板 QA UI 全流程（停 launcher 后真实 640×480 显示 + 真实相机 + SenseVoice 常驻
   + AudioIO 同跑，脚本注入触摸）**：点「问AI」→ `omni_start` → `omni_ready`（1.79s）
   → 主机播报「这一步煎多久」→ 回复「煎到鸡蛋表面凝固变色，大…」→ 点「结束实时问答」
-  → `omni_stop`，返回菜谱页且状态栏显示「已结束实时问答」；期间本地监听暂停，
+  → `omni_stop`，返回烹饪页且状态栏显示「已结束实时问答」；期间本地监听暂停，
   结束后 `watch_paused=False` 且监听线程存活；相机识别结果在 omni 态被丢弃
   （`camera_result_discarded`），扬声器 30 分片 / 144000 B。
 - **真板 P0 交接实测与修复**：通过 launcher 子进程探针触发 `switch_app` 时，launcher

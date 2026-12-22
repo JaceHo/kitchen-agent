@@ -27,7 +27,7 @@ model:
   model: ${MAP_MODEL}
   max_image_side: 800
 voice:
-  # 评审演示冻结音色：巡检男声 / 菜谱女声，走 MAP VoxCPM2 Voice Design 前缀
+  # 评审演示冻结音色：巡检男声 / 烹饪女声，走 MAP VoxCPM2 Voice Design 前缀
   model: ${VOXCPM_MODEL:-VoxCPM2}
   profiles:
     patrol:

@@ -864,7 +864,7 @@ def test_d1_real_voice_mode_switch_has_synced_speech_and_screen_notice(
             q.put(to_recipe["text"])
             track["stage"] = 1
         elif (st == 1 and ui.page == "recipe"
-              and any("已进入菜谱模式" in s for s in spoken)):
+              and any("已进入烹饪模式" in s for s in spoken)):
             track["recipe_notice"] = ui.notice
             track["recipe_canvas"] = _canvas_text(ui)
             track["recipe_spoken"] = list(spoken)
@@ -909,9 +909,9 @@ def test_d1_real_voice_mode_switch_has_synced_speech_and_screen_notice(
     assert ui.cook is None and not ui.dishes and ui.pool.all_names() == []
 
     rec = "".join(track["recipe_spoken"])
-    assert "已进入菜谱模式" in rec and "做啥" in rec and "食材" in rec, rec
-    assert "已切到菜谱模式" in track["recipe_notice"]
-    assert "已切到菜谱模式" in track["recipe_canvas"]
+    assert "已进入烹饪模式" in rec and "做啥" in rec and "食材" in rec, rec
+    assert "已切到烹饪模式" in track["recipe_notice"]
+    assert "已切到烹饪模式" in track["recipe_canvas"]
     assert "镜头" in track["recipe_canvas"]
 
     pat = "".join(track["patrol_spoken"])
@@ -984,7 +984,7 @@ def test_d2_cooking_tonight_eat_reports_progress_without_resetting_step_or_timer
         and "下锅" in track["recipe_status_after_ask"]
     assert track["notice_after_ask"] == "", \
         f"做菜中问「今晚吃什么」不该被模式提示条遮住：{track['notice_after_ask']}"
-    assert "菜谱模式" not in track["canvas_after_ask"], track["canvas_after_ask"]
+    assert "烹饪模式" not in track["canvas_after_ask"] and "菜谱模式" not in track["canvas_after_ask"], track["canvas_after_ask"]
     assert "做到第1步" in track["canvas_after_ask"], track["canvas_after_ask"]
     timer_msgs = [s for s in spoken if "计时到了" in s]
     assert len(timer_msgs) == 1 and "该翻面了" in timer_msgs[0], spoken
@@ -1358,9 +1358,9 @@ def test_d6_patrol_is_only_output_and_voice_return_resumes_cooking_step(
     assert track["page_at_timer"] == "patrol"
     assert track["rogue_cmds"] == 0, "巡检页 only-output：非模式口令不得执行/记 cook cmd"
     assert track["rogue_step_ok"], "巡检页听到下一步也不能推进做菜步骤"
-    assert "已回到菜谱模式" in track["notice_after_return"]
+    assert "已回到烹饪模式" in track["notice_after_return"]
     assert "继续第1步" in track["notice_after_return"]
-    assert "已回到菜谱模式" in track["canvas_after_return"]
+    assert "已回到烹饪模式" in track["canvas_after_return"]
     assert "继续第1步" in track["canvas_after_return"]
     assert "放食材到镜头下" not in track["canvas_after_return"]
     ret = "".join(track["spoken_after_return"])

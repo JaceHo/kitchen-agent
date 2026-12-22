@@ -7,7 +7,7 @@
 
 约定：
 - 巡检/告警 = 沉稳可靠的成年男声（巡逻、安全提醒要可信）；
-- 菜谱/做菜 = 温柔亲切的成年女声（家常指导要放松）；
+- 烹饪/做菜 = 温柔亲切的成年女声（家常指导要放松）；
 - 所有环境（dev 本机 VoxCPM2 / qa / prod 的 MAP VoxCPM2）都走同一条文本前缀，
   不依赖各后端单独的音色参数，也不破坏纯文本/旧缓存兼容。
 
@@ -43,7 +43,7 @@ _ENV_KEYS = {
     "recipe": "KITCHEN_VOICE_RECIPE_INSTRUCTION",
 }
 
-_RECIPE_ALIASES = {"recipe", "cook", "cooking", "菜谱", "做菜"}
+_RECIPE_ALIASES = {"recipe", "cook", "cooking", "烹饪", "菜谱", "做菜"}
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ class VoiceProfile:
 
 
 def normalize_voice_mode(mode_or_page: str | None) -> str:
-    """把 UI 页面/模式归一为音色模式：recipe（菜谱）或 patrol（巡检/告警）。"""
+    """把 UI 页面/模式归一为音色模式：recipe（烹饪，旧别名菜谱）或 patrol（巡检/告警）。"""
     raw = str(mode_or_page or "").strip().lower()
     if raw in _RECIPE_ALIASES or "recipe" in raw or "菜谱" in raw:
         return "recipe"

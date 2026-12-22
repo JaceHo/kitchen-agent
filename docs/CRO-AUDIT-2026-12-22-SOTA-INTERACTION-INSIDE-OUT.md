@@ -1,7 +1,7 @@
 # CRO Audit — 松果CAM KitchenAgent · SOTA 对齐交互 **Inside-Out**（2026-12-22 第三轮）
 
 - 日期：2026-12-22
-- 范围：交互/关系内核 → 对话状态机（VoiceFlow / CookSession）→ 板端语音与屏幕外显（巡检 / 菜谱 / omni）
+- 范围：交互/关系内核 → 对话状态机（VoiceFlow / CookSession）→ 板端语音与屏幕外显（巡检 / 烹饪 / omni）
 - 方法：CRO-AUDIT 8 步（Context / Record / Observe / Audit / Uncertainty / Decision / Implement / Test）
 - 与前两轮关系：
   - 第一轮 `docs/CRO-AUDIT-2026-12-22-SOCIAL.md`：补表层社交触点（完成态 / 简报 / 手机补拍 / 就绪问候）；
@@ -73,7 +73,7 @@
 ## IA 与主页面检查
 
 - **首屏 5 秒定位**：不新增页面/不新增弹窗；解释推荐、复述、叫停都复用 `ui.recipe_status` 状态栏与既有播报通道，不抢主 CTA。
-- **核心入口首屏可见**：菜谱 Tab / 巡检 Tab / 主操作不变；`why` 仅在 `ui.dishes and ui.recipe_confirmed` 且用户主动问理由时触发，不自动弹解释。
+- **核心入口首屏可见**：烹饪 Tab / 巡检 Tab / 主操作不变；`why` 仅在 `ui.dishes and ui.recipe_confirmed` 且用户主动问理由时触发，不自动弹解释。
 - **命名 / 分类 / 层级**：交互内核统一收口在 `interaction.py`，避免 `cooking` / `voice_flow` / `board_ui` 各自实现一套记忆或停止语义；`is_recap_request` 不抢原有 `repeat`（「再说一遍」单独仍是重复当前步骤）。
 - **约束与边界**：
   - 停止播报不误伤做菜语义：`is_stop_request` 只匹配「别说了/不要说了/别播了/停一下/停止播报/暂停播报/安静」等，不匹配「先别继续/停下」；

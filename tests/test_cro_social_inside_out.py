@@ -4,7 +4,7 @@
 覆盖：
 1. 内核 `kitchen/social.py`：时段问候、纯感谢识别、状态感知修复、审计记忆回访、体面错误；
 2. 对话层 `CookSession` / `VoiceFlow`：没听清时带当前进度与出口；「谢谢」不再被当食材/乱话；
-3. 板端 UI：菜谱页入口（点击 / 语音）自然提起上次做的菜；感谢走 `voice_social` 事件；
+3. 板端 UI：烹饪页入口（点击 / 语音）自然提起上次做的菜；感谢走 `voice_social` 事件；
    语音失败/补图失败不再把 Python 异常类名糊到用户脸上。
 """
 from __future__ import annotations
@@ -266,7 +266,7 @@ def test_voice_switch_to_recipe_also_carries_continuity_hint(tmp_path):
     ui, touch = _make_ui(tmp_path)
     ui.page = "patrol"
     q = queue.Queue()
-    q.put("菜谱模式")
+    q.put("烹饪模式")
     board_ui.run_ui_loop(
         ui, lambda t: "", lambda p: {"normal": True}, targets=[{"id": "stove"}],
         log_path=str(log_path), state=KitchenState(mode="home"), mode="home",

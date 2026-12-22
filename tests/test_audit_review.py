@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""巡检/菜谱复盘审计（事件历史 + 照片证据 + 报告）测试。
+"""巡检/烹饪复盘审计（事件历史 + 照片证据 + 报告）测试。
 
 覆盖：
 - 数据层：审计哈希链、照片内容寻址归档、篡改/缺失检测；
@@ -140,7 +140,7 @@ def test_audit_page_layout_tabs_and_interactions(tmp_path):
     ui.render()
     c = ui._disp.last
     texts = [t[2] for t in c.texts]
-    assert "复盘回看" in texts and "记录" in texts and "巡检" in texts and "菜谱" in texts
+    assert "复盘回看" in texts and "记录" in texts and "巡检" in texts and "烹饪" in texts
     # 默认选中最新一条（做菜 · 开始做），左侧主图 368×276 显示归档照片
     sel = ui.audit_selected()
     assert sel["title"] == "开始做 · 西红柿炒鸡蛋"

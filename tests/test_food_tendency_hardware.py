@@ -3,7 +3,7 @@
 
 用户 2026-12-22 列出的口语（今晚吃什么 / 今天吃什么 / 早餐吃什么 / 午餐吃什么 /
 晚餐吃什么 / 早上吃什么 / 吃点什么呢？ / 想吃点东西 / 做点什么吃呢？）必须与
-「菜谱模式」走同一入口：板端切菜谱页 + VoiceFlow 进 cook_start 推荐流程。
+「烹饪模式」走同一入口：板端切烹饪页 + VoiceFlow 进 cook_start 推荐流程。
 
 - 真实硬件：macOS `say -v Tingting` → Mac mini Speakers → 空气 →
   UGREEN USB MIC-CM564 → 真 SenseVoice ASR；
@@ -46,7 +46,7 @@ USER_PHRASES = (
 
 
 def test_g1_user_food_tendency_phrases_real_asr_route_to_recipe(acoustic):
-    """九句用户原话走真实声学回环，ASR 文本必须同时命中菜谱模式与 cook_start。"""
+    """九句用户原话走真实声学回环，ASR 文本必须同时命中烹饪模式与 cook_start。"""
     results = []
     for idx, phrase in enumerate(USER_PHRASES):
         heard = acoustic.roundtrip(phrase, tag=f"food_tend_{idx}")["text"]

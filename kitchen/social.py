@@ -9,7 +9,7 @@ CRO「inside-out」把社交化从关系内核一路带到外显触点，而不�
 3. **状态感知的修复**：`cook_unknown_reply()` 在没听清时告诉用户当前第几步、怎么继续，
    而不是甩一句固定报错；
 4. **内部记忆外显**：`last_cooked_dish()` / `continuity_line()` 从既有审计日志
-   （`audit.jsonl` 的 cook/done 记录）提取上次做的菜，回到菜谱页时自然提起；
+   （`audit.jsonl` 的 cook/done 记录）提取上次做的菜，回到烹饪页时自然提起；
 5. **体面的失败**：`voice_error_message()` 等把 Python 异常类名留在日志里，
    用户只看到「刚才没听清 + 怎么恢复」。
 
@@ -185,7 +185,7 @@ def voice_error_message(page: str) -> str:
     """语音识别失败：把异常类名留在事件日志，用户看到的是可恢复的下一步。"""
     if str(page or "") == "recipe":
         return "刚才没听清，语音识别失败——再说一次，或者说「手机补图」"
-    return "刚才没听清，语音识别失败——说「巡检 / 菜谱 / 今天吃什么」"
+    return "刚才没听清，语音识别失败——说「巡检 / 烹饪 / 今天吃什么」"
 
 
 def recommend_error_message() -> str:

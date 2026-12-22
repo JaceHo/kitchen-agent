@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """灶灵 ZaoLing · 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）—— 按 CRO 审计重构。
 
-页面（顶栏分段 Tab：巡检 / 菜谱 / 记录；退出二次确认防误触）：
+页面（顶栏分段 Tab：巡检 / 烹饪 / 记录；退出二次确认防误触）：
 - 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离开厨房/我在这里；
-- 菜谱页（灶台私厨）—— 统一食材池 + 用户确认闭环：
+- 烹饪页（灶台私厨）—— 统一食材池 + 用户确认闭环：
   · 没识别到食材（空状态）时给两个大按钮：「手机补图」+「随口说」（还有西红柿、鸡蛋）；
   · 相机实时台面（run_ui_loop(live_interval>0)）持续抓帧，画面/角度/食材变化时
     自动识别并并入食材池（来源=相机）；手机补图（来源=手机）、随口说（来源=口述）
@@ -71,7 +71,7 @@ ORANGE = (255, 150, 90)
 PURPLE = (186, 145, 255)
 
 AUDIT_FILTERS = ("all", "patrol", "recipe", "diet")
-AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱", "diet": "饮食"}
+AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "烹饪", "diet": "饮食"}
 POOL_PAGE_SIZE = 8
 AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜",
                      "cook": "做菜", "diet": "饮食"}
@@ -118,7 +118,7 @@ def _shade(rgb, factor: float):
 
 
 class KitchenUI:
-    """设备触屏界面（巡检页 + 菜谱页）。"""
+    """设备触屏界面（巡检页 + 烹饪页）。"""
 
     def __init__(self, _maix=None, font: str = board.BOARD_FONT, *,
                  app_need_exit: Callable[[], bool] | None = None,
@@ -143,9 +143,9 @@ class KitchenUI:
         self.acknowledged = False       # 刚点过「我在这里」：本轮异常横幅已确认
         self.frame_path: str | None = None
         self.last_ts = 0.0
-        # 菜谱页状态
+        # 烹饪页状态
         self.recipe_frame: str | None = None
-        # 实时台面画面（菜谱/做菜模式持续抓帧刷新）；None 则退回静态 recipe_frame
+        # 实时台面画面（烹饪模式持续抓帧刷新）；None 则退回静态 recipe_frame
         self.live_frame: str | None = None
         self.live_frame_ts: float = 0.0
         self.live_error: str = ""
@@ -174,10 +174,10 @@ class KitchenUI:
         self.omni_mode = ""             # inline
         self.omni_status = ""
         self.omni_reply = ""
-        # 菜谱页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
+        # 烹饪页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
         self.voice_out: Callable[[str], None] | None = None
         self.dialogue_ledger = None
-        # SOTA 第五轮：会话级忌口/偏好记忆（菜谱页语音录入，推荐自动应用）
+        # SOTA 第五轮：会话级忌口/偏好记忆（烹饪页语音录入，推荐自动应用）
         self.preferences = interaction.PreferenceMemory(
             normalizer=cooking.normalize_ingredient)
         # SOTA 第六轮：重启后待确认的续做提议（不自动开做；必须用户说「继续做」）
@@ -563,7 +563,7 @@ class KitchenUI:
         self.render()
         return True
 
-    # ------------------------------------------------------------ 菜谱页动作
+    # ------------------------------------------------------------ 烹饪页动作
     def set_dishes(self, dishes: list, message: str = "", *,
                    frame: str | None = None) -> None:
         """展示推荐结果（推荐只在用户确认食材池后调用；保留食材池与来源）。"""
@@ -728,7 +728,7 @@ class KitchenUI:
     def pool_chip_rects(self) -> dict[str, tuple[int, int, int, int]]:
         """食材池确认页的食材 chip 热区（2 列 × 4 行，每块 99×48 ≥44px）。
 
-        布局与菜谱页主从结构一致：左侧 368×276 实时台面主视图，右侧 228px 窄栏。
+        布局与烹饪页主从结构一致：左侧 368×276 实时台面主视图，右侧 228px 窄栏。
         """
         if self.page != "recipe" or not self.pool_confirm or self.voice_state:
             return {}
@@ -817,7 +817,7 @@ class KitchenUI:
                     self.audit_idx = i
                     break
         else:
-            # 平时（巡检/菜谱页）始终让下一次进入记录页落在最新一条
+            # 平时（巡检/烹饪页）始终让下一次进入记录页落在最新一条
             self.audit_idx = 0
         total = len(self.audit_filtered())
         self.audit_idx = max(0, min(self.audit_idx, max(0, total - 1)))
@@ -893,7 +893,7 @@ class KitchenUI:
             "exit": (w - 96, 4, 80, 44),
         }
         if self.audit_path:
-            # 有审计日志时顶栏三 Tab：巡检 / 菜谱 / 记录（各 54px，≥44px 热区）
+            # 有审计日志时顶栏三 Tab：巡检 / 烹饪 / 记录（各 54px，≥44px 热区）
             rects.update({
                 "tab_patrol": (w - 332, 4, 54, 44),
                 "tab_recipe": (w - 274, 4, 54, 44),
@@ -1032,7 +1032,7 @@ class KitchenUI:
         c.draw_string(tx, ty, label, self._color(image, fg_rgb), scale=scale)
 
     def _recipe_columns(self, w: int, top: int, content_bottom: int):
-        """菜谱页统一主从布局（SOTA 边缘屏）：4:3 实时台面是主视图（368×276，约 57% 宽），
+        """烹饪页统一主从布局（SOTA 边缘屏）：4:3 实时台面是主视图（368×276，约 57% 宽），
         文字/食材池只占右侧 228px 窄栏，不再用宽卡片挤占镜头。"""
         gap = 12
         preview_h = max(120, content_bottom - top)
@@ -1062,7 +1062,7 @@ class KitchenUI:
         self._draw_overlay_badge(c, image, x, y, label, ACCENT)
 
     def _draw_diet_strip(self, c, image, x: int, y: int, w: int, text: str):
-        """菜谱页左图底部上一行「今日粗估」：只展示已记录餐次，不遮主画面。"""
+        """烹饪页左图底部上一行「今日粗估」：只展示已记录餐次，不遮主画面。"""
         if not text:
             return
         c.draw_rect(x + 8, y, w, 24, self._color(image, BG), thickness=-1)
@@ -1125,7 +1125,7 @@ class KitchenUI:
         rects = self.button_rects()
         c.draw_string(16, 13, title, self._color(image, FG), scale=0.86)
         tabs = [("tab_patrol", "巡检", self.page == "patrol"),
-                ("tab_recipe", "菜谱", self.page == "recipe")]
+                ("tab_recipe", "烹饪", self.page == "recipe")]
         if "tab_audit" in rects:
             tabs.append(("tab_audit", "记录", self.page == "audit"))
         for key, label, active in tabs:
@@ -1335,7 +1335,7 @@ class KitchenUI:
         self._disp.show(c)
 
     def _render_omni(self, c, image, w, h):
-        """MiniCPM-o 实时问答态：与菜谱/巡检共用主从几何（左侧 368×276 实时台面，
+        """MiniCPM-o 实时问答态：与烹饪/巡检共用主从几何（左侧 368×276 实时台面，
         右侧 228px 窄栏显示对话），底部整宽「结束实时问答」防误触。"""
         c.draw_string(16, 12, "边做边问", self._color(image, FG), scale=0.86)
         status = self.omni_status or ("连接中…" if self.omni_state == "connecting" else "正在听你说…")
@@ -1394,7 +1394,7 @@ class KitchenUI:
         if self.voice_state:
             self._render_voice(c, image, top, content_bottom, page="patrol")
             return
-        # 与菜谱页共用同一主从几何：左侧 368×276 实时台面（57.5% 宽）+ 右侧 228px 窄栏
+        # 与烹饪页共用同一主从几何：左侧 368×276 实时台面（57.5% 宽）+ 右侧 228px 窄栏
         rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
         px, py, pw, ph = rect
 
@@ -1550,14 +1550,14 @@ class KitchenUI:
                               "随口说", CARD_LIGHT, BLUE, scale=0.95)
 
     def _render_voice(self, c, image, top, content_bottom, page: str = "recipe"):
-        """语音输入态（两页共用）：巡检页说模式口令切页；菜谱页还可说「还有…」入池。"""
+        """语音输入态（两页共用）：巡检页说模式口令切页；烹饪页还可说「还有…」入池。"""
         card_h = max(140, content_bottom - top)
         c.draw_rect(16, top, 608, card_h, self._color(image, CARD), thickness=-1)
         listening = self.voice_state == "listening"
         title = "正在听你说…" if listening else "正在识别语音…"
         c.draw_string(34, top + 16, title, self._color(image, ACCENT), scale=1.05)
         if page == "patrol":
-            prompt = self.voice_prompt or "请说：菜谱 / 开始巡检 / 或直接提问"
+            prompt = self.voice_prompt or "请说：烹饪 / 开始巡检 / 或直接提问"
             hint = ("口令切页；开放问题自动转问AI"
                     if listening else "识别中，稍等…")
         else:
@@ -1707,7 +1707,7 @@ class KitchenUI:
                           self._color(image, MUTED), scale=0.58)
 
     def _render_recipe_home(self, c, image, w, h, top, content_bottom):
-        """菜谱首页/推荐页：左侧 4:3 实时台面主视图（368×276），右侧 228px 窄栏只放
+        """烹饪首页/推荐页：左侧 4:3 实时台面主视图（368×276），右侧 228px 窄栏只放
         当前推荐的关键决策信息（菜名/时长/缺什么/需要什么），不放重复按钮说明。"""
         rect, right_x, right_w = self._recipe_columns(w, top, content_bottom)
         px, py, pw, ph = rect
@@ -1977,10 +1977,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 visual_verify_async: bool = True,
                 step_verify_min_interval: float = 45.0,
                 harness_enabled: bool = True) -> dict:
-    """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
+    """前台交互主循环（巡检页 + 烹饪页；统一食材池 + 用户确认 + 按压反馈）。
 
-    菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
-    - live_interval > 0：菜谱页按间隔抓帧刷新「实时台面」；画面内容变化（换角度/
+    烹饪页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
+    - live_interval > 0：烹饪页按间隔抓帧刷新「实时台面」；画面内容变化（换角度/
       换食材）时在后台线程调 recognize_fn 识别并并入食材池（来源 camera）；
       确认推荐后/做菜中不再自动改池，避免推荐或步骤被台面变化打断；
     - request_upload_fn(reason, dishes) / collect_upload_fn(active_ingredients)：
@@ -1988,11 +1988,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
       collect 返回 {ingredients, recognized, added, sources, failed}；
     - listen_fn(on_tick=...) -> str | {"text": ...}：点「随口说 / 语音」同步录音/识别
       （板端接 SenseVoice；dev 可注入 fake）；先判 classify_mode_command 切页，
-      不是模式口令时在菜谱页 parse_spoken_ingredients 并入来源 voice；
+      不是模式口令时在烹饪页 parse_spoken_ingredients 并入来源 voice；
     - voice_queue：板端常驻语音监听线程把识别文本投队列；主循环逐条消费。
       巡检页只处理模式口令（巡检是 only-output，闲聊只记 voice_heard 不执行/不发声）；
-      菜谱页处理模式口令 + 口述食材并入池 + 做菜口令（下一步/重复/换第N步/做到哪了），
-      并在菜谱模式下用 voice_callout 播报回答/步骤（输入输出双向）；每次切页写
+      烹饪页处理模式口令 + 口述食材并入池 + 做菜口令（下一步/重复/换第N步/做到哪了），
+      并在烹饪模式下用 voice_callout 播报回答/步骤（输入输出双向）；每次切页写
       voice_mode_switch + page_view(source=voice) 到 ui_events.jsonl；
     - 食材池非空即进入确认页（点 chip 可去掉/恢复），用户点「确认看推荐」才调
       recommend_fn；推荐后「改食材」可回确认页调整。
@@ -2348,9 +2348,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         return rec
 
     def _should_diet_preempt_mode(text: str) -> bool:
-        """窄饮食/经验口令优先于“菜谱模式”的宽匹配（避免「常吃什么」被切页吞掉）。
+        """窄饮食/经验口令优先于“烹饪模式”的宽匹配（避免「常吃什么」被切页吞掉）。
 
-        - 「还能吃什么」有今日饮食记录时优先回答营养缺口；没记录时仍走原菜谱模式；
+        - 「还能吃什么」有今日饮食记录时优先回答营养缺口；没记录时仍走原烹饪模式；
         - 经验查询/清空若被 classify_mode_command 误判成菜谱，也优先由饮食对话处理。
         """
         try:
@@ -2477,7 +2477,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                           meta={"event": event, "intent": intent,
                                 "source": source,
                                 "meals_today": int((ui.diet_summary or {}).get("meals", 0) or 0)})
-        # 屏上反馈：菜谱页走 recipe_status，其它页走 notice/status，确保不只是“听得到”。
+        # 屏上反馈：烹饪页走 recipe_status，其它页走 notice/status，确保不只是“听得到”。
         if ui.page == "recipe":
             ui.recipe_status = reply[:80]
         else:
@@ -2970,7 +2970,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _append_ui_event(ui_log, "voice_mode_switch", text=text, target=target,
                          source=source, from_page=old_page, changed=changed)
         _record_audit("patrol" if target == "patrol" else "select", "mode_switch",
-                      title=f"切到{'巡检' if target == 'patrol' else '菜谱'}",
+                      title=f"切到{'巡检' if target == 'patrol' else '烹饪'}",
                       summary=str(text or "")[:60],
                       meta={"source": source, "from_page": old_page,
                             "target": target, "changed": changed},
@@ -2990,7 +2990,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if smart_start:
                 if cooking:
                     # 正在做菜：只答进度，不把当前菜/步骤重置掉；屏上也继续显示做菜进度，
-                    # 不能被「已在菜谱模式」提示条遮住。
+                    # 不能被「已在烹饪模式」提示条遮住。
                     ui.set_notice("", seconds=0)
                     out = ui.cook.handle("还要多久")
                     ui.recipe_status = str(out.get("voice") or "")[:44]
@@ -3010,7 +3010,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                if names_txt else "说「第一个」或菜名就开始做。")
                         ui.recipe_status = (f"可以做{names_txt[:20]}" if names_txt
                                             else "请说第几个或菜名")
-                        ui.set_notice("已进入菜谱模式 · 说「第一个」或菜名", seconds=4.0)
+                        ui.set_notice("已进入烹饪模式 · 说「第一个」或菜名", seconds=4.0)
                         _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
                                          source=source)
                         _speak(msg)
@@ -3027,49 +3027,49 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              else "") or "这道菜"
                     step = str(ui.cook_step or "")
                     ui.set_notice(
-                        f"已回到菜谱模式 · 继续第{ui.cook.idx}步" if changed
-                        else f"就在菜谱模式 · 继续第{ui.cook.idx}步", seconds=4.0)
+                        f"已回到烹饪模式 · 继续第{ui.cook.idx}步" if changed
+                        else f"就在烹饪模式 · 继续第{ui.cook.idx}步", seconds=4.0)
                     ui.recipe_status = (f"{dname} · 第{ui.cook.idx}/"
                                         f"{ui.cook_total}步")
-                    _speak(f"好嘞，回到菜谱模式。继续做{dname}，第{ui.cook.idx}步：{step}。"
+                    _speak(f"好嘞，回到烹饪模式。继续做{dname}，第{ui.cook.idx}步：{step}。"
                            if changed else
-                           f"我们在菜谱模式呢，继续做{dname}，第{ui.cook.idx}步：{step}。")
+                           f"我们在烹饪模式呢，继续做{dname}，第{ui.cook.idx}步：{step}。")
                 else:
                     has_offer = ui.resume_offer is not None and ui.cook is None
                     if changed and has_offer:
                         status = continuity.resume_status_line(ui.resume_offer)
                         ui.set_notice(status, seconds=4.0)
                         ui.recipe_status = status
-                        msg = (f"好嘞，已进入菜谱模式。"
+                        msg = (f"好嘞，已进入烹饪模式。"
                                f"{continuity.resume_offer_text(ui.resume_offer)}"
                                "也可以把食材放到镜头下面，说「今天吃什么」重新推荐。")
                     elif changed:
-                        ui.set_notice("已切到菜谱模式 · 放食材到镜头下，或直接说",
+                        ui.set_notice("已切到烹饪模式 · 放食材到镜头下，或直接说",
                                       seconds=4.0)
                         hint = social.continuity_line(
                             getattr(ui, "audit_entries", []))
                         if hint:
-                            msg = (f"好嘞，已进入菜谱模式。{hint}"
+                            msg = (f"好嘞，已进入烹饪模式。{hint}"
                                    "把食材放到镜头下面，我帮你看看今天能做啥；"
                                    "也可以直接跟我说还有哪些食材。")
                         elif is_food_tendency(text):
-                            msg = ("好嘞，已进入菜谱模式。今天想吃什么？把食材放到镜头下面，"
+                            msg = ("好嘞，已进入烹饪模式。今天想吃什么？把食材放到镜头下面，"
                                    "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
                         else:
-                            msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"
+                            msg = ("好嘞，已进入烹饪模式。把食材放到镜头下面，我会自己认；"
                                    "也可以直接跟我说还有哪些食材，或者点确认看推荐。")
                         ui.recipe_status = social.recipe_landing_status(
                             getattr(ui, "audit_entries", []),
-                            default="已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材")
+                            default="已进入烹饪模式 · 放食材到镜头下，或直接说还有哪些食材")
                     elif has_offer:
                         status = continuity.resume_status_line(ui.resume_offer)
                         ui.set_notice(status, seconds=4.0)
                         ui.recipe_status = status
                         msg = continuity.resume_offer_text(ui.resume_offer)
                     else:
-                        ui.set_notice("已在菜谱模式 · 放食材到镜头下或直接说", seconds=4.0)
-                        msg = "我们在菜谱模式呢。把食材放镜头下，或者直接告诉我还有啥。"
-                        ui.recipe_status = "已在菜谱模式 · 放食材到镜头下或直接说"
+                        ui.set_notice("已在烹饪模式 · 放食材到镜头下或直接说", seconds=4.0)
+                        msg = "我们在烹饪模式呢。把食材放镜头下，或者直接告诉我还有啥。"
+                        ui.recipe_status = "已在烹饪模式 · 放食材到镜头下或直接说"
                     _speak(msg)
         ui.voice_state = ""
         ui.render()
@@ -3437,7 +3437,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             conflict = ui.preferences.conflicts(dish)
         timer_note = _resume_timer_note(timer, view)
         conflict_note = (f"不过正在做的这道含{'、'.join(conflict)}，"
-                         "要停就点结束或说「结束菜谱模式」。" if conflict else "")
+                         "要停就点结束或说「结束烹饪模式」。" if conflict else "")
         resume_now = time.time()
         age = continuity.resume_age(offer, now=resume_now)
         stale = bool(age.get("stale"))
@@ -3512,7 +3512,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                       recipe_photo=True)
         if conflict:
             _speak(f"提醒：这道含{'、'.join(conflict)}，"
-                   "要停就点结束或说「结束菜谱模式」。")
+                   "要停就点结束或说「结束烹饪模式」。")
         ui.render()
         if snapshot_path:
             ui.snapshot(snapshot_path)
@@ -3600,7 +3600,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              + len(state["preferences"]["ingredients"])))
 
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
-        """菜谱页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
+        """烹饪页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
         # SOTA 注意力门控：常驻监听只对「显式唤醒」放开非严格/修复链路；
         # 纯环境声严格只认整句口令与锚定问句，未知直接沉默。
@@ -3731,7 +3731,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return "resume_status"
         if continuity.is_resume_dismiss_request(text):
             if cooking_now:
-                msg = "正在做菜；要停就说「结束菜谱模式」，我不擅自把进度丢掉。"
+                msg = "正在做菜；要停就说「结束烹饪模式」，我不擅自把进度丢掉。"
                 ui.recipe_status = msg
                 _append_ui_event(ui_log, "resume_dismissed",
                                  text=str(text or ""), source=source,
@@ -3866,7 +3866,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 conflict = ui.preferences.conflicts(dish)
                 if conflict:
                     msg += (f"不过正在做的这道含{'、'.join(conflict)}，"
-                            "要停就点结束或说「结束菜谱模式」。")
+                            "要停就点结束或说「结束烹饪模式」。")
             elif (not cooking_now and action == "set" and changed
                   and ui.dishes and ui.recipe_confirmed):
                 old_cur = ui.dishes[cur_dish_idx]
@@ -3945,7 +3945,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
             if interaction.is_pool_edit_request(text):
-                msg = "正在做菜，先不切走；做完或说「结束菜谱模式」再改食材。"
+                msg = "正在做菜，先不切走；做完或说「结束烹饪模式」再改食材。"
                 ui.recipe_status = msg
                 _append_ui_event(ui_log, "voice_edit_pool", text=str(text or ""),
                                  source=source, changed=False,
@@ -4326,7 +4326,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if choice and choice[0] in ("confirm", "start", "recommend", "change"):
                 _confirm_and_recommend(source="voice", trigger_text=text)
                 return "confirm"
-        # 2.5) 菜谱页开放问题：确定性口令/问答都没命中 → 自动升级问AI（带当前上下文）
+        # 2.5) 烹饪页开放问题：确定性口令/问答都没命中 → 自动升级问AI（带当前上下文）
         if (directed and recipe_qa.is_open_question(text)
                 and callable(omni_start_fn) and not ui.omni_state):
             _ok = _start_omni_session("voice_auto", text)
@@ -4432,10 +4432,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return "ai"
         # 巡检页 only-output：除模式切换外，手动语音不执行任何操作、不播报
         if text:
-            ui.set_status(f"没听出模式：{text[:12]}——说「巡检/菜谱/今天吃什么」")
+            ui.set_status(f"没听出模式：{text[:12]}——说「巡检/烹饪/今天吃什么」")
             _append_ui_event(ui_log, "voice_empty", text=text, source=source)
         else:
-            ui.set_status("没听清——说「巡检/菜谱/今天吃什么」")
+            ui.set_status("没听清——说「巡检/烹饪/今天吃什么」")
             _append_ui_event(ui_log, "voice_empty", text="", source=source)
         return "empty"
 
@@ -4473,7 +4473,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if _diet_intent is not None:
                 continue
             if ui.page == "recipe" and not ui.voice_state:
-                # 菜谱页：常驻监听可继续口述食材/做菜口令（输入输出双向）
+                # 烹饪页：常驻监听可继续口述食材/做菜口令（输入输出双向）
                 _handle_recipe_voice(text, "ambient", manual=False)
             else:
                 # 巡检页 only-output：常驻监听里的非模式口令只记日志，不执行、不播报
@@ -4497,7 +4497,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.voice_state = "listening"
         ui.recipe_busy = True
         if ui.page == "patrol":
-            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 或直接提问"
+            ui.voice_prompt = "请说：烹饪 / 开始巡检 / 或直接提问"
             ui.set_status("正在听模式口令…")
             ui.recipe_status = "正在听…"
         else:
@@ -5072,7 +5072,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 wsinks["screen_alert"] = _queue_alert
             if "manual_confirm" in wsinks:
                 wsinks["manual_confirm"] = _queue_alert
-            # 巡检告警是安全播报：固定男声，即使巡检返回时用户已切到菜谱页
+            # 巡检告警是安全播报：固定男声，即使巡检返回时用户已切到烹饪页
             if "voice_callout" in wsinks:
                 wsinks["voice_callout"] = interaction.wrap_spoken_sink(
                     _pin_voice_mode(wsinks["voice_callout"], "patrol"),
@@ -5092,8 +5092,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             th = threading.Thread(target=_run_patrol, name="kitchen-patrol", daemon=True)
             patrol_job["thread"] = th
             th.start()
-        # 实时台面预览：巡检页与菜谱页都刷新（不再只在菜谱页）；
-        # 菜谱页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
+        # 实时台面预览：巡检页与烹饪页都刷新（不再只在烹饪页）；
+        # 烹饪页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
         if (live_interval > 0 and time.time() >= next_live
                 and power_state == "active"):
             try:

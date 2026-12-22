@@ -125,7 +125,7 @@
 
 | 事件 | 触发 | 属性 | 用途 |
 |---|---|---|---|
-| `voice_preference`（本轮已实现） | 菜谱页语音被识别为偏好查询/设置/清除/不可标注 | `text`, `source`, `action`, `changed`, `avoid_tags`, `avoid_ingredients`, `removed_dishes`, `remaining`, `cooking`, `conflict` | 偏好使用率；即时过滤成功率；做菜冲突分布 |
+| `voice_preference`（本轮已实现） | 烹饪页语音被识别为偏好查询/设置/清除/不可标注 | `text`, `source`, `action`, `changed`, `avoid_tags`, `avoid_ingredients`, `removed_dishes`, `remaining`, `cooking`, `conflict` | 偏好使用率；即时过滤成功率；做菜冲突分布 |
 | `select/preference`（本轮审计已实现） | 偏好集合实际新增/移除后 | `action`, `source`, `text`, `tags`, `ingredients` | 复盘“系统记了什么/何时改过” |
 | `recommend`（既有，扩展观察） | 带忌口重算后的推荐输出 | `ingredients`, `dishes`, `message`, `via` | 作为忌口约束命中率分母与结果核对 |
 | `preference_impression`（计划） | 推荐态展示时记录当前已应用忌口提示曝光 | `dishes`, `avoid_tags`, `avoid_ingredients` | 作为“用户看到已避开”的分母 |

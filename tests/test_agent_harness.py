@@ -184,7 +184,7 @@ def test_action_schema_describe_names_and_page_available_actions():
     desc = h.actions.describe(["cook_next", "start_cook", "no_such_action"])
     assert [d["name"] for d in desc] == ["cook_next", "start_cook"]
     assert all(d["description"] for d in desc)
-    # 菜谱页未开做：只暴露 开始做/记账/缺口推荐，不塞告警或内部动作
+    # 烹饪页未开做：只暴露 开始做/记账/缺口推荐，不塞告警或内部动作
     idle = _ctx(page="recipe", cook_active=False, dishes_count=2,
                 alert_active=False, risk="safe")
     assert h.available_actions(idle) == [

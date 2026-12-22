@@ -125,9 +125,9 @@ def test_e1_async_voice_profile_modes_do_not_cross_after_page_switch(
     assert track["stage"] == 7, track
     assert len(calls) == 3, calls
     assert [m for m, _ in calls] == ["recipe", "patrol", "recipe"], calls
-    assert "已进入菜谱模式" in calls[0][1]
+    assert "已进入烹饪模式" in calls[0][1]
     assert "回到巡检模式" in calls[1][1]
-    assert "已进入菜谱模式" in calls[2][1]
+    assert "已进入烹饪模式" in calls[2][1]
     # 第二条（巡检男声）真正执行时页面已经被第三次切回菜谱；仍必须是 patrol 音色
     assert track["page_before_release"] == "recipe"
     assert track["page_at_second_call"] == "recipe", track
@@ -173,7 +173,7 @@ def test_e2_offline_unknown_never_safe_manual_ack_then_voice_leave(
             q.put(to_recipe["text"])
             track["stage"] = 3
         elif (st == 3 and ui.page == "recipe"
-              and any("已进入菜谱模式" in s for s in spoken)):
+              and any("已进入烹饪模式" in s for s in spoken)):
             track["risk_after_leave"] = ui.risk
             track["step_at"] = time.time()
             track["stage"] = 4
@@ -209,7 +209,7 @@ def test_e2_offline_unknown_never_safe_manual_ack_then_voice_leave(
     assert track["risk_after_ack"] == "unknown"
     assert track["risk_after_leave"] == "unknown"
     assert ui.page == "recipe" and ui.acknowledged and ui.alert is None
-    assert any("已进入菜谱模式" in s for s in spoken), spoken
+    assert any("已进入烹饪模式" in s for s in spoken), spoken
     ev = _events(tmp_path)
     assert any(e["event"] == "ack" for e in ev), ev
     assert any(e["event"] == "voice_mode_switch" and e.get("target") == "recipe"
@@ -267,9 +267,9 @@ def test_e3_patrol_alert_stays_male_when_page_already_back_to_recipe(
             q.put(to_recipe["text"])
             track["stage"] = 2
         elif (st == 2 and ui.page == "recipe"
-              and any("回到菜谱模式" in m for _, m in calls)):
+              and any("回到烹饪模式" in m for _, m in calls)):
             track["recipe_mode_calls"] = [
-                (mode, m) for mode, m in calls if "回到菜谱模式" in m]
+                (mode, m) for mode, m in calls if "回到烹饪模式" in m]
             track["step_at"] = time.time()
             release.set()
             track["stage"] = 3
@@ -310,7 +310,7 @@ def test_e3_patrol_alert_stays_male_when_page_already_back_to_recipe(
     assert track["page_when_alert"] == "recipe", track
     assert ui.page == "recipe"
     assert ui.cook is not None and ui.cook.idx == 1 and ui.cook_step == "下锅"
-    # 回菜谱的口播按菜谱女声，巡检告警固定男声，即使告警落地时页面已是 recipe
+    # 回菜谱的口播按烹饪女声，巡检告警固定男声，即使告警落地时页面已是 recipe
     recipe_calls = track.get("recipe_mode_calls") or []
     assert recipe_calls and all(mode == "recipe" for mode, _ in recipe_calls), recipe_calls
     patrol_calls = [(mode, m) for mode, m in calls if "回到巡检模式" in m]

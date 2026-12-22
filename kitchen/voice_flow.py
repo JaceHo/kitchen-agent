@@ -299,11 +299,11 @@ def _food_negated(text: str) -> bool:
 
 
 def is_food_tendency(text: str) -> bool:
-    """识别「找饭吃 / 决定吃什么 / 想做点吃的」倾向，与「菜谱模式」同一菜谱入口。
+    """识别「找饭吃 / 决定吃什么 / 想做点吃的」倾向，与「烹饪模式」同一烹饪入口。
 
     例：今晚吃什么 / 早餐吃什么 / 吃点什么呢 / 想吃点东西 / 做点什么吃呢 /
     来点吃的 / 推荐个菜 / 有点饿了 → True；「今天不吃什么」「吃过了」「吃点药」
-    「今天天气不错」「结束菜谱模式」→ False。
+    「今天天气不错」「结束菜谱模式 / 结束烹饪模式」→ False。
     """
     raw = str(text or "")
     if _FOOD_PUNCT.sub("", raw) == "":
@@ -409,30 +409,30 @@ def _looks_like_cook_start(raw: str, t: str) -> bool:
 
 
 # ---------------------------------------------------------------- v2a 模式语音切换
-# 板端 UI 只有两页（巡检 / 菜谱）。模式口令独立于 classify_intent：后者管「灶台私厨」
+# 板端 UI 只有两页（巡检 / 烹饪）。模式口令独立于 classify_intent：后者管「灶台私厨」
 # 会话编排，这里只回答「要不要切页」；两者共用一套 ASR 口径，互不吞话。
 _MODE_PATROL_WORDS = ("巡检", "寻检", "训检", "巡护", "巡视", "看护",
                       "巡一下", "检查厨房", "厨房看护", "看厨房", "看下厨房",
                       "看看厨房", "监控厨房", "监控下厨房", "盯着厨房", "厨房巡检")
-_MODE_RECIPE_WORDS = ("菜谱", "菜普", "菜铺", "菜埔", "食谱", "菜单", "做菜", "做饭",
+_MODE_RECIPE_WORDS = ("烹饪", "菜谱", "菜普", "菜铺", "菜埔", "食谱", "菜单", "做菜", "做饭",
                       "吃什么", "吃啥", "吃点什么", "想吃什么", "做啥吃", "推荐菜",
                       "做什么菜", "今晚吃", "今天吃", "开炒", "开做",
                       "灶台私厨", "私厨")
 _MODE_EXIT_WORDS = ("结束", "退出", "关闭", "停止", "取消", "关掉", "停掉", "离开")
 _MODE_SWITCH_RE = re.compile(
     r"(?:切到|切换到|换到|换成|回到|转到|改成|转为|进入|打开|开始)"
-    r"(巡检|寻检|训检|看护|菜谱|菜普|菜铺|灶台私厨|私厨|做饭|做菜)")
+    r"(巡检|寻检|训检|看护|烹饪|菜谱|菜普|菜铺|灶台私厨|私厨|做饭|做菜)")
 _MODE_NEG_RE = re.compile(r"^(?:先?别|不要|不用|不想|不)(?:再|接着)?(?:切换?|进入?|打开?|开始|去|做|吃)?")
 
 
 def classify_mode_command(text: str) -> str | None:
     """把一句 ASR 文本判成页面切换口令：``patrol`` / ``recipe`` / ``None``。
 
-    覆盖用户点名的六种说法及口语变体：巡检、菜谱、开始巡检、菜谱模式、今天吃什么、
-    结束菜谱模式；显式「结束/退出/切到」优先于普通关键词（否则「结束菜谱模式」
-    会被「菜谱」子串误判成进入菜谱）。也容忍板载 ASR 把「菜谱模式」转成
-    「爱股模式 / 爱虎模式」这类只剩「模式」后缀的噪声（有「模式」且无巡检词
-    → 菜谱），但**不**对无关闲聊猜模式，判不出返回 None。
+    正式模式名：巡检模式 / 烹饪模式；同时保留旧别名「菜谱 / 菜谱模式 / 今天吃什么」
+    以兼容旧口令与 ASR 转写。显式「结束/退出/切到」优先于普通关键词（否则
+    「结束烹饪模式 / 结束菜谱模式」会被「烹饪 / 菜谱」子串误判成进入烹饪）。
+    也容忍板载 ASR 把「烹饪模式」转成「爱股模式 / 爱虎模式」这类只剩「模式」
+    后缀的噪声（有「模式」且无巡检词 → 烹饪），但**不**对无关闲聊猜模式，判不出返回 None。
     """
     raw = str(text or "")
     if not re.sub(r"[\s，。！？!?、,.]", "", raw):
@@ -460,9 +460,9 @@ def classify_mode_command(text: str) -> str | None:
 
     if has_exit:
         if has_patrol and not has_recipe:
-            return "recipe"          # 结束巡检 → 回菜谱
+            return "recipe"          # 结束巡检 → 回烹饪
         if has_recipe or has_pattern or any(k in t for k in ("菜", "饭", "吃")):
-            return "patrol"          # 结束菜谱模式 / 退出做菜 / 结束模式 → 回巡检
+            return "patrol"          # 结束烹饪模式（旧别名 菜谱模式）/ 退出做菜 / 结束模式 → 回巡检
         return None
 
     if has_patrol and not has_recipe:
@@ -478,7 +478,7 @@ def classify_mode_command(text: str) -> str | None:
         lr = max(r_positions) if r_positions else -1
         return "patrol" if lp > lr else "recipe"
     if has_pattern:
-        return "recipe"              # 容忍「菜谱模式」被 ASR 听成「爱股模式」
+        return "recipe"              # 容忍「烹饪模式 / 菜谱模式」被 ASR 听成「爱股模式」
     return None
 
 
@@ -1127,7 +1127,7 @@ class VoiceFlow:
                                 age_bucket=(age or {}).get("bucket", ""))
         if continuity.is_resume_dismiss_request(text):
             if cooking_now:
-                msg = "正在做菜；要停就说「结束菜谱模式」，我不擅自把进度丢掉。"
+                msg = "正在做菜；要停就说「结束烹饪模式」，我不擅自把进度丢掉。"
                 self._emit(msg)
                 return self._result("resume", msg)
             if self.resume_offer is not None:

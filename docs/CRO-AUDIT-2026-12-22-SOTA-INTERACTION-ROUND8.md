@@ -33,9 +33,9 @@
      - `fmt_pause_span`（`:1430`）：暂停时长 >1 小时用「X小时Y分钟」口播；`parse_command`（`:1530`）接入暂停/恢复动作、`handle`（`:1380`）派发并沿用 1.2s 防抖。
   3. `kitchen/voice_flow.py`：`classify_intent` 把 `pause_timer/resume_timer` 归 `cook_cmd`（`:396`）；未开做时明确说明「现在没有正在做的菜，没有可暂停/暂停中的计时」（`:1063`），不误走选菜/续做；`_cooking_progress_text`（`:696`）与状态查询在 paused 时带剩余秒数和恢复口令。
   4. `kitchen/board_ui.py`：
-     - `_timer_label`（`:893-911`）新增 `paused` -> 「已暂停 m:ss」/「已暂停」，`_draw_timer_chip`（`:914`）给 paused 高亮色；`_sync_cook_ui`（`:2744,2760`）把暂停/恢复结果写进菜谱页状态栏；
+     - `_timer_label`（`:893-911`）新增 `paused` -> 「已暂停 m:ss」/「已暂停」，`_draw_timer_chip`（`:914`）给 paused 高亮色；`_sync_cook_ui`（`:2744,2760`）把暂停/恢复结果写进烹饪页状态栏；
      - 做菜中语音事件 `voice_cook_cmd` 增加 `timer_paused` / `timer_resumed`（`:3602`）；新增 `cook_timer_pause` / `cook_timer_resume` 事件与 `cook/timer_pause` / `cook/timer_resume` 审计（`:3604-3637`，带 `remaining` / `paused_for` / `stale` / `reason`）；未开做时说计时口令同样记录 `ok=False, reason="not_cooking"`（`:3558`）；
-     - 菜谱页「上次做到哪」查询 paused 分支显示剩余与恢复口令（`:3338-3342`）；主循环 `tick` 继续只依赖 CookSession 的暂停状态，不新增线程/页面。
+     - 烹饪页「上次做到哪」查询 paused 分支显示剩余与恢复口令（`:3338-3342`）；主循环 `tick` 继续只依赖 CookSession 的暂停状态，不新增线程/页面。
 - 预期主指标变化：**做菜中暂停后恢复率**（说「继续计时」并回到本步计时 running 的比例）、**暂停后计时误响率**（暂停期间 `cook_timer` 事件 / 已暂停状态下无前置恢复的到点播报，目标 0）、**恢复后按剩余时间到点准确率**（不是重计满）、**暂停口令误伤停播/下一步率**（裸「暂停」/「继续」/「我回来了」语义漂移，目标 0）。
 - 基线状态：**未知**（仍需真实 7–14 天埋点建立基线；本轮提供 `cook_timer_pause` / `cook_timer_resume` 与 `remaining` / `paused_for` / `stale` 维度，不伪造线上值）。
 
@@ -57,7 +57,7 @@
 | L0 口令语义 | `kitchen/interaction.py:228-297` | 显式计时暂停/恢复口令；前缀收尾边界；否定与名词保护（配合 `cooking._CMD_WORDS:1460-1467`） | 纯 Python，无硬件/网络依赖 |
 | L0 计时内核 | `kitchen/cooking.py:666,709-711,773,1005-1074,1076-1218,1220-1315,1380,1430,1530` | 暂停冻结/偏移；恢复按剩余；长暂停 stale；tick 跳过；status/timer_view paused；next/switch/undo/rearm 清理；不持久化 | `CookSession` 返回 dict + voice/screen sinks |
 | L1 语音编排 | `kitchen/voice_flow.py:396,696-722,1063-1076` | classify_intent 纳入 cook_cmd；未开做诚实；进度/状态播报 paused | VoiceFlow 返回 dict + 语音 |
-| L2 板端外显/调度 | `kitchen/board_ui.py:895-911,2744-2765,3338-3342,3558-3637` | 计时标签「已暂停 m:ss」；状态栏；事件/审计；未开做诚实；主循环 tick 复用 | 菜谱页计时 chip、状态栏、TTS、`ui_events.jsonl`、`audit.jsonl` |
+| L2 板端外显/调度 | `kitchen/board_ui.py:895-911,2744-2765,3338-3342,3558-3637` | 计时标签「已暂停 m:ss」；状态栏；事件/审计；未开做诚实；主循环 tick 复用 | 烹饪页计时 chip、状态栏、TTS、`ui_events.jsonl`、`audit.jsonl` |
 | L3 外部触点 | 不新增页面/不替换硬件链路 | 沿用既有 TTS/屏幕/巡检边界；不改安全状态机与硬件契约 | — |
 
 ## 漏斗快照
@@ -89,8 +89,8 @@
 
 ## IA 与主页面检查
 
-- **首屏 5 秒定位**：不新增页面/弹窗/按钮；菜谱页计时 chip 原位置直接显示「已暂停 m:ss」，状态栏与 TTS 同步说明「说『继续计时』恢复」，主 CTA「下一步/结束」不增设。
-- **核心入口首屏可见**：菜谱页布局、食材池、按钮不变；语音口令是唯一新增入口（与既有下一步/重复/状态同级），不增加触控负担。
+- **首屏 5 秒定位**：不新增页面/弹窗/按钮；烹饪页计时 chip 原位置直接显示「已暂停 m:ss」，状态栏与 TTS 同步说明「说『继续计时』恢复」，主 CTA「下一步/结束」不增设。
+- **核心入口首屏可见**：烹饪页布局、食材池、按钮不变；语音口令是唯一新增入口（与既有下一步/重复/状态同级），不增加触控负担。
 - **命名 / 分类 / 层级**：口令统一收口 `interaction.is_timer_*`，避免在 VoiceFlow/UI 各写一套正则；计时状态统一 `timer_view` 的 `idle/running/paused/due/fired`，UI 标签与状态/进度播报共用同一 paused 语义。
 - **排序/推荐/回访入口**：暂停不改推荐、不改食材池、不改 `resume.json`；续做仍不自动开做；恢复后仍由 CookSession 唯一时钟驱动 tick。
 - **约束与边界**：

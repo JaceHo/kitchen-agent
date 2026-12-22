@@ -28,7 +28,7 @@
   3. `kitchen/board_ui.py`：
      - 启动 `resume_loaded` 事件带 `stale` / `age_bucket`（`:1863-1873`）；`resume_continue` 事件与 `cook/resume` 审计 meta 带 `stale` / `age_bucket`（`:3099-3131`），stale 时提示条改为「已续做 · 第X/Y步 · 先确认食材和火候」；状态查询事件（`:3334-3340`）与 Tab 续做曝光 `resume_offer_shown`（`:4740-4749`）同样带时间字段；
      - `_persist_continuity:3200`：内容签名排除 `saved_at` / `cook_saved_at`，只在内容变化时落盘；按 cook 内容签名比对区分「只改偏好」与「做菜进度变化」——只改偏好保留旧 `cook_saved_at`，进度变化才刷新，重复查询不刷 `resume_saved`；
-     - 仍复用菜谱页状态栏 + 既有 4s 提示条，不新增页面/弹窗，不抢巡检 only-output。
+     - 仍复用烹饪页状态栏 + 既有 4s 提示条，不新增页面/弹窗，不抢巡检 only-output。
 - 预期主指标变化：**时间感知续做确认率**（stale 提示后仍明确「继续做」或「从头开始」的比例）、**误以为刚离开率**（stale 场景下未确认食材/火候直接下一步的比例下降）、**偏好/重复保存导致的假新鲜率**（应为 0）、**跨重启续做后下一步完成率**（提示确认后仍能顺利继续）。
 - 基线状态：**未知**（仍需真实 7–14 天埋点建立基线；本轮提供 `stale` / `age_bucket` 维度，不伪造线上值）。
 
@@ -48,14 +48,14 @@
 |---|---|---|---|
 | L0 时间与持久化内核 | `kitchen/continuity.py:43,174,222,226,278,295,380,457,477,492` | `STALE_SEC`；`cook_saved_at` 构建/校验/兼容/保留；`resume_age` 确定性年龄与保守 unknown；三套时间感知文案 | 纯 Python，无硬件/网络依赖；供 L1/L2 共用 |
 | L1 语音编排 | `kitchen/voice_flow.py:715,746,761,1064-1078` | 续做恢复/查询注入 `now`；返回 `stale` / `age_bucket`；stale 仅提醒仍恢复；计时仍按确认时刻重挂 | VoiceFlow 返回 dict + 语音 |
-| L2 板端外显/调度 | `kitchen/board_ui.py:1863-1873,3099-3131,3200-3255,3334-3340,4740-4749` | 启动/查询/续做/Tab 事件字段；stale 提示条与播报；`cook/resume` 审计 meta；内容签名落盘与 `cook_saved_at` 保护 | 菜谱页状态栏、4s 提示条、TTS、`ui_events.jsonl`、`audit.jsonl`、`resume.json` |
+| L2 板端外显/调度 | `kitchen/board_ui.py:1863-1873,3099-3131,3200-3255,3334-3340,4740-4749` | 启动/查询/续做/Tab 事件字段；stale 提示条与播报；`cook/resume` 审计 meta；内容签名落盘与 `cook_saved_at` 保护 | 烹饪页状态栏、4s 提示条、TTS、`ui_events.jsonl`、`audit.jsonl`、`resume.json` |
 | L3 外部触点 | 不新增页面/不替换硬件链路 | 沿用既有 TTS/屏幕/巡检边界；不改安全状态机与硬件契约 | — |
 
 ## 漏斗快照
 
 | 阶段 | 指标 | 当前值 | 证据 | 问题（本轮对应） |
 |---|---|---:|---|---|
-| 到达 / 续做外显 | 重启回菜谱页是否知道上次多久前、要不要先确认 | 未知；实现覆盖新鲜/24h stale/unknown 三态（E2） | `continuity.py:380,477`；`board_ui.py:1863-1873,4740-4749`；`test_ui_cross_restart_stale_offer_events_audit_and_timer` | 旧版只显示「上次未完」，隔夜/隔天无区别 |
+| 到达 / 续做外显 | 重启回烹饪页是否知道上次多久前、要不要先确认 | 未知；实现覆盖新鲜/24h stale/unknown 三态（E2） | `continuity.py:380,477`；`board_ui.py:1863-1873,4740-4749`；`test_ui_cross_restart_stale_offer_events_audit_and_timer` | 旧版只显示「上次未完」，隔夜/隔天无区别 |
 | Activation / 恢复 | 「上次做到哪 / 继续做」是否带时间与安全提醒且能恢复 | 未知；实现覆盖 fresh/stale/unknown 的查询与恢复（E2） | `continuity.py:457,492`；`voice_flow.py:746,1064-1078`；`test_voiceflow_stale_resume_warns_but_still_resumes_with_timer` | 旧版无年龄、无确认提醒 |
 | 系统时序 / 计时 | stale 恢复后计时是否仍从确认时刻重挂、不提前/不重复 | 未知；测试覆盖 stale 26h 后 299s 未到点、300s 只响一次（E2） | `test_voiceflow_stale_resume_warns_but_still_resumes_with_timer`；`test_ui_cross_restart_stale_offer_events_audit_and_timer` | 旧锚点会让隔夜恢复瞬间到点或永不响 |
 | Retention / 偏好连续性 | 隔天先改忌口再查询/继续，是否仍显示旧进度年龄不假新鲜 | 未知；内核 + UI 测试覆盖 30–48h 旧进度改偏好后仍 days/stale，落盘不刷屏（E2） | `continuity.py:278,295`；`board_ui.py:3200-3255`；`test_cook_saved_at_not_refreshed_by_preferences_or_repeated_save`、`test_ui_preference_change_keeps_cook_age_and_no_repeated_saves` | 旧版改忌口刷新 `saved_at`，旧进度被洗成刚刚保存 |
@@ -79,7 +79,7 @@
 ## IA 与主页面检查
 
 - **首屏 5 秒定位**：不新增页面或弹窗；状态栏与既有 4s 提示条内加入年龄/「先确认」，不抢主 CTA「开始教学」。
-- **核心入口首屏可见**：菜谱页布局、按钮、食材池不变；语音与 Tab 入口不变。
+- **核心入口首屏可见**：烹饪页布局、按钮、食材池不变；语音与 Tab 入口不变。
 - **命名 / 分类 / 层级**：时间语义统一收口 `continuity.resume_age`，UI/VoiceFlow 用同一阈值与文案，避免一处说「刚保存」一处说「昨天」；`cook_saved_at` 是进度年龄唯一依据，`saved_at` 仅表示文件整体保存时间。
 - **排序/推荐/回访入口**：续做仍不自动开做；stale 不删除、不禁用恢复；重新推荐/重新选菜/完成/从头/放弃仍按第六轮作废旧提议。
 - **约束与边界**：
@@ -133,7 +133,7 @@
 | 事件 | 触发 | 属性 | 用途 |
 |---|---|---|---|
 | `resume_loaded`（本轮扩展） | 启动成功读取合法 `resume.json` | `has_cook`, `dish`, `idx`, `total`, `preferences`, `stale`, `age_bucket` | 续做机会与时间分布分母；stale/unknown 占比 |
-| `resume_offer_shown`（本轮扩展） | Tab/语音进入菜谱展示续做提示 | `dish`, `idx`, `source`, `stale`, `age_bucket` | 时间提示曝光与入口差异 |
+| `resume_offer_shown`（本轮扩展） | Tab/语音进入烹饪展示续做提示 | `dish`, `idx`, `source`, `stale`, `age_bucket` | 时间提示曝光与入口差异 |
 | `resume_status_query`（本轮扩展） | 用户问「上次做到哪」 | `has_offer`, `cooking`, `stale`, `age_bucket` | 记忆可发现性与时间信号触达 |
 | `resume_continue`（本轮扩展） | 用户说继续做/接着做/继续刚才的 | `ok`, `dish`, `idx`, `total`, `timer_rearmed`, `conflict`, `stale`, `age_bucket`, `reason` | 时间感知续做确认率；stale 后恢复成功/失败原因 |
 | `resume_restart` / `resume_dismissed`（沿用） | 从头开始 / 不继续了 | 同第六轮 | 时间提示后的用户控制分布（重来/放弃是否上升） |
@@ -144,11 +144,11 @@
 ## 本轮验证
 
 - 新测试：`tests/test_cro_sota_temporal_round7.py` → **12 passed**（0.81s）。
-  - 覆盖：年龄桶边界（0/59/60/3599/3600/86399/86400/3天）与 stale 24h 阈值；`cook_saved_at` 不被偏好变更/重复保存刷新且旧文件回退 `saved_at`；时钟回拨/NaN/脏 now/保存时间缺失/非法/未来/负值 → unknown+stale 不算负数；fresh/stale/unknown 的 Offer/Status/Voice 文案与状态栏 ≤44 字符；VoiceFlow fresh 查询/恢复带年龄与计时重挂；VoiceFlow stale 提醒后仍恢复且计时从确认时刻计满；VoiceFlow unknown 诚实可恢复；UI 跨重启 stale 的 `resume_loaded` / `resume_status_query` / `resume_continue` / `cook/resume` 审计字段与计时 running；UI 改偏好保留旧 `cook_saved_at` 且重复查询不刷 `resume_saved`；UI fresh 重启不带假 stale；Tab 切菜谱 `resume_offer_shown` 带 stale/age_bucket 且不自动开做。
+  - 覆盖：年龄桶边界（0/59/60/3599/3600/86399/86400/3天）与 stale 24h 阈值；`cook_saved_at` 不被偏好变更/重复保存刷新且旧文件回退 `saved_at`；时钟回拨/NaN/脏 now/保存时间缺失/非法/未来/负值 → unknown+stale 不算负数；fresh/stale/unknown 的 Offer/Status/Voice 文案与状态栏 ≤44 字符；VoiceFlow fresh 查询/恢复带年龄与计时重挂；VoiceFlow stale 提醒后仍恢复且计时从确认时刻计满；VoiceFlow unknown 诚实可恢复；UI 跨重启 stale 的 `resume_loaded` / `resume_status_query` / `resume_continue` / `cook/resume` 审计字段与计时 running；UI 改偏好保留旧 `cook_saved_at` 且重复查询不刷 `resume_saved`；UI fresh 重启不带假 stale；Tab 切烹饪 `resume_offer_shown` 带 stale/age_bucket 且不自动开做。
 - 第六轮回归：`tests/test_cro_sota_continuity_round6.py` → **63 passed**（1.17s）。
 - 全量默认 mimic 回归：`/opt/homebrew/opt/python@3.12/bin/python3.12 -m pytest tests/ -q` → **1662 passed, 35 skipped**（2026-12-22，130.47s）。自动复用已在运行的本地 vlm（MiniCPM-V :8081），voice 按需拉起后自动释放；本轮用例纯单测、不调用远端模型。
 
 ## 下一步（7 天 / 30 天）
 
-- **7 天**：在模拟器/板端走「做菜 → 强制退出 → 改系统时间 +24h/回拨 → 重启 → 菜谱页看约X前与先确认 → 上次做到哪 → 继续做（计时按现在重计）→ 先改忌口再查询（旧进度不变新鲜）→ 从头开始/不继续了」并核对 `ui_events.jsonl` / `audit.jsonl` / `resume.json`；补 `stale_confirm_resolved` 埋点与板端 RTC 掉电行为实测（记录 unknown 实际发生率）；检查提示文案在 640×480 状态栏截断与 TTS 长度是否舒适。
+- **7 天**：在模拟器/板端走「做菜 → 强制退出 → 改系统时间 +24h/回拨 → 重启 → 烹饪页看约X前与先确认 → 上次做到哪 → 继续做（计时按现在重计）→ 先改忌口再查询（旧进度不变新鲜）→ 从头开始/不继续了」并核对 `ui_events.jsonl` / `audit.jsonl` / `resume.json`；补 `stale_confirm_resolved` 埋点与板端 RTC 掉电行为实测（记录 unknown 实际发生率）；检查提示文案在 640×480 状态栏截断与 TTS 长度是否舒适。
 - **30 天**：在真实样本上比较 12h / 24h / 48h stale 阈值对「续做后完成率 vs 放弃率」的影响（顺序上线，避免小样本 A/B 偷看）；评估把「上次保存时间不对」的时钟异常上报本机健康事件（只存天数/布尔，不上传内容）；结合本轮 `stale` / `age_bucket` 与第五、六轮补齐 `L_CRO` 的真实基线（仍坚持无数据不编造）。

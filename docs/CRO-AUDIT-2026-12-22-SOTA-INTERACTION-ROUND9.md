@@ -68,7 +68,7 @@
 | L0 口令语义 | `kitchen/interaction.py:305-450` | 时长解析（中文/阿拉伯/两分半/1分30秒/半分钟/自然从句）；模糊集合；30 分钟上限标记；否定/裸词边界 | 纯 Python，无硬件/网络依赖 |
 | L0 计时内核 | `kitchen/cooking.py:713-714,786-792,811,877-878,925-929,958-959,1015-1016,1250-1395,1397,1459,1502,1570,1667,1702,1724-1728` | 有效时长 `_timer_sec`；运行/暂停/已响/未挂锚/无计时五分支；snooze override；临时计时；next/switch/undo/rearm/start 清理；不持久化 | `CookSession` 返回 dict + voice/screen sinks |
 | L1 语音编排 | `kitchen/voice_flow.py:396,1063-1086` | classify_intent 纳入 cook_cmd；未开做诚实说明；做菜中透传 `cook.handle` | VoiceFlow 返回 dict + 语音 |
-| L2 板端外显/调度 | `kitchen/board_ui.py:893,2744,3549-3578,3612-3665` | 事件/审计/状态栏/计时 chip 复用；未开做诚实事件；主循环 tick 继续只依赖 CookSession | 菜谱页计时 chip、状态栏、TTS、`ui_events.jsonl`、`audit.jsonl` |
+| L2 板端外显/调度 | `kitchen/board_ui.py:893,2744,3549-3578,3612-3665` | 事件/审计/状态栏/计时 chip 复用；未开做诚实事件；主循环 tick 继续只依赖 CookSession | 烹饪页计时 chip、状态栏、TTS、`ui_events.jsonl`、`audit.jsonl` |
 | L3 外部触点 | 不新增页面/不替换硬件链路 | 沿用既有 TTS/屏幕/巡检边界；不改安全状态机与硬件契约 | — |
 
 ## 漏斗快照
@@ -78,7 +78,7 @@
 | 到达 / 做菜中 | 用户能否在计时运行中顺延 | 未知；内核覆盖 300s 跑到 100s 加 60s 后 359.9s 不响、360s 响一次（E2） | `cooking.py:1250`；`test_running_extend_extends_deadline_and_fires_once` | 旧版无加时入口，用户只能干等 |
 | Activation / 响后 snooze | 闹钟响后说「再等2分钟」能否再响一次 | 未知；内核覆盖 fired/due/idle 三态 snooze（E2） | `cooking.py:1360-1392`；`test_fired_timer_snooze_waits_again_and_voice_uses_extended_duration`；`test_due_timer_not_yet_ticked_snooze_restarts_from_now` | 旧版响后无 snooze，用户可能直接忽略或重来 |
 | 系统时序 / 暂停中加时 | 暂停中加时是否保持暂停且恢复后按加长剩余走 | 未知；覆盖暂停 50s 加 30s → 冻结 280s，700s 恢复后 979.9s 不响、980s 响（E2） | `cooking.py:1317-1345`；`test_paused_extend_keeps_paused_and_resume_uses_extended_remaining` | 若加时偷偷恢复计时会误响；若恢复按原始总时长会早响 |
-| 厨房时序 / 无计时步骤 | 本步原本没计时能否临时计 N 秒且不改菜谱 | 未知；覆盖无计时凉菜临时计时 120s，到点播报「临时加时…」，原模板 timers 仍为空（E2） | `cooking.py:1292-1316`；`test_ad_hoc_timer_on_step_without_timer` | 旧版无计时步骤没有入口；若写回菜谱会污染共享数据 |
+| 厨房时序 / 无计时步骤 | 本步原本没计时能否临时计 N 秒且不改菜谱 | 未知；覆盖无计时凉菜临时计时 120s，到点播报「临时加时…」，原模板 timers 仍为空（E2） | `cooking.py:1292-1316`；`test_ad_hoc_timer_on_step_without_timer` | 旧版无计时步骤没有入口；若写回烹饪会污染共享数据 |
 | 状态诚实 / 异常 | 模糊/超长/非法/未开始/完成是否不瞎改状态 | 未知；内核与 VoiceFlow 覆盖 need_duration / too_long / invalid / not_started / done（E2） | `cooking.py:1265-1290`；`test_vague_extend_only_clarifies_without_touching_timer`；`test_too_long_and_invalid_extend_are_rejected_honestly`；`test_not_started_and_done_extend_are_rejected` | 默认猜时长/静默截断会破坏闹钟可信度 |
 | 安全边界 / 旧语义 | 裸暂停/继续/我回来了是否不漂移；否定是否不反着执行 | 未知；参数化与 VoiceFlow 测试覆盖 stop/next/safety/negated（E2） | `interaction.py:413-450`；`cooking.py:1667`；`test_extend_negation_and_old_semantics_untouched` | 宽匹配「等」会劫持停播/下一步/安全唤醒；否定反执行会误加时 |
 | 跨重启 / 切步 | 本轮加时是否不持久化、重做是否按原始时长 | 未知；快照/next/switch/undo/rearm 测试覆盖（E2） | `cooking.py:925-929,958-959,1015-1016`；`test_extend_state_not_persisted_in_snapshot`；`test_switch_and_undo_reenter_with_original_duration` | 继承旧加时会让重做/续做多等；持久化会猜状态 |
@@ -100,14 +100,14 @@
 
 ## IA 与主页面检查
 
-- **首屏 5 秒定位**：不新增页面/弹窗/按钮；菜谱页计时 chip 原位置继续显示「计时 m:ss / 已暂停 m:ss / 计时到点」，状态栏与 TTS 同步说明加时/暂停/继续口令，主 CTA「下一步/结束」不增设。
-- **核心入口首屏可见**：菜谱页布局、食材池、按钮不变；语音口令是唯一新增入口（与既有下一步/重复/暂停计时同级），不增加触控负担。
+- **首屏 5 秒定位**：不新增页面/弹窗/按钮；烹饪页计时 chip 原位置继续显示「计时 m:ss / 已暂停 m:ss / 计时到点」，状态栏与 TTS 同步说明加时/暂停/继续口令，主 CTA「下一步/结束」不增设。
+- **核心入口首屏可见**：烹饪页布局、食材池、按钮不变；语音口令是唯一新增入口（与既有下一步/重复/暂停计时同级），不增加触控负担。
 - **命名 / 分类 / 层级**：口令统一收口 `interaction.parse_timer_extend_request`，避免在 VoiceFlow/UI 各写一套正则；计时有效时长统一 `_timer_sec`，UI 标签与状态/进度/tick 播报共用同一有效剩余。
 - **排序/推荐/回访入口**：加时/snooze 不改推荐、不改食材池、不改 `resume.json`；续做仍不自动开做；加时后仍由 CookSession 唯一时钟驱动 tick。
 - **约束与边界**：
   - 不加时猜测默认值：模糊时长只追问「要再等多久？」；
   - 不无限加时：一次 >30 分钟诚实拒绝，不偷偷截断成 30 分钟；
-  - 不写回菜谱：无计时步骤的临时计时仅会话内有效，`NO_TIMER_DISH["timers"]` 与 `cook.dish.get("timers")` 不变；
+  - 不写回烹饪：无计时步骤的临时计时仅会话内有效，`NO_TIMER_DISH["timers"]` 与 `cook.dish.get("timers")` 不变；
   - 不持久化本轮加时：`to_dict` 不写 `_extra_sec` / `_timer_override`；重启恢复 idle，续做后按原始时长计满；
   - 不继承旧加时：下一步、切回、撤销、rearm、start 清目标/后续步加时覆盖；
   - 不抢旧语义：裸暂停/继续/我回来了保持 stop/next/safety；否定句回「计时先不动」；
@@ -121,7 +121,7 @@
 | P1 | 计时运行中/闹钟响后没有「再等一会儿/加时」入口，用户只能干等、忽略或重来 | 旧版 `CookSession` 无 extend；`test_running_extend_extends_deadline_and_fires_once`、`test_fired_timer_snooze_waits_again_and_voice_uses_extended_duration`、`test_due_timer_not_yet_ticked_snooze_restarts_from_now` | E2 | 厨房里时间经常需要顺延；响后 snooze 是用户熟悉的闹钟心智 | 运行中顺延截止时刻；响后/过点从此刻重新计 N 秒并清 `_fired`；未挂锚按 N 秒启动；tick 使用有效秒数播报 | 加时意图成功执行率；加时后到点准确率 | 模糊不猜；>30 分钟拒绝；旧闹钟不补响 | `test_running_extend_extends_deadline_and_fires_once`、`test_fired_timer_snooze_waits_again_and_voice_uses_extended_duration`、`test_idle_timer_after_restore_arms_with_extend_duration` |
 | P1 | 暂停中加时若偷偷恢复或恢复后按旧剩余会在错误时刻响；无计时步骤缺少临时计时入口 | `cooking.py:1317-1345,1292-1316`；`test_paused_extend_keeps_paused_and_resume_uses_extended_remaining`、`test_ad_hoc_timer_on_step_without_timer` | E2 | 暂停中用户只想把剩余时间加长，恢复时机由自己说「继续计时」决定 | 暂停中 `_paused += add` 且保持 paused；stale 暂停追加火候提醒；恢复按加长剩余走；无计时步追加会话级临时计时不改菜谱；到点播报「临时加时」 | 暂停中加时后恢复成功率；临时计时到点率 | 暂停期间 tick 仍不响；临时计时不持久化、不污染共享菜谱 | `test_paused_extend_keeps_paused_and_resume_uses_extended_remaining`、`test_paused_extend_with_long_pause_adds_stale_reminder`、`test_ad_hoc_timer_on_step_without_timer` |
 | P1 | 模糊时长不能替用户猜默认值；超长不能偷偷截断；否定句不能反着执行、宽匹配不能抢旧语义 | `interaction.py:413-450`；`test_vague_extend_only_clarifies_without_touching_timer`、`test_too_long_and_invalid_extend_are_rejected_honestly`、`test_extend_negation_and_old_semantics_untouched` | E2 | 语音 Agent 的可信度来自可预期：用户没说多久就追问、说太久就拒绝、说「不要加时」就不加 | vague 仅澄清；>1800s 回「一次最多加30分钟；想再久可以分两次说」；否定 `negated` 且回「计时先不动」；裸暂停/继续/我回来了保持旧语义 | 模糊澄清完成率；旧语义误伤率 = 0 | 不改变 stop/next/safety 现有测试；不误伤名称含「计时」的名词 | `test_vague_extend_only_clarifies_without_touching_timer`、`test_too_long_and_invalid_extend_are_rejected_honestly`、`test_extend_negation_and_old_semantics_untouched` |
-| P2 | 加时/临时计时若持久化或被下一步/切步/重做继承，会让用户多等或污染共享菜谱 | `cooking.py:925-929,958-959,1015-1016,811`；`test_next_does_not_carry_extend_to_following_step`、`test_switch_and_undo_reenter_with_original_duration`、`test_rearm_clears_snooze_override_and_extra`、`test_extend_state_not_persisted_in_snapshot` | E2 | 重做/重启应按菜谱原始时长计满；本轮临时调整不应成为新默认 | `to_dict` 不写 extra/override；next/switch/undo/rearm/start 清旧加时；临时计时不写回菜谱；快照恢复 idle，续做按原始时长 | 重做/重启后时长错误率 = 0 | 旧 `resume.json` 兼容；未开做/完成不崩溃 | `test_next_does_not_carry_extend_to_following_step`、`test_switch_and_undo_reenter_with_original_duration`、`test_rearm_clears_snooze_override_and_extra`、`test_extend_state_not_persisted_in_snapshot` |
+| P2 | 加时/临时计时若持久化或被下一步/切步/重做继承，会让用户多等或污染共享菜谱 | `cooking.py:925-929,958-959,1015-1016,811`；`test_next_does_not_carry_extend_to_following_step`、`test_switch_and_undo_reenter_with_original_duration`、`test_rearm_clears_snooze_override_and_extra`、`test_extend_state_not_persisted_in_snapshot` | E2 | 重做/重启应按菜谱原始时长计满；本轮临时调整不应成为新默认 | `to_dict` 不写 extra/override；next/switch/undo/rearm/start 清旧加时；临时计时不写回烹饪；快照恢复 idle，续做按原始时长 | 重做/重启后时长错误率 = 0 | 旧 `resume.json` 兼容；未开做/完成不崩溃 | `test_next_does_not_carry_extend_to_following_step`、`test_switch_and_undo_reenter_with_original_duration`、`test_rearm_clears_snooze_override_and_extra`、`test_extend_state_not_persisted_in_snapshot` |
 | P2 | 加时缺少屏上事件与可复核数据，无法验证用户是否发现入口、是否成功加时 | `board_ui.py:3549-3578,3612-3665`；`test_ui_extend_running_paused_events_and_audit`、`test_ui_extend_ad_hoc_no_timer_step_event_and_audit` | E2 | 只靠语音会漏掉嘈杂厨房；事件与审计是算条件成功率的基础 | `cook_timer_extend` 事件 + `cook/timer_extend` 审计带 `added_sec`/`remaining`/`reason`/`ad_hoc`；未开做 `ok=False, reason=not_cooking`；状态栏/计时 chip 复用既有屏显 | 加时事件后到点完成率 | 事件不记原始音频；审计失败不拖垮 UI；同短语 1.2s 内防抖不重复加时 | `test_ui_extend_running_paused_events_and_audit`、`test_ui_extend_ad_hoc_no_timer_step_event_and_audit`、`test_ui_extend_not_cooking_is_honest` |
 
 ## 数据质量与实验有效性
@@ -141,7 +141,7 @@
   - 加时/snooze 只调整设备软件计时，不连接灶火/电磁炉/烤箱硬件，不声称自动关火或保证食品安全；
   - 30 分钟是一次加时上限（1800s），不是食品安全阈值；超过则诚实拒绝，让用户分两次说；
   - 模糊时长只澄清，不默认 1 分钟/2 分钟；「等一下」现归入模糊加时澄清（会追问时长），这是有意的语义扩展；
-  - 无计时步骤的临时计时只追加到当前 `CookSession.timers`，不写回菜谱模板、不写入快照；会话结束/重启即消失；
+  - 无计时步骤的临时计时只追加到当前 `CookSession.timers`，不写回烹饪模板、不写入快照；会话结束/重启即消失；
   - 加时/snooze 覆盖只在本轮会话有效，next/switch/undo/rearm/start 及重启后按原始菜谱时长重新计满；
   - 多计时器配置在同一步共用同一 `at` 的既有 `_fired:set[int]` 模型未改（当前菜谱数据每步至多一个主计时）；
   - 未改变真实声学/AEC/语音硬件契约，不宣称麦克风识别率或板端真实响应延迟提升。
