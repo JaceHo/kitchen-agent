@@ -694,8 +694,12 @@ class PhotoInbox:
                     continue
                 if h in consumed:
                     continue
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    size = 0
                 rows.append({"ts": round(mt, 3), "sha256": h,
-                             "name": p.name, "photo": p.name})
+                             "name": p.name, "photo": p.name, "bytes": size})
             rows.sort(key=lambda r: r["ts"], reverse=True)
             return rows[: _safe_limit(limit, default=12)]
 
@@ -725,17 +729,85 @@ class PhotoInbox:
 
     def history(self, limit: int = 30) -> list[dict]:
         """只读回看：最近消费的图片（时间/哈希/可访问文件名），缩略图走 /photo。"""
+        deleted = self._deleted_names()
         rows = []
         for rec in _read_dicts(self.consumed_path):
             h = rec.get("sha256")
             h = h.strip() if isinstance(h, str) else ""
             stored = str(rec.get("name", "") or "")  # 落盘时的实际文件名（已含 hash 前缀）
+            if stored and stored in deleted:
+                continue  # 管理台 rm 掉的照片不再出现在历史里
             # 兼容两种账本：新账 name 即 inbox 文件名；旧账可能只有原始名，回退拼前缀
             cand = stored if (stored and (self.inbox_dir / stored).is_file()) else (
                 f"{h[:16]}_{stored}" if h and stored
                 and (self.inbox_dir / f"{h[:16]}_{stored}").is_file() else "")
-            rows.append({"ts": rec.get("ts"), "sha256": h, "name": stored, "photo": cand})
+            try:
+                size = (self.inbox_dir / cand).stat().st_size if cand else 0
+            except OSError:
+                size = 0
+            rows.append({"ts": rec.get("ts"), "sha256": h, "name": stored,
+                         "photo": cand, "bytes": size})
         return rows[::-1][:_safe_limit(limit)]
+
+    def _deleted_names(self) -> set[str]:
+        """管理台删除过的收件箱文件名（留痕事件，不删账本）。"""
+        out: set[str] = set()
+        for e in self._events():
+            if e.get("kind") == "upload_deleted":
+                nm = str(e.get("name") or "").strip()
+                if nm:
+                    out.add(nm)
+        return out
+
+    def detail(self, name: str) -> dict | None:
+        """单张照片详情：文件名、大小、mtime、sha256、是否已并入。"""
+        safe = os.path.basename(str(name or "").replace("\\", "/")).strip()
+        if not safe or safe in (".", "..") or safe != str(name or "").strip():
+            return None
+        f = self.inbox_dir / safe
+        if (not f.is_file()) or f.suffix.lower() not in VALID_SUFFIX:
+            return None
+        try:
+            data = f.read_bytes()
+            mt = f.stat().st_mtime
+        except OSError:
+            return None
+        h = _sha(data)
+        merged = False
+        for rec in _read_dicts(self.consumed_path):
+            rh = str(rec.get("sha256") or "").strip()
+            rn = str(rec.get("name") or "").strip()
+            if (rh and rh == h) or (rn and rn == safe):
+                merged = True
+                break
+        return {"name": safe, "bytes": len(data), "mtime": round(mt, 3),
+                "ts": round(mt, 3), "sha256": h,
+                "waiting": not merged, "merged": merged}
+
+    def delete(self, name: str) -> dict:
+        """删除收件箱里的一张照片（管理台 rm）：basename 校验 + 留痕事件。
+
+        只删磁盘文件，不改写 consumed.jsonl；history() 会按 upload_deleted 事件
+        过滤掉已删除项，账本仍可审计。
+        """
+        with self._lock:
+            safe = os.path.basename(str(name or "").replace("\\", "/")).strip()
+            if not safe or safe in (".", "..") or safe != str(name or "").strip():
+                return {"ok": False, "reason": "not_found", "message": "照片不存在"}
+            f = self.inbox_dir / safe
+            if (not f.is_file()) or f.suffix.lower() not in VALID_SUFFIX:
+                return {"ok": False, "reason": "not_found", "message": "照片不存在"}
+            try:
+                size = f.stat().st_size
+                f.unlink()
+            except OSError as e:
+                return {"ok": False, "reason": "delete_failed",
+                        "message": f"删除失败：{type(e).__name__}"}
+            _append_jsonl(self.events_path, {
+                "ts": round(time.time(), 3), "kind": "upload_deleted",
+                "name": safe, "bytes": size,
+            })
+            return {"ok": True, "deleted": safe}
 
     # ------------------------------------------------------------ dev HTTP 端点
     def handler(self):

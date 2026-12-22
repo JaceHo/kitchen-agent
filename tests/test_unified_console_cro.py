@@ -55,6 +55,17 @@ class _Server:
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode("utf-8"))
 
+    def post_json(self, path, obj, headers=None):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        h = {"Content-Type": "application/json"}
+        h.update(headers or {})
+        req = urllib.request.Request(self.url(path), data=data, headers=h, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
@@ -83,34 +94,45 @@ def test_unified_single_page_capture_ipa_and_brand_harmony(tmp_path):
         assert 'id="quickCapture" href="/capture"' in html
         assert "8765" not in html  # 页面不再指向第二个端口/第二套链接
 
-        # IA：6 个任务入口、固定顺序、拍照入本 Tab 与深链自动选中
+        # IA：5 个任务入口；「拍照入本」不再单独占 Tab，归到「菜谱与食材」里的家里的食材本
         tabs = re.findall(r'<button class="tab-btn[^"]*" data-tab="([^"]+)"[^>]*>([^<]+)</button>', html)
         assert tabs == [
             ("dashboard", "今日看板"),
-            ("capture", "拍照入本"),
             ("recipes", "菜谱与食材"),
             ("presets", "场景预设"),
             ("notify", "通知与硬件"),
             ("sim", "模拟灶灵"),
         ]
-        assert 'id="tab-capture"' in html
-        assert "function initialTab()" in html and "if(p === '/capture') return 'capture';" in html
+        assert 'data-tab="capture"' not in html
+        assert 'id="tab-capture"' not in html
+        assert 'id="pantryPanel"' in html and 'id="tab-recipes"' in html
+        recipes_part = html[html.index('id="tab-recipes"'):html.index('id="tab-notify"')]
+        for needle in ("家里的食材本", "拍照入本", "pantryList", "pantryInput", "pantrySuggest", "photoDetail"):
+            assert needle in recipes_part, needle
+        # 深链 /capture 仍打开同一页，但落到「菜谱与食材」并聚焦家里的食材本
+        assert "function initialTab()" in html and "if(p === '/capture') return 'recipes';" in html
+        assert "function focusPantry(" in html and "focusPantry(true)" in html
         assert "history.replaceState(null, '', tabUrl(name))" in html
-        assert "_quickCap.href = tabUrl('capture')" in html
+        assert "_quickCap.href = captureUrl()" in html
         assert "copyCaptureLink" in html and "captureUrl()" in html
         assert "/capture" in html and "'/capture'" in html
 
-        # 拍照入本复用统一站鉴权/同源 API，并保持与 App 一致的家庭语言
+        # 统一站鉴权/同源 API + PC/手机管理能力（食材本 CRUD、照片详情/删除、常见食材点选）
         assert 'type="file" accept="image/*" capture="environment"' in html
         assert "/api/photo/upload" in html and "/api/photo/status" in html
         assert "/api/photo/history" in html and "/api/photo/photo/" in html
+        assert "/api/photo/detail" in html and "/api/photo/delete" in html
+        assert "/api/pantry" in html and "/api/pantry/items" in html
+        assert "/api/pantry/update" in html and "/api/pantry/remove" in html
         for phrase in (
             "同一个地址，不用另开端口或口令",
             "家里的食材本",
             "回到灶灵屏幕点「收补图」",
-            "拍冰箱 / 橱柜",
+            "再选一张（冰箱 / 橱柜）",
             "已经记进食材本的照片",
             "技术计数（排障用）",
+            "加入食材本",
+            "复制手机上传链接",
         ):
             assert phrase in html, phrase
         assert "X-Console-Token" in html
@@ -119,10 +141,10 @@ def test_unified_single_page_capture_ipa_and_brand_harmony(tmp_path):
 
         # CRO 触及：主 CTA 层级、空数据下一步、触控热区（≥44px）与 aria
         assert "先拍一张补食材" in html and "去模拟灶灵体验" in html
-        assert "if(quick) quick.style.display = (name === 'capture') ? 'none' : '';" in html
         assert ".tab-btn{min-height:44px}" in html
         assert 'aria-label="打开手机补拍页"' in html
         assert 'aria-selected="true"' in html
+        assert "aria-label=\"家里的食材本管理\"" in html
     finally:
         srv.close()
 
@@ -214,6 +236,66 @@ def test_unified_site_token_covers_pages_photo_and_upload(tmp_path):
         # 旧 8765 X-Token 不是新统一站的通行证
         st, _, _ = srv.get("/api/photo/status", headers={"X-Token": "camai0defefa2"})
         assert st == 401
+    finally:
+        srv.close()
+
+
+def test_pantry_crud_and_photo_detail_delete_management(tmp_path):
+    srv = _Server(tmp_path, now_fn=lambda: 1766380000.0)
+    try:
+        # 食材本初始为空
+        st, _, body = srv.get("/api/pantry")
+        assert st == 200 and json.loads(body)["count"] == 0
+
+        # 手动加入：别名归一（番茄→西红柿）、逗号多值、去重
+        st, out = srv.post_json("/api/pantry/items", {"names": "番茄，鸡蛋、西红柿", "source": "manual"})
+        assert st == 200 and out["ok"] is True
+        assert out["added"] == ["西红柿", "鸡蛋"]
+        assert out["count"] == 2
+        st, _, body = srv.get("/api/pantry")
+        p = json.loads(body)
+        assert [x["name"] for x in p["items"]] == ["西红柿", "鸡蛋"]
+        assert p["items"][0]["source"] == "manual"
+        # 持久化文件写成在 data_dir/pantry.json（不另造平行库）
+        assert (tmp_path / "pantry.json").is_file()
+
+        # 更新备注
+        st, out = srv.post_json("/api/pantry/update", {"name": "西红柿", "note": "还剩 2 个"})
+        assert st == 200 and out["item"]["note"] == "还剩 2 个"
+        # 列表新增支持自由文本（数组元素里的中文逗号/顿号也要拆分）
+        st, out = srv.post_json("/api/pantry/items", {"names": ["土豆、青椒"]})
+        assert st == 200 and out["added"] == ["土豆", "青椒"]
+        # 移除
+        st, out = srv.post_json("/api/pantry/remove", {"name": "鸡蛋"})
+        assert st == 200 and out["removed"] == "鸡蛋" and out["count"] == 3
+        st, out = srv.post_json("/api/pantry/remove", {"name": "鸡蛋"})
+        assert st == 404 and out["ok"] is False
+
+        # 照片：上传 → 详情（待收） → 并入 → 历史 → 删除（历史同步消失）
+        img = _jpeg_bytes(color=(20, 120, 220))
+        st, up = srv.post_raw("/api/photo/upload?name=counter.jpg", img)
+        assert st == 200 and up["ok"] is True
+        photo = Path(up["path"]).name
+        st, _, body = srv.get("/api/photo/detail?name=" + urllib.parse.quote(photo))
+        det = json.loads(body)
+        assert st == 200 and det["waiting"] is True and det["merged"] is False
+        assert det["bytes"] == len(img) and len(det["sha256"]) == 64
+        assert srv.app.photo_inbox.collect(prepare=False)
+        st, _, body = srv.get("/api/photo/history")
+        rows = json.loads(body)["rows"]
+        assert len(rows) == 1 and rows[0]["photo"] == photo and rows[0]["bytes"] == len(img)
+        st, _, body = srv.get("/api/photo/detail?name=" + urllib.parse.quote(photo))
+        assert json.loads(body)["merged"] is True
+        st, out = srv.post_json("/api/photo/delete", {"name": photo})
+        assert st == 200 and out["ok"] is True
+        assert not (tmp_path / "photo_inbox" / "inbox" / photo).exists()
+        st, _, body = srv.get("/api/photo/history")
+        assert json.loads(body)["rows"] == []
+        st, _, _ = srv.get("/api/photo/detail?name=" + urllib.parse.quote(photo))
+        assert st == 404
+        # 删除不存在的/穿越路径一律 404
+        st, out = srv.post_json("/api/photo/delete", {"name": "../audit.jsonl"})
+        assert st == 404 and out["ok"] is False
     finally:
         srv.close()
 

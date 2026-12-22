@@ -199,11 +199,11 @@ python3 scripts/console.py --lan --port 8770 --data-dir data
 # 手机补拍直达（同一页面、同一端口）：http://<跑服务那台机器的局域网IP>:8770/capture
 # 页面里「拍冰箱 / 橱柜」→「上传照片」→ 看到"上传成功"即可回灶灵屏幕点「收补图」
 ```
-统一站由 `kitchen/console.py` 内嵌「拍照入本」Tab，JS 把图片 raw POST 到 `POST /api/photo/upload?name=...`（兼容 `/upload` 别名），
+统一站把「拍照入本」收进 `kitchen/console.py` 的「菜谱与食材 → 家里的食材本」管理区（不再单独占 Tab），JS 把图片 raw POST 到 `POST /api/photo/upload?name=...`（兼容 `/upload` 别名），
 后端直接复用 `PhotoInbox.receive` 验图/去重/落盘，与板端 CPM Harness 工具写同一目录完全同构。上传失败显示**中文原因**
 （空图/太大/格式不对分别提示），不会只甩英文 `bad_image`；超大包先读完再回 413，不会掐断手机连接。
 
-**页面三个只读区**（统一站「拍照入本」Tab，无需另开 App）：
+**页面状态与管理区**（统一站「菜谱与食材 → 家里的食材本」，无需另开 App；支持 PC 选图、手机链接上传，以及食材本增删改备注 / 照片详情与删除）：
 - 状态行：请求/收到/重复/拒绝/合并计数，取自 `GET /api/photo/status`；
 - 历史回看：最近 30 张**已被消费的补拍图**（自己上传、设备收编）缩略图 + 时间，取自 `GET /api/photo/history`（读 `consumed.jsonl`）+ `GET /api/photo/photo/<name>`；**看不到设备固定机位采集的画面——那部分只在板上，手机不展示**；
 - 上传后自动刷新状态与历史。**只读**：手机只写一张图、不写决策——`collect()`（取图→旋正压缩→`inventory_from_photos` 合并→重算推荐）只在设备端；不碰安全状态机、不影响盘点/告警处置。

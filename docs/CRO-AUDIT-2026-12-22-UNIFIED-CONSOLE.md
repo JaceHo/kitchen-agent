@@ -70,3 +70,10 @@
 
 - 先补最小事件：`page_view{page=root|capture, token=0|1}`、`capture_pick{size_bucket}`、`capture_upload{ok|duplicate|error, reason}`、`capture_copy_link`、`dashboard_empty_cta{target}`。只记事件元数据，不记图片内容、不新增公网请求。
 - 稳定分流才做 A/B（例如 `/` 默认落地看板 vs 手机 UA 默认落地拍照）；小样本只做前后分阶段对比，不宣称统计显著；主指标 `capture_upload_success / capture_open`，护栏：管理台错误率、401 率、上传拒绝率、重复率、移动端横向溢出。
+
+## 2026-12-23 迭代补充：拍照入本并入「菜谱与食材」
+
+- **IA 收敛**：顶部由 5 个任务入口组成——`今日看板 → 菜谱与食材 → 场景预设 → 通知与硬件 → 模拟灶灵`；「拍照入本」不再单独占 Tab，收进「菜谱与食材 → 家里的食材本」管理区，`/capture` 深链落到该 Tab 并聚焦管理区。
+- **管理能力**：PC 本地可直接维护食材本（手动输入/逗号多值/别名归一/去重、常见食材池点选、详情改备注、移除）并选择本地图片上传；手机同一链接拍照上传；照片待收/历史支持详情（大小/时间/SHA-256/状态）、大图、删除；手机端 760px 以下拍照入本列排到最前。
+- **新增数据/接口**：`data_dir/pantry.json`（原子写）+ `/api/pantry`、`/api/pantry/items`、`/api/pantry/update`、`/api/pantry/remove`；`/api/photo/detail`、`/api/photo/delete`（删除写 `upload_deleted` 留痕事件，不改写 `consumed.jsonl`，历史自动过滤）。
+- **验证**：全量 pytest **1810 passed, 53 skipped**；`claims_lint.py` PASS；板端 `--apply` 部署后 `/`、`/capture`、`/api/pantry`、`/api/photo/health`、`/api/dashboard` 均 200；页面 5 个 Tab 且 `pantryPanel` 位于 `tab-recipes` 内；390×844 `/capture` 聚焦管理区、拍照列在食材清单之前、无横向溢出（bodyW=390）。

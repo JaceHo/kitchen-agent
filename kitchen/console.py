@@ -2,8 +2,9 @@
 """灶灵 ZaoLing 统一家庭站：单文件 HTML + Python 标准库 HTTP 服务。
 
 一个端口（默认 8770）、一个入口、一套鉴权与品牌：
-  今日看板 · 拍照入本 · 菜谱与食材 · 场景预设 · 通知与硬件 · 模拟灶灵
-  `/` 是管理台；`/capture` 是同一个页面的手机补拍视图（同一站点、同一 `--token`）。
+  今日看板 · 菜谱与食材（内含「家里的食材本」与拍照入本） · 场景预设 · 通知与硬件 · 模拟灶灵
+  `/` 是管理台；`/capture` 是同一页面直达「菜谱与食材 → 家里的食材本」的补拍视图
+  （同一站点、同一 `--token`，拍照入本不再单独占一个 Tab）。
 
 设计纪律：
 - HTTP 只用标准库（http.server / json / csv / mimetypes），不新增 Flask/前端构建依赖；
@@ -70,6 +71,16 @@ RISK_LABELS = {"safe": "安全", "warn": "留意", "danger": "危险", "unknown"
 
 def _now(now_fn=None) -> float:
     return float(now_fn() if callable(now_fn) else time.time())
+
+
+def _safe_float(raw, default: float = 0.0) -> float:
+    if isinstance(raw, bool):
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return v if math.isfinite(v) else default
 
 
 def _day_bounds(now: float) -> tuple[float, float, str]:
@@ -436,6 +447,7 @@ class ConsoleApp:
         self._recipes_cache: list[dict] | None = None
         self._photo_inbox = photo_inbox
         self._photo_inbox_lock = threading.Lock()
+        self._pantry_lock = threading.Lock()
         self.simulator = Simulator(self)
 
     @property
@@ -451,6 +463,140 @@ class ConsoleApp:
                     from kitchen.photo_inbox import PhotoInbox
                     self._photo_inbox = PhotoInbox(self.data_dir / "photo_inbox", token="")
         return self._photo_inbox
+
+    # ------------------------------------------------------------ 家里的食材本
+    def pantry_path(self) -> Path:
+        return self.data_dir / "pantry.json"
+
+    @staticmethod
+    def _pantry_norm(raw) -> str:
+        """食材名归一：去空白/别名归一（西红柿/番茄），未知名字保留原文，限长 40。"""
+        if raw is None:
+            return ""
+        name = str(raw).strip()
+        if not name:
+            return ""
+        try:
+            from kitchen import cooking
+            norm = cooking.merge_inventory([name])
+            if norm:
+                name = norm[0]
+        except Exception:  # noqa: BLE001 — 纯展示/管理，归一失败仍保留原文
+            pass
+        return name[:40].strip()
+
+    def _read_pantry(self) -> dict:
+        raw = _read_json(self.pantry_path()) or {}
+        items: list[dict] = []
+        seen: set[str] = set()
+        for it in (raw.get("items") or []) if isinstance(raw, dict) else []:
+            if not isinstance(it, dict):
+                continue
+            name = self._pantry_norm(it.get("name"))
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            items.append({
+                "name": name,
+                "source": str(it.get("source") or "manual")[:20],
+                "note": str(it.get("note") or "")[:160],
+                "added_at": _safe_float(it.get("added_at"), 0.0),
+                "updated_at": _safe_float(it.get("updated_at"), 0.0),
+            })
+        return {"version": 1, "items": items,
+                "updated_at": _safe_float(raw.get("updated_at"), 0.0) if isinstance(raw, dict) else 0.0}
+
+    def _write_pantry(self, data: dict) -> None:
+        path = self.pantry_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def pantry_payload(self) -> dict:
+        with self._pantry_lock:
+            data = self._read_pantry()
+        items = data["items"]
+        sources = sorted({str(x.get("source") or "manual") for x in items})
+        return {"ok": True, "items": items, "count": len(items),
+                "sources": sources, "updated_at": data.get("updated_at", 0.0),
+                "note": "管理台本地食材本（data/pantry.json）；可手动添加、从常见食材池点选或把手机补拍图导入后维护。"}
+
+    def pantry_add(self, names, *, source: str = "manual", note: str = "") -> dict:
+        if isinstance(names, str):
+            raw_items = [names]
+        elif isinstance(names, (list, tuple, set)):
+            raw_items = [x for x in names if x is not None]
+        else:
+            raw_items = []
+        raw_names = [part for item in raw_items
+                     for part in str(item).replace("，", ",").replace("、", ",").split(",")]
+        clean: list[str] = []
+        for raw in raw_names:
+            nm = self._pantry_norm(raw)
+            if nm and nm not in clean:
+                clean.append(nm)
+        if not clean:
+            return {"ok": False, "error": "请填写食材名称（可用逗号一次添加多个）"}
+        src = str(source or "manual").strip()[:20] or "manual"
+        now = _now(self.now_fn)
+        added: list[str] = []
+        updated: list[str] = []
+        with self._pantry_lock:
+            data = self._read_pantry()
+            by_name = {it["name"]: it for it in data["items"]}
+            for nm in clean:
+                if nm in by_name:
+                    if note:
+                        by_name[nm]["note"] = str(note)[:160]
+                        by_name[nm]["updated_at"] = now
+                    if src and src != by_name[nm].get("source"):
+                        if src not in str(by_name[nm].get("source") or "").split("+"):
+                            by_name[nm]["source"] = (str(by_name[nm].get("source") or "") + "+" + src).strip("+")[:40]
+                    updated.append(nm)
+                else:
+                    it = {"name": nm, "source": src, "note": str(note or "")[:160],
+                          "added_at": now, "updated_at": now}
+                    data["items"].append(it)
+                    by_name[nm] = it
+                    added.append(nm)
+            data["updated_at"] = now
+            self._write_pantry(data)
+        return {"ok": True, "added": added, "updated": updated, "count": len(data["items"])}
+
+    def pantry_remove(self, name: str) -> dict:
+        nm = self._pantry_norm(name)
+        if not nm:
+            return {"ok": False, "error": "缺少食材名称"}
+        with self._pantry_lock:
+            data = self._read_pantry()
+            before = len(data["items"])
+            data["items"] = [it for it in data["items"] if it["name"] != nm]
+            if len(data["items"]) == before:
+                return {"ok": False, "error": f"食材本里没有「{nm}」"}
+            data["updated_at"] = _now(self.now_fn)
+            self._write_pantry(data)
+        return {"ok": True, "removed": nm, "count": len(data["items"])}
+
+    def pantry_update(self, name: str, *, note: str | None = None) -> dict:
+        nm = self._pantry_norm(name)
+        if not nm:
+            return {"ok": False, "error": "缺少食材名称"}
+        with self._pantry_lock:
+            data = self._read_pantry()
+            found = None
+            for it in data["items"]:
+                if it["name"] == nm:
+                    found = it
+                    break
+            if found is None:
+                return {"ok": False, "error": f"食材本里没有「{nm}」"}
+            if note is not None:
+                found["note"] = str(note)[:160]
+            found["updated_at"] = _now(self.now_fn)
+            data["updated_at"] = found["updated_at"]
+            self._write_pantry(data)
+        return {"ok": True, "item": found, "count": len(data["items"])}
 
     # ---- data access ----
     def audit_path(self) -> Path:
@@ -1114,10 +1260,39 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 .status-sub{font-size:13px;color:var(--muted);margin:0}
 .wait-cap{font-size:12px;color:var(--muted);margin:0 0 7px}
 #waitWrap{margin-top:10px}
-#waitRows{display:flex;gap:8px;overflow-x:auto;padding:2px 0}
-#waitRows img{width:64px;height:64px;object-fit:cover;border-radius:9px;background:#0a2523;flex:0 0 auto;cursor:zoom-in;border:2px solid var(--orange)}
-#tab-capture details{margin-top:10px;font-size:12px;color:var(--muted)}
-#tab-capture summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+#waitRows{display:flex;flex-direction:column;gap:8px;padding:2px 0}
+.hist-row img,.hist-ph{width:64px;height:64px;border-radius:9px;object-fit:cover;background:#0a2523;flex:0 0 auto}
+.hist-row img{cursor:zoom-in}
+.hist-body{min-width:0;flex:1}
+.hist-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.hist-actions .btn{min-height:32px;padding:4px 8px;font-size:11.5px}
+.pantry-panel .shot{min-height:104px}
+.pantry-panel .steps{margin-top:10px}
+#pantryPanel details{margin-top:10px;font-size:12px;color:var(--muted)}
+#pantryPanel summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+.pantry-panel{margin-top:18px;scroll-margin-top:12px}
+.pantry-panel h3{font-size:13.5px;margin:12px 0 8px;color:#dff4ef;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.pantry-panel h3 small{font-weight:500;color:var(--muted);font-size:11.5px}
+.pantry-panel .status-main,.pantry-panel .status-sub{margin:2px 0 0}
+.pantry-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+@media (max-width:760px){.pantry-grid{grid-template-columns:1fr}.pantry-panel .pantry-col-capture{order:-1}}
+.pantry-col{min-width:0;background:rgba(7,28,27,.28);border:1px solid var(--line);border-radius:13px;padding:12px}
+.pantry-add{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:9px}
+.pantry-add input{flex:1;min-width:160px;min-height:44px}
+.pantry-add .btn{min-height:44px}
+.pantry-list{display:flex;gap:7px;flex-wrap:wrap;min-height:36px;align-content:flex-start}
+.pantry-item{display:inline-flex;align-items:center;gap:5px;padding:4px 5px 4px 10px;border-radius:99px;background:rgba(53,194,168,.1);border:1px solid rgba(53,194,168,.28);font-size:12.5px;color:#9ee9db;max-width:100%}
+.pantry-item .nm{font-weight:650;word-break:break-all}
+.pantry-item button{border:0;background:transparent;color:var(--muted);cursor:pointer;min-width:30px;min-height:30px;border-radius:99px;font-size:12px;padding:0 6px}
+.pantry-item button:hover{color:#fff;background:rgba(255,255,255,.08)}
+.pantry-item button.rm{color:#ff9aa0}
+.pantry-detail,.photo-detail{margin-top:9px;padding:10px;border:1px solid var(--line2);border-radius:11px;background:rgba(7,28,27,.55);font-size:12.5px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+.pantry-detail b,.photo-detail b{color:var(--text)}
+.pantry-detail input{width:100%;min-height:40px;margin:6px 0}
+.photo-detail img{max-width:100%;max-height:180px;border-radius:9px;display:block;margin-bottom:6px;cursor:zoom-in}
+.photo-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.photo-actions .btn{min-height:34px;padding:5px 9px}
+.pantry-highlight{outline:2px solid var(--orange);outline-offset:3px}
 #hist{display:flex;flex-direction:column;gap:8px}
 .hist-row{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;background:rgba(7,28,27,.5);border:1px solid var(--line)}
 .hist-row img,.hist-ph{width:64px;height:64px;border-radius:9px;object-fit:cover;background:#0a2523;flex:0 0 auto}
@@ -1155,7 +1330,6 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 
   <nav class="tabs" id="tabs" role="tablist" aria-label="灶灵家庭站">
     <button class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">今日看板</button>
-    <button class="tab-btn" data-tab="capture" role="tab" aria-selected="false">拍照入本</button>
     <button class="tab-btn" data-tab="recipes" role="tab" aria-selected="false">菜谱与食材</button>
     <button class="tab-btn" data-tab="presets" role="tab" aria-selected="false">场景预设</button>
     <button class="tab-btn" data-tab="notify" role="tab" aria-selected="false">通知与硬件</button>
@@ -1177,65 +1351,6 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div class="events" id="recentEvents"></div>
   </section>
 
-  <section class="tab" id="tab-capture" role="tabpanel" aria-label="拍照入本">
-    <div class="capture-wrap">
-      <div class="row spread">
-        <h2 class="sec" style="margin:0">拍照入本 <small>手机拍冰箱 / 橱柜，补进灶灵食材本</small></h2>
-        <a class="btn sm ghost" href="/" id="btnBackDash">← 回今日看板</a>
-      </div>
-      <div class="card cap-hero" style="margin-top:10px">
-        <div class="row spread">
-          <div>
-            <b>同一个地址，不用另开端口或口令</b>
-            <p>手机和电脑都打开灶灵家庭站；把下面的链接发到手机，打开就能拍。照片只在家里局域网流转。</p>
-          </div>
-          <button type="button" class="btn sm" onclick="copyCaptureLink(this)">复制手机补拍链接</button>
-        </div>
-        <div class="share-row"><code id="captureLink" aria-label="手机补拍链接">/capture</code></div>
-      </div>
-      <ol class="steps" aria-label="补拍步骤">
-        <li id="s1" class="on"><b>1</b>拍一张</li>
-        <li id="s2"><b>2</b>传给灶灵</li>
-        <li id="s3"><b>3</b>回屏收下</li>
-      </ol>
-      <section class="card" aria-labelledby="shotTitle" style="margin-top:12px">
-        <input id="f" type="file" accept="image/*" capture="environment" onchange="pick(this)">
-        <label for="f" class="shot" id="shot">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.2-1.6h6.6L16.5 6h2A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.3"/></svg>
-          <span class="t" id="shotTitle">拍冰箱 / 橱柜</span>
-          <span class="s">点这里调用相机；桌面端可选图片</span>
-        </label>
-        <div id="prevWrap">
-          <img id="prev" alt="待上传照片预览">
-          <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
-          <button type="button" class="mini" onclick="resetShot()">重选</button>
-        </div>
-        <p class="tip">怎么拍更准：冰箱开门拍整层；橱柜拉开门拍一层，避开反光和手指。</p>
-        <button id="b" class="btn primary cap-upload" onclick="up()" disabled>上传照片</button>
-        <div id="msg" role="status" aria-live="polite"></div>
-        <div id="done" role="status">
-          <div class="hd">✓ 收到啦，谢谢你</div>
-          <p>回到灶灵屏幕点「收补图」，我就把照片记进今天的食材本。</p>
-          <button type="button" id="again" onclick="resetShot()">再拍一张（冰箱 / 橱柜）</button>
-        </div>
-      </section>
-      <section class="card" aria-labelledby="statusTitle">
-        <h2 class="sec" style="margin-top:0" id="statusTitle">家里的食材本 <small id="stBadge"></small></h2>
-        <p class="status-main" id="st">读取中…</p>
-        <p class="status-sub" id="ev">正在读取上传记录…</p>
-        <div id="waitWrap" style="display:none">
-          <p class="wait-cap">这些已经收到啦，等灶灵点「收补图」就记进食材本（点图看大图）：</p>
-          <div id="waitRows"></div>
-        </div>
-        <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
-      </section>
-      <section class="card" aria-labelledby="histTitle">
-        <h2 class="sec" style="margin-top:0" id="histTitle">已经记进食材本的照片 <small>最近 30 张 · 只读</small></h2>
-        <div id="hist"><p class="cap-empty">加载中…</p></div>
-      </section>
-    </div>
-  </section>
-
   <section class="tab" id="tab-presets">
     <div class="row spread">
       <h2 class="sec" style="margin:0">场景预设 <small>一键换家庭：营养成员 / 忌口 / 音色 / 安全宽限 / 休眠</small></h2>
@@ -1249,6 +1364,72 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   <section class="tab" id="tab-recipes">
     <h2 class="sec" style="margin-top:0">菜谱与食材 <small>本地真值库 · 不靠大模型自由发挥步骤</small></h2>
     <div class="grid g3" id="recipeStats"></div>
+    <section class="card pantry-panel" id="pantryPanel" role="region" aria-label="家里的食材本管理">
+      <div class="row spread pantry-head">
+        <div>
+          <h2 class="sec" style="margin:0">家里的食材本 <small id="stBadge"></small></h2>
+          <p class="status-sub" id="st">读取中…</p>
+          <p class="status-sub" id="ev">正在读取上传记录…</p>
+        </div>
+        <div class="row">
+          <button type="button" class="btn sm" onclick="copyCaptureLink(this)">复制手机上传链接</button>
+          <button type="button" class="btn sm ghost" onclick="refreshPantryPanel()">刷新</button>
+        </div>
+      </div>
+      <div class="share-row"><code id="captureLink" aria-label="手机补拍链接">/capture</code></div>
+      <p class="tip">同一个地址，不用另开端口或口令。手机打开上面的链接就能拍；在电脑上也可以直接在右侧「拍照入本」选图上传。照片只在家里局域网流转。</p>
+      <div class="pantry-grid">
+        <div class="pantry-col">
+          <h3>食材本 · 现有食材 <small id="pantryMeta"></small></h3>
+          <div class="pantry-add">
+            <input type="text" id="pantryInput" placeholder="输入食材，如：西红柿、鸡蛋（逗号可一次加多个）" aria-label="添加食材到食材本">
+            <button class="btn primary" id="btnPantryAdd" type="button">加入食材本</button>
+          </div>
+          <div id="pantryList" class="pantry-list"></div>
+          <div id="pantryDetail" class="pantry-detail" hidden></div>
+          <div id="pantrySuggestWrap" hidden>
+            <p class="tip" style="margin-top:10px">点常见食材快速加入：</p>
+            <div class="poolwrap" id="pantrySuggest"></div>
+          </div>
+        </div>
+        <div class="pantry-col pantry-col-capture">
+          <h3>拍照入本 <small>电脑本地导入 / 手机链接上传</small></h3>
+          <ol class="steps" aria-label="补拍步骤">
+            <li id="s1" class="on"><b>1</b>准备照片</li>
+            <li id="s2"><b>2</b>传给灶灵</li>
+            <li id="s3"><b>3</b>回屏收下</li>
+          </ol>
+          <input id="f" type="file" accept="image/*" capture="environment" onchange="pick(this)">
+          <label for="f" class="shot" id="shot">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.2-1.6h6.6L16.5 6h2A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.3"/></svg>
+            <span class="t" id="shotTitle">导入照片 / 调用相机</span>
+            <span class="s">电脑点这里选图；手机可直接拍照</span>
+          </label>
+          <div id="prevWrap">
+            <img id="prev" alt="待上传照片预览">
+            <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
+            <button type="button" class="mini" onclick="resetShot()">重选</button>
+          </div>
+          <p class="tip">怎么拍更准：冰箱开门拍整层；橱柜拉开门拍一层，避开反光和手指。</p>
+          <button id="b" class="btn primary cap-upload" onclick="up()" disabled>上传照片</button>
+          <div id="msg" role="status" aria-live="polite"></div>
+          <div id="done" role="status">
+            <div class="hd">✓ 收到啦，谢谢你</div>
+            <p>回到灶灵屏幕点「收补图」，我就把照片记进今天的食材本。</p>
+            <button type="button" id="again" onclick="resetShot()">再选一张（冰箱 / 橱柜）</button>
+          </div>
+          <div id="waitWrap" style="display:none">
+            <p class="wait-cap">这些已经收到啦，等灶灵点「收补图」就记进食材本（可看详情 / 删除）：</p>
+            <div id="waitRows"></div>
+          </div>
+          <div id="photoDetail" class="photo-detail" hidden></div>
+          <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
+          <h3>已经记进食材本的照片 <small>最近 30 张 · 可查看详情 / 删除</small></h3>
+          <div id="hist"><p class="cap-empty">加载中…</p></div>
+        </div>
+      </div>
+    </section>
+
     <div class="searchrow">
       <input type="text" id="recipeSearch" placeholder="搜菜名 / 食材 / 标签，如：西红柿、鸡蛋、辣">
       <button class="btn primary" id="btnRecipeSearch">搜索</button>
@@ -1256,6 +1437,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div class="recipe-list" id="recipeList"></div>
     <h2 class="sec">食材池 <small id="poolMeta"></small></h2>
     <div class="card"><div class="poolwrap" id="poolWrap"></div></div>
+
   </section>
 
   <section class="tab" id="tab-notify">
@@ -1325,7 +1507,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   <img id="viewerImg" alt="已并入照片大图">
 </div>
 <script>
-const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null, photoinbox:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
+const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, poolNames:[], pantry:null, pantryDetail:null, photoDetail:null, notify:null, sim:null, photoinbox:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
 function token(){ return new URLSearchParams(location.search).get('token') || ''; }
 function apiUrl(path){
   const u = new URL(path, location.origin);
@@ -1335,7 +1517,10 @@ function apiUrl(path){
 function tokenQuery(){ const t = token(); return t ? ('?token=' + encodeURIComponent(t)) : ''; }
 function captureUrl(){ return location.origin + '/capture' + tokenQuery(); }
 function tabUrl(name){
-  return (name === 'capture' ? '/capture' : '/') + tokenQuery();
+  return '/' + tokenQuery();
+}
+function isCapturePath(){
+  try{ return (location.pathname.replace(/\/+$/, '') || '/') === '/capture'; }catch(e){ return false; }
 }
 function esc(v){
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1354,7 +1539,7 @@ async function api(path, opts){
   return data;
 }
 function setTab(name, opts){
-  const allowed = ['dashboard','capture','recipes','presets','notify','sim'];
+  const allowed = ['dashboard','recipes','presets','notify','sim'];
   if(!allowed.includes(name)) name = 'dashboard';
   S.tab = name;
   document.querySelectorAll('.tab-btn').forEach(b => {
@@ -1364,21 +1549,28 @@ function setTab(name, opts){
     if(on && b.scrollIntoView){ try{ b.scrollIntoView({block:'nearest', inline:'center'}); }catch(e){} }
   });
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
-  const quick = document.getElementById('quickCapture');
-  if(quick) quick.style.display = (name === 'capture') ? 'none' : '';
   if(!opts || !opts.noUrl){ try{ history.replaceState(null, '', tabUrl(name)); }catch(e){} }
   if(name === 'dashboard') loadDashboard();
-  else if(name === 'capture'){ loadPhotoStatus(); loadPhotoHistory(); }
+  else if(name === 'recipes'){ loadRecipes(); loadPantry(); loadPhotoStatus(); loadPhotoHistory(); }
   else if(name === 'presets') loadPresets();
-  else if(name === 'recipes') loadRecipes();
   else if(name === 'notify') loadNotify();
   else if(name === 'sim') loadSim();
 }
 function initialTab(){
   const p = location.pathname.replace(/\/+$/, '') || '/';
-  if(p === '/capture') return 'capture';
+  if(p === '/capture') return 'recipes';
   const q = new URLSearchParams(location.search).get('tab');
-  return ['dashboard','capture','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
+  return ['dashboard','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
+}
+function focusPantry(scroll){
+  const el = document.getElementById('pantryPanel'); if(!el) return;
+  const go = () => { try{ el.scrollIntoView({behavior:'auto', block:'start'}); }catch(e){ try{ el.scrollIntoView(); }catch(e2){} } };
+  if(scroll){ go(); setTimeout(go, 120); setTimeout(go, 500); setTimeout(go, 1100); }
+  el.classList.add('pantry-highlight');
+  setTimeout(() => { try{ el.classList.remove('pantry-highlight'); }catch(e){} }, 1800);
+}
+function refreshPantryPanel(){
+  loadRecipes(); loadPantry(); loadPhotoStatus(); loadPhotoHistory(); toast('已刷新食材本');
 }
 document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
@@ -1574,10 +1766,118 @@ async function loadRecipes(q){
     ).join('') : '<div class="empty" style="grid-column:1/-1">没有匹配「' + esc(query) + '」的菜谱</div>';
     document.getElementById('poolMeta').textContent = r.pool ? (r.pool_names.length + ' 种常见食材，当前匹配 ' + r.matched + ' 道') : '';
     document.getElementById('poolWrap').innerHTML = (r.pool_names || []).map(n => '<span class="chip">' + esc(n) + '</span>').join('') || '<span class="chip muted">暂无食材池</span>';
+    S.poolNames = r.pool_names || [];
+    renderPantrySuggest();
   }catch(err){ toast('读取菜谱失败：' + err.message); }
 }
 document.getElementById('btnRecipeSearch').addEventListener('click', () => loadRecipes());
 document.getElementById('recipeSearch').addEventListener('keydown', e => { if(e.key === 'Enter') loadRecipes(); });
+
+/* ---------- 家里的食材本：PC 管理 + 手机补拍链接 ---------- */
+function pantrySourceLabel(src){
+  const map = {manual:'手动添加', pool:'常见食材', photo:'照片导入', phone:'手机补拍'};
+  return String(src || 'manual').split('+').map(x => map[x] || x).join(' + ');
+}
+function pantryFind(name){
+  return ((S.pantry && S.pantry.items) || []).find(x => x.name === name) || null;
+}
+async function loadPantry(){
+  try{
+    const p = await api('/api/pantry'); S.pantry = p;
+    renderPantry();
+  }catch(err){
+    const box = document.getElementById('pantryList');
+    if(box){ box.innerHTML = ''; const e = document.createElement('p'); e.className='cap-empty'; e.textContent='食材本读取失败：' + err.message; box.appendChild(e); }
+  }
+}
+function renderPantry(){
+  const box = document.getElementById('pantryList'), meta = document.getElementById('pantryMeta');
+  if(!box) return;
+  const items = (S.pantry && S.pantry.items) || [];
+  if(meta) meta.textContent = items.length ? ('共 ' + items.length + ' 样 · 点「详情」改备注或移除') : '还没有食材';
+  box.innerHTML = '';
+  if(!items.length){
+    const e = document.createElement('p'); e.className='cap-empty';
+    e.textContent = '食材本还是空的：在左边输入食材加入，或在右边导入冰箱/橱柜照片。';
+    box.appendChild(e);
+  }else{
+    items.forEach(it => {
+      const chip = document.createElement('span'); chip.className='pantry-item';
+      const nm = document.createElement('span'); nm.className='nm'; nm.textContent=it.name; chip.appendChild(nm);
+      const bd = document.createElement('button'); bd.type='button'; bd.textContent='详情'; bd.title='查看食材详情';
+      bd.setAttribute('aria-label', '查看 ' + it.name + ' 详情');
+      bd.onclick = () => showPantryDetail(it.name); chip.appendChild(bd);
+      const rm = document.createElement('button'); rm.type='button'; rm.className='rm'; rm.textContent='×'; rm.title='移除 ' + it.name;
+      rm.setAttribute('aria-label', '移除 ' + it.name);
+      rm.onclick = () => removePantryItem(it.name); chip.appendChild(rm);
+      box.appendChild(chip);
+    });
+  }
+  if(S.pantryDetail && !items.some(x => x.name === S.pantryDetail)){ S.pantryDetail = null; const d=document.getElementById('pantryDetail'); if(d){ d.hidden=true; d.innerHTML=''; } }
+  if(S.pantryDetail && items.some(x => x.name === S.pantryDetail)) showPantryDetail(S.pantryDetail, true);
+  renderPantrySuggest();
+}
+function renderPantrySuggest(){
+  const wrap = document.getElementById('pantrySuggestWrap'), box = document.getElementById('pantrySuggest');
+  if(!wrap || !box) return;
+  const inBook = new Set(((S.pantry && S.pantry.items) || []).map(x => x.name));
+  const names = (S.poolNames || []).filter(n => !inBook.has(n)).slice(0, 36);
+  box.innerHTML = '';
+  wrap.hidden = !names.length;
+  names.forEach(n => {
+    const b = document.createElement('button'); b.type='button'; b.className='chip'; b.style.cursor='pointer'; b.style.minHeight='32px';
+    b.textContent = '+ ' + n; b.title = '把 ' + n + ' 加入食材本';
+    b.onclick = () => addPantryNames([n], 'pool');
+    box.appendChild(b);
+  });
+}
+async function addPantryNames(names, source){
+  try{
+    const out = await api('/api/pantry/items', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({names:names, source:source || 'manual'})});
+    toast(out.added && out.added.length ? ('已加入：' + out.added.join('、')) : '食材本已更新');
+    await loadPantry();
+  }catch(err){ toast('加入失败：' + err.message); }
+}
+function addPantryFromInput(){
+  const inp = document.getElementById('pantryInput'); if(!inp) return;
+  const raw = inp.value.trim(); if(!raw){ toast('先输入食材名，如：西红柿、鸡蛋'); inp.focus(); return; }
+  addPantryNames([raw], 'manual').then(() => { inp.value = ''; });
+}
+function showPantryDetail(name, silent){
+  const item = pantryFind(name); const box = document.getElementById('pantryDetail'); if(!box) return;
+  if(!item){ box.hidden = true; box.innerHTML=''; return; }
+  S.pantryDetail = name;
+  box.hidden = false;
+  box.innerHTML = '<div><b>' + esc(item.name) + '</b> <span class="chip muted">' + esc(pantrySourceLabel(item.source)) + '</span></div>' +
+    '<div>加入：' + esc(fmtPhotoTime(item.added_at)) + (item.updated_at && item.updated_at !== item.added_at ? ' · 更新：' + esc(fmtPhotoTime(item.updated_at)) : '') + '</div>' +
+    '<label for="pantryNote" style="display:block;margin-top:6px">备注（如：2 个、快用完）</label>' +
+    '<input type="text" id="pantryNote" maxlength="160" placeholder="写点备注，方便下次盘点" value="' + esc(item.note || '') + '">' +
+    '<div class="photo-actions"><button type="button" class="btn sm primary" id="btnPantrySave">保存备注</button>' +
+    '<button type="button" class="btn sm" id="btnPantryClose">收起</button>' +
+    '<button type="button" class="btn sm danger" id="btnPantryRemove2">从食材本移除</button></div>';
+  document.getElementById('btnPantrySave').onclick = () => savePantryNote(item.name);
+  document.getElementById('btnPantryClose').onclick = () => { S.pantryDetail=null; box.hidden=true; box.innerHTML=''; };
+  document.getElementById('btnPantryRemove2').onclick = () => removePantryItem(item.name);
+  if(!silent) { try{ box.scrollIntoView({block:'nearest'}); }catch(e){} }
+}
+async function savePantryNote(name){
+  const inp = document.getElementById('pantryNote'); if(!inp) return;
+  try{
+    await api('/api/pantry/update', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name, note:inp.value})});
+    toast('备注已保存'); await loadPantry();
+  }catch(err){ toast('保存失败：' + err.message); }
+}
+async function removePantryItem(name){
+  try{
+    await api('/api/pantry/remove', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})});
+    if(S.pantryDetail === name) S.pantryDetail = null;
+    toast('已从食材本移除「' + name + '」'); await loadPantry();
+  }catch(err){ toast('移除失败：' + err.message); }
+}
+(function initPantry(){
+  const btn = document.getElementById('btnPantryAdd'); if(btn) btn.addEventListener('click', addPantryFromInput);
+  const inp = document.getElementById('pantryInput'); if(inp) inp.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); addPantryFromInput(); } });
+})();
 
 async function loadNotify(){
   try{
@@ -1760,20 +2060,55 @@ function resetShot(){
   capEl('b').textContent = '上传照片';
   capEl('done').style.display = 'none';
   setPhotoStep(1); capShow('','');
-  try{ window.scrollTo({top:0,behavior:'smooth'}); }catch(e){ window.scrollTo(0,0); }
+  const p = document.getElementById('pantryPanel'); if(p){ try{ p.scrollIntoView({block:'nearest'}); }catch(e){} }
 }
 function renderPending(rows){
   const wrap = capEl('waitWrap'), box = capEl('waitRows'); if(!wrap || !box) return;
   box.innerHTML = '';
   (rows || []).forEach(x => {
-    if(!x || !x.photo) return;
-    const img = document.createElement('img');
-    img.loading = 'lazy'; img.alt = '等灶灵收下的照片';
-    img.src = apiUrl('/api/photo/photo/' + encodeURIComponent(x.photo));
-    img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
-    box.appendChild(img);
+    if(!x || !(x.photo || x.name)) return;
+    box.appendChild(makePhotoRow(x, '待收'));
   });
   wrap.style.display = box.children.length ? 'block' : 'none';
+}
+function makePhotoRow(x, status){
+  const row = document.createElement('div'); row.className = 'hist-row';
+  const shows = x.photo || '';
+  if(shows){
+    const img = document.createElement('img'); img.loading = 'lazy'; img.alt = status === '待收' ? '等灶灵收下的照片' : '已并入照片';
+    img.src = apiUrl('/api/photo/photo/' + encodeURIComponent(shows));
+    img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
+    row.appendChild(img);
+  }else{
+    const ph = document.createElement('div'); ph.className = 'hist-ph'; ph.textContent = '无缩略图';
+    row.appendChild(ph);
+  }
+  const body = document.createElement('div'); body.className = 'hist-body';
+  const nm = String(x.name || x.photo || '照片').replace(/^[0-9a-f]{16}_/i,'');
+  const name = document.createElement('div'); name.className = 'hist-name'; name.textContent = nm;
+  body.appendChild(name);
+  const meta = document.createElement('div'); meta.className = 'hist-meta';
+  const when = document.createElement('span'); when.textContent = fmtPhotoTime(x.ts); meta.appendChild(when);
+  if(x.bytes) { const sz = document.createElement('span'); sz.textContent = fmtSize(x.bytes); meta.appendChild(sz); }
+  const pill = document.createElement('span'); pill.className = 'chip ' + (status === '待收' ? 'orange' : 'teal'); pill.textContent = status;
+  meta.appendChild(pill); body.appendChild(meta);
+  const actions = document.createElement('div'); actions.className = 'hist-actions';
+  const actual = x.name || x.photo;
+  const bd = document.createElement('button'); bd.type='button'; bd.className='btn sm ghost'; bd.textContent='详情';
+  bd.onclick = () => showPhotoDetail(actual); actions.appendChild(bd);
+  if(shows){
+    const bv = document.createElement('button'); bv.type='button'; bv.className='btn sm ghost'; bv.textContent='大图';
+    bv.onclick = () => openView(imgSrcFor(shows)); actions.appendChild(bv);
+  }
+  const br = document.createElement('button'); br.type='button'; br.className='btn sm danger'; br.textContent='删除';
+  br.onclick = () => deletePhoto(actual); actions.appendChild(br);
+  body.appendChild(actions);
+  row.appendChild(body);
+  return row;
+}
+function imgSrcFor(photo){ return apiUrl('/api/photo/photo/' + encodeURIComponent(photo)); }
+function hidePhotoDetail(){
+  S.photoDetail = null; const b = capEl('photoDetail'); if(b){ b.hidden = true; b.innerHTML = ''; }
 }
 function loadPhotoStatus(){
   photoFetch('/api/photo/status')
@@ -1823,32 +2158,46 @@ function loadPhotoHistory(){
         const p = document.createElement('p'); p.className = 'cap-empty';
         p.textContent = '食材本里还没有照片'; h.appendChild(p); return;
       }
-      rows.forEach(x => {
-        const row = document.createElement('div'); row.className = 'hist-row';
-        if(x.photo){
-          const img = document.createElement('img'); img.loading = 'lazy'; img.alt = '已并入照片';
-          img.src = apiUrl('/api/photo/photo/' + encodeURIComponent(x.photo));
-          img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
-          row.appendChild(img);
-        }else{
-          const ph = document.createElement('div'); ph.className = 'hist-ph'; ph.textContent = '无缩略图';
-          row.appendChild(ph);
-        }
-        const body = document.createElement('div'); body.className = 'hist-body';
-        const nm = String(x.name || '照片').replace(/^[0-9a-f]{16}_/i,'');
-        const name = document.createElement('div'); name.className = 'hist-name'; name.textContent = nm;
-        body.appendChild(name);
-        const meta = document.createElement('div'); meta.className = 'hist-meta';
-        const when = document.createElement('span'); when.textContent = fmtPhotoTime(x.ts); meta.appendChild(when);
-        const pill = document.createElement('span'); pill.className = 'chip teal'; pill.textContent = '已并入';
-        meta.appendChild(pill); body.appendChild(meta); row.appendChild(body); h.appendChild(row);
-      });
+      rows.forEach(x => h.appendChild(makePhotoRow(x, '已并入')));
     })
     .catch(() => {
       const h = capEl('hist'); h.innerHTML = '';
       const p = document.createElement('p'); p.className = 'cap-empty';
       p.textContent = '历史读取失败，不影响上传'; h.appendChild(p);
     });
+}
+async function showPhotoDetail(name){
+  try{
+    const d = await api('/api/photo/detail?name=' + encodeURIComponent(name));
+    S.photoDetail = d.name || name;
+    const box = capEl('photoDetail'); if(!box) return;
+    box.hidden = false; box.innerHTML = '';
+    const img = document.createElement('img'); img.alt = '照片详情大图';
+    img.src = imgSrcFor(d.name || name); img.onclick = () => openView(img.src);
+    box.appendChild(img);
+    const info = document.createElement('div');
+    info.innerHTML = '<b>' + esc(d.name || name) + '</b><br>状态：' + (d.merged ? '已并入食材本' : '待收（等灶灵点「收补图」）') +
+      ' · 大小：' + esc(fmtSize(d.bytes || 0)) + '<br>时间：' + esc(fmtPhotoTime(d.ts)) +
+      '<br>SHA-256：<code style="word-break:break-all">' + esc(d.sha256 || '') + '</code>';
+    box.appendChild(info);
+    const actions = document.createElement('div'); actions.className = 'photo-actions';
+    const bv = document.createElement('button'); bv.type='button'; bv.className='btn sm primary'; bv.textContent='查看大图';
+    bv.onclick = () => openView(img.src); actions.appendChild(bv);
+    const bc = document.createElement('button'); bc.type='button'; bc.className='btn sm ghost'; bc.textContent='收起';
+    bc.onclick = hidePhotoDetail; actions.appendChild(bc);
+    const bd = document.createElement('button'); bd.type='button'; bd.className='btn sm danger'; bd.textContent='删除这张照片';
+    bd.onclick = () => deletePhoto(d.name || name); actions.appendChild(bd);
+    box.appendChild(actions);
+    try{ box.scrollIntoView({block:'nearest'}); }catch(e){}
+  }catch(err){ toast('照片详情读取失败：' + err.message); }
+}
+async function deletePhoto(name){
+  try{
+    await api('/api/photo/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})});
+    toast('已删除照片');
+    if(S.photoDetail === name) hidePhotoDetail();
+    loadPhotoStatus(); loadPhotoHistory();
+  }catch(err){ toast('删除失败：' + err.message); }
 }
 async function up(){
   const inp = capEl('f');
@@ -1909,21 +2258,21 @@ const _fav = document.getElementById('favicon');
 const _logoImg = document.getElementById('brandLogo');
 if(_fav && _logoImg) _fav.href = _logoImg.src;
 const _capLink = document.getElementById('captureLink'); if(_capLink) _capLink.textContent = captureUrl();
-const _quickCap = document.getElementById('quickCapture'); if(_quickCap) _quickCap.href = tabUrl('capture');
-const _backDash = document.getElementById('btnBackDash'); if(_backDash) _backDash.href = tabUrl('dashboard');
+const _quickCap = document.getElementById('quickCapture'); if(_quickCap) _quickCap.href = captureUrl();
 if(_quickCap) _quickCap.addEventListener('click', e => {
   if(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
-  e.preventDefault(); setTab('capture');
+  e.preventDefault(); setTab('recipes'); focusPantry(true);
+  try{ history.replaceState(null, '', captureUrl()); }catch(err){}
 });
-if(_backDash) _backDash.addEventListener('click', e => { e.preventDefault(); setTab('dashboard'); });
 window.addEventListener('offline', () => { S.link.err = true; renderConnectionPill(); });
 window.addEventListener('online', () => { refreshStatus(); });
 setTab(initialTab(), {noUrl:true});
+if(isCapturePath()) setTimeout(() => focusPantry(true), 80);
 refreshStatus();
 setInterval(refreshStatus, 2000);
 setInterval(renderConnectionPill, 1000);
 setInterval(() => { if(S.tab === 'dashboard') loadDashboard(); }, 12000);
-setInterval(() => { if(S.tab === 'capture'){ loadPhotoStatus(); loadPhotoHistory(); } }, 6000);
+setInterval(() => { if(S.tab === 'recipes'){ loadPhotoStatus(); loadPhotoHistory(); } }, 6000);
 </script>
 </body>
 </html>
@@ -2071,6 +2420,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **self._photo_status()})
             elif path == "/api/photo/history":
                 self._json(200, {"ok": True, "rows": self.app.photo_inbox.history()})
+            elif path == "/api/photo/detail":
+                det = self.app.photo_inbox.detail(first("name"))
+                if det is None:
+                    self._err(404, "照片不存在")
+                else:
+                    self._json(200, {"ok": True, **det})
             elif path == "/api/photo/health":
                 st = self._photo_status()
                 self._json(200, {"ok": True, **self.app.photo_inbox.stats(),
@@ -2092,6 +2447,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app.presets_payload())
             elif path == "/api/recipes":
                 self._json(200, self.app.recipes_payload(first("q")))
+            elif path == "/api/pantry":
+                self._json(200, self.app.pantry_payload())
             elif path == "/api/notify":
                 self._json(200, self.app.notify_payload())
             elif path == "/api/sim":
@@ -2157,6 +2514,23 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, dict(out, ok=True))
             elif path == "/api/sim/reset":
                 self._json(200, dict(self.app.sim_reset(), ok=True))
+            elif path == "/api/photo/delete":
+                name = str(body.get("name") or "")
+                out = self.app.photo_inbox.delete(name)
+                self._json(200 if out.get("ok") else 404, out)
+            elif path == "/api/pantry/items":
+                names = body.get("names") if "names" in body else body.get("name")
+                out = self.app.pantry_add(names, source=str(body.get("source") or "manual"),
+                                          note=str(body.get("note") or ""))
+                self._json(200 if out.get("ok") else 400, out)
+            elif path == "/api/pantry/remove":
+                out = self.app.pantry_remove(str(body.get("name") or ""))
+                self._json(200 if out.get("ok") else 404, out)
+            elif path == "/api/pantry/update":
+                note = body.get("note") if "note" in body else None
+                out = self.app.pantry_update(str(body.get("name") or ""),
+                                             note=None if note is None else str(note))
+                self._json(200 if out.get("ok") else 404, out)
             else:
                 self._err(404, "未找到")
         except ValueError as e:

@@ -8,11 +8,11 @@
 
 | 用途 | 地址 | 说明 |
 |---|---|---|
-| 统一入口（电脑管理台） | **http://192.168.31.186:8770/** | 今日看板 / 拍照入本 / 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵 |
-| 手机补拍直达（同站点） | **http://192.168.31.186:8770/capture** | 同一个页面直接落到「拍照入本」Tab（拍照/选图 → 上传 → 回灶灵屏幕点「收补图」），同页可看家里的食材本与历史；不再需要 8765 第二端口或单独 token |
+| 统一入口（电脑管理台） | **http://192.168.31.186:8770/** | 今日看板 / 菜谱与食材（含家里的食材本与拍照入本管理） / 场景预设 / 通知与硬件 / 模拟灶灵 |
+| 手机补拍直达（同站点） | **http://192.168.31.186:8770/capture** | 同一个页面直接落到「菜谱与食材 → 家里的食材本」并聚焦拍照入本（拍照/选图 → 上传 → 回灶灵屏幕点「收补图」）；不再需要 8765 第二端口或单独 token |
 | 板载前屏 App | launcher 里的 **灶灵 ZaoLing** | 真正的前端交互（640×480 触屏 + 语音 + 补光灯 + 屏幕） |
 
-- 手机与电脑共用同一入口：在管理台页头点「📷 手机补拍」，或从「拍照入本」Tab 复制链接发到手机；两者同端口、同 `--token`、同品牌视觉。
+- 手机与电脑共用同一入口：在管理台页头点「📷 手机补拍」，或在「菜谱与食材 → 家里的食材本」里复制手机上传链接发到手机；两者同端口、同 `--token`、同品牌视觉。
 - 板端**只运行一个** systemd 服务 `zaoling-console.service`（端口 8770，同时承载管理台与 `/capture` 补拍、`/api/photo/*` API）；原 8765 独立 `zaoling-photo-inbox.service` 已退役，部署脚本会停用并把 unit 归档到 `/root/.config/zaoling/attic/`，历史照片目录 `/maixapp/zaoling/data/photo_inbox` 原样复用。
 
 > 一键部署（推荐，等价安装/替换/升级）：`./scripts/deploy_zaoling.sh --apply`
@@ -54,10 +54,10 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 
 > 安全默认：默认只绑 `127.0.0.1`；用 `--lan` 暴露给同网段手机时请配 `--token`。页面不会回显任何密钥值，只显示通知通道「已配置/未配置」。
 
-## 2. 六个 Tab（统一站 IA）
+## 2. 五个 Tab（统一站 IA）
 
-顶部固定 6 个任务入口（≤6 个，首屏可见）：**今日看板 / 拍照入本 / 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵**；页头常驻「📷 手机补拍」主 CTA 与实时状态胶囊。
-`/capture` 与 `/` 返回同一份单文件页面，按路径自动选中「拍照入本」Tab；切换 Tab 会同步 URL（`/` 或 `/capture`，有 token 时保留 token）。
+顶部固定 5 个任务入口（≤6 个，首屏可见）：**今日看板 / 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵**；页头常驻「📷 手机补拍」主 CTA 与实时状态胶囊。
+**拍照入本不再单独占 Tab**，而是收进「菜谱与食材」里的「家里的食材本」管理区；`/capture` 与 `/` 返回同一份单文件页面，按路径自动选中「菜谱与食材」并滚动聚焦到家里的食材本（切换其他 Tab 时 URL 归一为 `/`，有 token 时保留 token）。
 
 ### ① 今日看板
 - 今日巡检次数、风险事件（warn / danger / unknown）、确认次数、VLM 调用数、预筛跳过数与节省率（读取巡检报告/事件元数据，缺数据如实显示 0）；
@@ -69,12 +69,17 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 - 导出：`CSV`（UTF-8 BOM，Excel 直接打开不乱码）与 `HTML` 复盘报告（复用 `audit_report.build_html`）；
 - 页面每 12 秒自动刷新看板数据，连接状态/时钟独立高频刷新。
 
-### ② 拍照入本（原 8765 手机补拍页，已并入统一站）
-- 与板端 App 同一套视觉语言：深青底 + 暖橙主 CTA + 灶灵 ZaoLing 图标与页头；
-- 同一个地址：`/capture` 落到本 Tab；页内提供「复制手机补拍链接」，手机打开即拍；有 `--token` 时链接自动带同一 token；
-- 三步流程：`拍一张 → 传给灶灵 → 回屏收下`；支持手机相机 `capture="environment"`、桌面选图、大图自动压缩（>2.5MB 压到 ≤1600px JPEG）、上传进度/中文错误提示/重复图提示；
-- 「家里的食材本」：待收数量、已并入数量、待收缩略图（点开大图）、最近 30 张已并入历史、技术计数折叠区（请求/收到/重复/拒绝/合并）；
-- 接口全部同源：`POST /api/photo/upload?name=...`、`GET /api/photo/status`、`GET /api/photo/history`、`GET /api/photo/photo/<name>`、`GET /api/photo/health`（兼容 `POST /upload` 别名）；收件箱仍复用 `kitchen/photo_inbox.py` 的验图/去重/幂等消费逻辑。
+### ② 菜谱与食材（含「家里的食材本」管理区）
+- 菜谱总数（163 道）、菜谱库文件体积（bytes / KiB）；
+- 实时调用 `cooking.coverage_stats()` 计算常见食材池覆盖（82/82，ratio 1.0）与演示高频 20 样覆盖；
+- 搜索菜名 / 食材；展示每道菜耗时、标签、需要食材、步骤数；
+- 常见食材池 chips（82 个），数据缺失时回退 `data/metrics.json`；
+- **家里的食材本（原「拍照入本」Tab 已并入本页）**：与板端 App 同一套深青 + 暖橙视觉；页内提供「复制手机上传链接」（有 `--token` 自动带同一 token）和「刷新」。
+  - **PC 本地管理食材本**：输入食材（支持逗号一次加多个，番茄→西红柿等别名自动归一、去重），点常见食材池 chips 快速加入；每个食材可「详情」查看来源/加入时间、编辑备注（如「还剩 2 个」）或「×」移除；数据落 `data_dir/pantry.json`（原子写，管理台独立真源）；
+  - **PC 本地导入照片**：桌面直接选图上传（手机端同一入口调用相机 `capture="environment"`），大图自动压缩（>2.5MB 压到 ≤1600px JPEG），上传进度/中文错误提示/重复图提示；三步流程 `拍一张 → 传给灶灵 → 回屏收下`；
+  - **照片管理**：待收 / 已并入列表每行可「详情」（大图 + 文件名 + 大小 + 时间 + SHA-256 + 状态）、查看大图、删除（`POST /api/photo/delete`，仅删收件箱文件并写 `upload_deleted` 留痕事件，不改写 `consumed.jsonl`）；
+  - 状态区显示待收数量、已并入数量、最近 30 张历史与技术计数折叠区（请求/收到/重复/拒绝/合并）；`/capture` 深链直接落到本区域并聚焦；
+  - 接口全部同源：`POST /api/photo/upload?name=...`、`GET /api/photo/status`、`GET /api/photo/history`、`GET /api/photo/detail?name=`、`POST /api/photo/delete`、`GET /api/photo/photo/<name>`、`GET /api/photo/health`（兼容 `POST /upload` 别名）及 `/api/pantry*`；收件箱仍复用 `kitchen/photo_inbox.py` 的验图/去重/幂等消费逻辑。
 
 ### ③ 场景预设
 5 套家庭场景预设（真源 `kitchen/household_presets.py`）：
@@ -92,20 +97,14 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 - **恢复上一套**：从 `household_prev.json` 还原；
 - 安全/休眠/音色参数在板端 App 下次启动或运行时应用（`state.apply_runtime_limits` + 预设音色 instruction）；模拟灶灵会立刻按当前预设宽限演算。
 
-### ④ 菜谱与食材
-- 菜谱总数（163 道）、菜谱库文件体积（bytes / KiB）；
-- 实时调用 `cooking.coverage_stats()` 计算常见食材池覆盖（82/82，ratio 1.0）与演示高频 20 样覆盖；
-- 搜索菜名 / 食材；展示每道菜耗时、标签、需要食材、步骤数；
-- 常见食材池 chips（82 个），数据缺失时回退 `data/metrics.json`。
-
-### ⑤ 通知与硬件
+### ④ 通知与硬件
 - 通知通道状态：Server酱 / WxPusher / 企业微信（预留）——只显示是否配置，不回显密钥；
 - 设备状态摘要（与看板同源）；
 - 语音（巡检沉稳男声 / 菜谱亲切女声）、安全宽限、闲时省电参数；
 - **声光电屏反馈规范表**：直接读取 `kitchen.feedback.spec_rows()`，与 `docs/FEEDBACK-SPEC.md` 同源；
 - Wake 预览耗时（读取 `data/board_power_test.json`）。
 
-### ⑥ 模拟灶灵（评委不接硬件也能演示）
+### ⑤ 模拟灶灵（评委不接硬件也能演示）
 确定性状态机（不调用模型、不写真实 `audit.jsonl`、不触发真实硬件）：
 
 - 按钮：`离开厨房（我出门了）`、`灶台开火`、`今天吃什么`、`我在这里`、`回到厨房`、`关火`、`等 30 秒`、`等 60 秒`、`重置`；
@@ -120,13 +119,19 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 单文件内嵌 HTML 统一站（管理台视图；内嵌真实品牌 logo 与 favicon） |
-| GET | `/capture` | 同一份 HTML 的统一站视图，自动打开「拍照入本」Tab（手机补拍直达） |
+| GET | `/capture` | 同一份 HTML 的统一站视图，自动选中「菜谱与食材」并聚焦「家里的食材本」（手机补拍直达） |
 | GET | `/favicon.ico` | 官方透明底灶灵 PNG 图标（`board_app/icon.png`） |
 | GET | `/api/photo/status` | 补拍收件箱状态（待收 / 已并入 / 请求 / 收到 / 重复 / 拒绝 / `waiting_rows`） |
-| GET | `/api/photo/history` | 最近 30 张已并入食材本的照片（只读） |
+| GET | `/api/photo/history` | 最近 30 张已并入食材本的照片（只读；管理台已删除的按 `upload_deleted` 事件过滤） |
+| GET | `/api/photo/detail?name=...` | 单张照片详情（bytes / mtime / sha256 / waiting / merged；basename 校验） |
+| POST | `/api/photo/delete` | body `{name}` → 删除收件箱文件并留痕；不存在/穿越返回 404 |
 | GET | `/api/photo/photo/<name>` | 补拍缩略图/原图（basename 穿越防护 + 后缀白名单） |
 | GET | `/api/photo/health` | 统一站补拍健康检查 `{ok, pending, consumed, waiting, merged, ...}` |
 | POST | `/api/photo/upload?name=...` | raw body 上传照片（与 `/upload` 别名同处理；沿用 `PhotoInbox.receive` 验图/去重；超过 12MB 返回 413） |
+| GET | `/api/pantry` | 家里的食材本列表 `{ok, items, count, sources, updated_at}` |
+| POST | `/api/pantry/items` | body `{names, source?, note?}` → 添加/合并食材（逗号拆分、别名归一、去重） |
+| POST | `/api/pantry/update` | body `{name, note}` → 更新食材备注 |
+| POST | `/api/pantry/remove` | body `{name}` → 从食材本移除食材 |
 | GET | `/api/dashboard` | 今日看板数据（`{date, now, patrol_rounds, risk_events, risk_by_level, ack_count, vlm_calls, prefilter, cook_started, cook_done, dishes_today, diet, device, recent_events, audit_total, chain, has_audit}`；`device` 为实时心跳状态） |
 | GET | `/api/status` | 实时连接状态 `{ok, now, now_time, device}`；`device.online` 为 `true/false/null`（在线/离线/等待心跳），含 `heartbeat_source`、`heartbeat_age_sec`、`fresh_window_sec` 等字段 |
 | GET | `/api/presets` | 预设列表、当前生效/备份、默认值 |
@@ -155,8 +160,8 @@ curl -s -X POST http://127.0.0.1:8770/api/presets/apply -H 'Content-Type: applic
 
 ## 5. 诚实边界
 
-- 管理台是**只读观测 + 预设/模拟器写入**，不远程控制真实灶台硬件；模拟灶灵的结果不会进入真实审计链；
-- 手机补拍只写收件箱一张图，不写决策；`collect()`/识别/合并/推荐仍只在设备端；手机只读历史不展示固定机位画面；照片只在局域网流转；
+- 管理台是**观测/预设/模拟器 + 家里的食材本（`data_dir/pantry.json`）本地管理**，不远程控制真实灶台硬件；模拟灶灵的结果不会进入真实审计链；食材本目前是管理台侧独立维护的库存清单，不改写板端内存食材池；
+- 手机补拍只写收件箱一张图，不写决策；`collect()`/识别/合并/推荐仍只在设备端；管理台可删除收件箱照片并写留痕事件，不展示固定机位画面；照片只在局域网流转；
 - 认证是可选共享口令（`--token`），不是公网级鉴权：不要暴露到公网；板端当前部署未设 token，家庭可信局域网内直接打开 8770 同一入口；
 - 营养数据按 2 人份食材类别粗估 ±30%，只作日常参考，非医疗建议；
 - 手机远程确认闭环（推送一键「我在这里」回写板端）为规划中 P1；当前确认在板端触屏/语音与管理台模拟器内完成；
