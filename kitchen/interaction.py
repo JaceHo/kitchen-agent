@@ -447,3 +447,501 @@ def compare_options(dishes, indices, ingredients=None) -> str:
             i, p = winners[0]
             msg += f"食材上第{i + 1}个「{p['name'] or '这道菜'}」更齐全。"
     return msg
+
+
+# ---------------------------------------------------------------- 忌口/偏好记忆（第五轮）
+# SOTA 语音 Agent 不只回答当前一句，还要记住用户明确说过的长期约束（不吃辣/花生过敏），
+# 并在下一次推荐/做菜时自动应用。这里做纯内核：解析 -> 合并/清除/查询 -> 过滤菜谱；
+# 外显层（VoiceFlow / 板端 UI）只负责把结果说出来、落事件，不各自发明规则。
+
+_PREF_IGNORE_EXACT = {
+    "不做了", "不做菜", "不做饭", "不做菜了", "不做饭了", "不吃了", "算了",
+    "取消", "退出", "结束", "停止", "换一道", "换一个", "随便", "都行",
+    "不知道", "你看着办", "没有", "不用了",
+}
+_PREF_STOP_TOKENS = {
+    "这个", "那个", "这道", "那道", "它", "它们", "这些", "那些", "什么", "啥",
+    "哪些", "东西", "饭", "菜", "菜了", "饭了", "了", "早饭", "午饭", "晚饭",
+    "早餐", "午餐", "晚餐", "外卖", "别人", "你", "我",
+}
+_PREF_OPTION_RE = re.compile(
+    r"^(?:第[0-9零一两二三四五六七八九十]+(?:个|道|盘|份|样)?|这个|那个|这道|那道|它|它们)$")
+_PREF_AVOID_RE = re.compile(
+    r"(?:不要放|不要做|别放|不放|别做|不做|不能吃|吃不了|不想吃|不要吃|别吃|"
+    r"不吃|不碰|不喝|忌口|忌|戒掉|戒|避开|不要|别)")
+_PREF_SPLIT_RE = re.compile(r"(?:以及|还有|和|跟|及|与|、|/)+")
+_PREF_TAG_ALIASES = {
+    "辣": "辣", "辣的": "辣", "辣菜": "辣", "辣椒": "辣", "香辣": "辣",
+    "麻辣": "辣", "微辣": "辣", "太辣": "辣", "很辣": "辣",
+    "甜": "甜", "甜的": "甜", "甜食": "甜", "甜品": "甜", "甜菜": "甜",
+    "汤": "汤", "汤类": "汤", "汤菜": "汤",
+    "凉菜": "凉菜", "凉拌": "凉菜", "凉拌菜": "凉菜", "凉的": "凉菜",
+    "主食": "主食", "主食类": "主食",
+}
+_PREF_GROUPS = {
+    "肉": ("五花肉", "猪里脊", "排骨", "前腿肉", "猪肝", "猪肉末",
+           "牛肉", "牛腩", "羊肉", "鸡肉", "鸡胸肉", "鸡翅", "鸡腿"),
+    "荤": ("五花肉", "猪里脊", "排骨", "前腿肉", "猪肝", "猪肉末",
+           "牛肉", "牛腩", "羊肉", "鸡肉", "鸡胸肉", "鸡翅", "鸡腿"),
+    "海鲜": ("鲫鱼", "鲈鱼", "带鱼", "黄花鱼", "巴沙鱼", "龙利鱼",
+             "虾", "虾仁", "蛤蜊"),
+    "水产": ("鲫鱼", "鲈鱼", "带鱼", "黄花鱼", "巴沙鱼", "龙利鱼",
+             "虾", "虾仁", "蛤蜊"),
+}
+
+
+def _pref_clauses(text: str) -> list[str]:
+    out = []
+    for raw in re.split(r"[，,。；;！!？?：:]", str(text or "")):
+        c = re.sub(r"[\s~～…]+", "", raw).lower()
+        if c:
+            out.append(c)
+    return out
+
+
+def _pref_flat(text: str) -> str:
+    return re.sub(r"[\s，,。；;！!？?：:、~～…]+", "", str(text or "")).lower()
+
+
+_PREF_KEEP_TOKENS = {
+    "香菜", "青菜", "白菜", "娃娃菜", "空心菜", "油麦菜", "生菜", "包菜",
+    "菠菜", "芹菜", "韭菜", "芥菜", "榨菜", "泡菜", "酸菜", "梅干菜",
+}
+
+
+def _pref_token(raw: str) -> str:
+    s = re.sub(r"[\s~～…]+", "", str(raw or "")).lower()
+    s = re.sub(
+        r"^(?:吃|喝|任何|所有|一切|含|带|有|一点|太|很|特别|超级|比较|那么|这么|再|老是|总是)+",
+        "", s)
+    if s in _PREF_TAG_ALIASES:       # 「凉菜/甜菜/汤菜」先按标签识别，别被“菜”后缀截断
+        return s.strip()
+    if s in _PREF_KEEP_TOKENS:       # 香菜/青菜/白菜不是「辣菜」那种标签后缀
+        return s.strip()
+    s = re.sub(r"(?:的菜|的东西|的食物|的饭|的|菜|类|了)+$", "", s)
+    return s.strip()
+
+
+def _pref_tag(token: str) -> str:
+    t = str(token or "").strip().lower()
+    if not t:
+        return ""
+    if t in _PREF_TAG_ALIASES:
+        return _PREF_TAG_ALIASES[t]
+    if t.endswith("辣") and len(t) <= 4:
+        return "辣"
+    return ""
+
+
+def _dedupe(items) -> list[str]:
+    out = []
+    for x in items:
+        s = str(x or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _parse_preference_set_clause(clause: str, *, known_dishes=(),
+                                 normalizer=None, known_ingredients=None):
+    """解析单个分句里的「我不吃X / 对X过敏 / 别做X」，返回 set/unsupported 或 None。"""
+    c = str(clause or "").strip()
+    if not c:
+        return None
+    for d in (known_dishes or ()):
+        name = str(d or "").strip()
+        if name and name in c:
+            return None              # 「我不吃西红柿炒鸡蛋」是拒选这道菜，不是长期忌口
+
+    raw_parts: list[str] = []
+    is_allergy = "过敏" in c
+    if is_allergy:
+        body = c.split("过敏", 1)[0]
+        body = re.sub(r"^(?:我|现在|最近|以前|一直|好像|可能|有点)+", "", body)
+        body = re.sub(r"^(?:对|吃)+", "", body)
+        if not body:
+            return None
+        raw_parts = _PREF_SPLIT_RE.split(body)
+    else:
+        m = _PREF_AVOID_RE.search(c)
+        if not m:
+            return None
+        rest = c[m.end():].strip()
+        if not rest:
+            return None
+        # 「不要/别」单独出现太宽（"先别继续 / 别说了 / 别动"），只有后面明确是
+        # 已标注的忌口标签或食材才当偏好；否则原样交回 cook/stop 状态机。
+        raw_parts = _PREF_SPLIT_RE.split(rest)
+        if m.group(0) in ("不要", "别"):
+            for raw in raw_parts:
+                tok = _pref_token(raw)
+                if not tok:
+                    continue
+                if (_pref_tag(tok) or tok in _PREF_GROUPS
+                        or (known_ingredients is not None
+                            and tok in known_ingredients)):
+                    continue
+                return None
+
+    tags: list[str] = []
+    ings: list[str] = []
+    unsupported: list[str] = []
+    saw_token = False
+    for raw in raw_parts:
+        part = str(raw or "").strip()
+        if not part:
+            continue
+        if any(str(d or "").strip() and str(d) in part for d in (known_dishes or ())):
+            return None
+        t = _pref_token(part)
+        if not t:
+            continue
+        saw_token = True
+        if _PREF_OPTION_RE.match(t) or re.search(r"第[0-9零一两二三四五六七八九十]+[个道盘份]", t):
+            return None
+        if t in _PREF_STOP_TOKENS:
+            continue
+        tag = _pref_tag(t)
+        if tag:
+            tags.append(tag)
+            continue
+        if t in _PREF_GROUPS:
+            ings.extend(_PREF_GROUPS[t])
+            continue
+        ing = t
+        if normalizer is not None:
+            try:
+                ing = str(normalizer(t) or t).strip().lower()
+            except Exception:  # noqa: BLE001 — 脏 normalizer 不回退成崩溃
+                ing = t
+        if not ing or ing in _PREF_STOP_TOKENS:
+            continue
+        if known_ingredients is not None and ing not in known_ingredients:
+            unsupported.append(ing)
+            continue
+        ings.append(ing)
+
+    if not saw_token:
+        return None
+    tags = _dedupe(tags)
+    ings = _dedupe(ings)
+    if tags or ings:
+        out = {"action": "set", "tags": tags, "ingredients": ings}
+        if is_allergy:
+            out["allergy"] = True
+        if unsupported:
+            out["unsupported"] = _dedupe(unsupported)
+        return out
+    if unsupported:
+        return {"action": "unsupported", "terms": _dedupe(unsupported)}
+    return None
+
+
+def parse_preference_statement(text: str, *, known_dishes=(),
+                               normalizer=None, known_ingredients=None):
+    """识别饮食偏好语句：查询 / 全部或单项取消 / 设置忌口；非偏好返回 None。
+
+    只认确定性模式；否定选项（不吃第一个/别做某道菜）和退出语不误吞。
+    """
+    flat = _pref_flat(text)
+    if not flat or flat in _PREF_IGNORE_EXACT:
+        return None
+
+    # 1) 查询当前忌口（"我忌口什么 / 我的忌口 / 你记得我不吃什么"）
+    if (re.search(r"(?:我|咱们|我们)(?:现在|目前|平时|最近)?(?:有)?(?:什么|哪些|啥)?忌口", flat)
+            or re.search(r"我忌口(?:什么|啥|有哪些)", flat)
+            or re.search(r"^(?:我)?(?:现在|平时)?(?:不吃|不能吃)(?:什么|啥|哪些)(?:来着)?$", flat)
+            or re.search(r"^(?:你)?记得我.*(?:忌口|不吃)", flat)
+            or flat in ("我的忌口", "我的忌口是什么", "我有什么不吃", "我有什么不能吃",
+                        "我不吃什么", "我不能吃什么", "我的饮食禁忌",
+                        "我的饮食禁忌是什么", "我没有忌口", "我没忌口")):
+        return {"action": "query"}
+
+    # 2) 清掉全部忌口（锚定整句，避免「取消忌口虾」被吞成清空全部）
+    if re.match(
+            r"^(?:我|咱们|我们)?(?:现在|以后|都)?(?:不忌口了?|不用忌口了?|"
+            r"取消(?:所有|全部)?忌口|清除(?:所有|全部)?忌口|清空忌口|忘掉忌口|"
+            r"把?忌口(?:都|全部)?(?:取消|清掉|清除)了?|什么都能吃|什么都吃|"
+            r"不挑食了|没有忌口了)$", flat):
+        return {"action": "clear", "all": True, "tags": [], "ingredients": []}
+
+    # 3) 清掉单项（"我可以吃辣了 / 不用避花生了 / 取消忌口虾"）：先于设置匹配，
+    #    避免"可以吃辣了"被当成别的否定语句。
+    clear_base = re.sub(r"(?:了|吗|吧|啊|呀|呢)+$", "", flat)
+    if not any(str(d or "").strip() and str(d) in clear_base
+               for d in (known_dishes or ())):
+        m = (re.match(r"^(?:我)?(?:现在|以后|最近)?(?:可以|能|又能)吃(.+)$", clear_base)
+             or re.match(r"^(.+?)(?:可以|能)吃$", clear_base)
+             or re.match(r"^(?:不用|不用再|别再|不需要)(?:避开?|忌口?|忌|戒)(.+)$", clear_base)
+             or re.match(r"^(?:取消|清除|删掉|去掉|忘掉)(?:忌口|不吃|忌)(.+)$", clear_base)
+             or re.match(r"^把?(?:忌口|不吃|忌)(.+?)(?:取消|清掉|清除|去掉)$", clear_base))
+        if m:
+            token = _pref_token(m.group(1))
+            if token and token not in _PREF_STOP_TOKENS and not _PREF_OPTION_RE.match(token):
+                tag = _pref_tag(token)
+                if tag:
+                    return {"action": "clear", "all": False, "tags": [tag],
+                            "ingredients": []}
+                ing = token
+                if normalizer is not None:
+                    try:
+                        ing = str(normalizer(token) or token).strip().lower()
+                    except Exception:  # noqa: BLE001
+                        ing = token
+                return {"action": "clear", "all": False, "tags": [],
+                        "ingredients": [ing]}
+
+    # 4) 设置忌口：合并同一句里的多个忌口分句（"不吃辣，也不吃花生"）
+    tags: list[str] = []
+    ings: list[str] = []
+    unsupported: list[str] = []
+    found = False
+    is_allergy = False
+    for clause in _pref_clauses(text):
+        got = _parse_preference_set_clause(
+            clause, known_dishes=known_dishes, normalizer=normalizer,
+            known_ingredients=known_ingredients)
+        if got is None:
+            continue
+        if got.get("action") == "set":
+            found = True
+            tags.extend(got.get("tags") or [])
+            ings.extend(got.get("ingredients") or [])
+            unsupported.extend(got.get("unsupported") or [])
+            is_allergy = is_allergy or bool(got.get("allergy"))
+        elif got.get("action") == "unsupported":
+            unsupported.extend(got.get("terms") or [])
+    tags = _dedupe(tags)
+    ings = _dedupe(ings)
+    unsupported = _dedupe(unsupported)
+    if found:
+        out = {"action": "set", "tags": tags, "ingredients": ings}
+        if is_allergy:
+            out["allergy"] = True
+        if unsupported:
+            out["unsupported"] = unsupported
+        return out
+    if unsupported:
+        return {"action": "unsupported", "terms": unsupported}
+    return None
+
+
+def _dish_ingredient_haystack(dish, normalizer=None) -> str:
+    if not isinstance(dish, dict):
+        return ""
+    parts = [dish.get("name", "")]
+    for key in ("needs", "steps"):
+        v = dish.get(key) or []
+        if isinstance(v, str):
+            v = [v]
+        elif not isinstance(v, (list, tuple, set)):
+            v = []
+        parts.extend(v)
+    chunks = []
+    for p in parts:
+        s = str(p or "").strip().lower()
+        if not s:
+            continue
+        chunks.append(s)
+        if normalizer is not None:
+            try:
+                n = str(normalizer(s) or "").strip().lower()
+                if n:
+                    chunks.append(n)
+            except Exception:  # noqa: BLE001
+                pass
+    return " ".join(chunks)
+
+
+def dish_has_ingredient(dish, ingredient: str, normalizer=None) -> bool:
+    """菜名/needs/步骤文本里是否出现该食材（保守过滤，不做隐藏调料推断）。"""
+    term = str(ingredient or "").strip().lower()
+    if not term:
+        return False
+    hay = _dish_ingredient_haystack(dish, normalizer=normalizer)
+    if term in hay:
+        return True
+    if normalizer is not None:
+        try:
+            n = str(normalizer(term) or "").strip().lower()
+        except Exception:  # noqa: BLE001
+            n = term
+        if n and n != term and n in hay:
+            return True
+    return False
+
+
+class PreferenceMemory:
+    """线程安全的会话级忌口记忆：合并、清除、查询，并过滤菜谱/推荐列表。"""
+
+    def __init__(self, *, avoid_tags=(), avoid_ingredients=(), normalizer=None):
+        self._lock = threading.RLock()
+        self._normalizer = normalizer
+        self._tags: list[str] = []
+        self._ingredients: list[str] = []
+        self.add(avoid_tags=avoid_tags, avoid_ingredients=avoid_ingredients)
+
+    def _norm_tag(self, raw) -> str:
+        t = _pref_token(raw)
+        return _pref_tag(t) or t
+
+    def _norm_ing(self, raw) -> str:
+        t = str(raw or "").strip().lower()
+        if not t:
+            return ""
+        if self._normalizer is not None:
+            try:
+                t = str(self._normalizer(t) or t).strip().lower()
+            except Exception:  # noqa: BLE001
+                pass
+        return t
+
+    def add(self, *, avoid_tags=(), avoid_ingredients=()):
+        with self._lock:
+            for raw in (avoid_tags if isinstance(avoid_tags, (list, tuple, set)) else
+                        ([avoid_tags] if isinstance(avoid_tags, str) else ())):
+                tag = self._norm_tag(raw)
+                if tag and tag not in self._tags:
+                    self._tags.append(tag)
+            for raw in (avoid_ingredients if isinstance(
+                    avoid_ingredients, (list, tuple, set)) else
+                    ([avoid_ingredients] if isinstance(avoid_ingredients, str) else ())):
+                ing = self._norm_ing(raw)
+                if ing and ing not in self._ingredients:
+                    self._ingredients.append(ing)
+
+    def _note_locked(self) -> str:
+        return "、".join(sorted(self._tags) + sorted(self._ingredients))
+
+    def note(self) -> str:
+        with self._lock:
+            return self._note_locked()
+
+    def filters(self) -> dict:
+        with self._lock:
+            return {"avoid_tags": tuple(sorted(self._tags)),
+                    "avoid_ingredients": tuple(sorted(self._ingredients))}
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {"tags": sorted(self._tags),
+                    "ingredients": sorted(self._ingredients)}
+
+    def apply(self, text: str, *, known_dishes=(), known_ingredients=None) -> dict | None:
+        """吃一句 ASR 文本；非偏好返回 None，否则应用并返回统一结果 dict。"""
+        flat = _pref_flat(text)
+        if not flat or flat in _PREF_IGNORE_EXACT:
+            return None
+        parsed = parse_preference_statement(
+            text, known_dishes=known_dishes, normalizer=self._normalizer,
+            known_ingredients=known_ingredients)
+        if parsed is None:
+            return None
+        action = parsed.get("action", "")
+        with self._lock:
+            if action == "query":
+                note = self._note_locked()
+                if note:
+                    msg = (f"现在记着会避开：{note}。之后推荐会避开；"
+                           "说「不忌口了」可以清掉。")
+                else:
+                    msg = ("现在没有记下忌口。可以直接说「我不吃辣」或"
+                           "「我对花生过敏」。")
+                return {"action": "query", "changed": False, "message": msg,
+                        "filters": self.filters(), "snapshot": self.snapshot()}
+            if action == "unsupported":
+                terms = _dedupe(parsed.get("terms") or [])
+                term = terms[0] if terms else "这样东西"
+                msg = (f"菜谱库没标「{term}」，我先不乱记；可以说不吃辣、"
+                       "不吃花生这类具体忌口。")
+                return {"action": "unsupported", "changed": False,
+                        "message": msg, "terms": terms,
+                        "filters": self.filters(), "snapshot": self.snapshot()}
+            if action == "set":
+                added_tags, added_ings = [], []
+                for tag in parsed.get("tags") or []:
+                    if tag not in self._tags:
+                        self._tags.append(tag)
+                        added_tags.append(tag)
+                for ing in parsed.get("ingredients") or []:
+                    if ing not in self._ingredients:
+                        self._ingredients.append(ing)
+                        added_ings.append(ing)
+                changed = bool(added_tags or added_ings)
+                note = self._note_locked()
+                if changed:
+                    msg = f"好，记下了；之后推荐会避开{note}。"
+                else:
+                    msg = f"已经记着会避开{note}，不用重复记。"
+                unsupported = _dedupe(parsed.get("unsupported") or [])
+                if unsupported:
+                    msg += f"（「{'、'.join(unsupported)}」菜谱库没标，先没记）"
+                allergy = bool(parsed.get("allergy"))
+                if allergy:
+                    msg += ("（过敏请仍核对配料表/向商家确认，菜谱过滤只能"
+                            "避开明显含它的菜，不能替代过敏原核验）")
+                return {"action": "set", "changed": changed, "message": msg,
+                        "added_tags": added_tags, "added_ingredients": added_ings,
+                        "unsupported": unsupported, "allergy": allergy,
+                        "filters": self.filters(), "snapshot": self.snapshot()}
+            if action == "clear":
+                removed_tags, removed_ings = [], []
+                if parsed.get("all"):
+                    removed_tags = list(self._tags)
+                    removed_ings = list(self._ingredients)
+                    self._tags.clear()
+                    self._ingredients.clear()
+                    changed = bool(removed_tags or removed_ings)
+                    msg = ("好，忌口清掉了，之后正常推荐。" if changed
+                           else "现在本来就没有记下忌口。")
+                else:
+                    for tag in parsed.get("tags") or []:
+                        if tag in self._tags:
+                            self._tags.remove(tag)
+                            removed_tags.append(tag)
+                    for ing in parsed.get("ingredients") or []:
+                        if ing in self._ingredients:
+                            self._ingredients.remove(ing)
+                            removed_ings.append(ing)
+                    changed = bool(removed_tags or removed_ings)
+                    if changed:
+                        msg = f"好，{'、'.join(sorted(removed_tags + removed_ings))}不再避开，之后可以正常推荐。"
+                    else:
+                        asked = _dedupe((parsed.get("tags") or []) +
+                                        (parsed.get("ingredients") or []))
+                        msg = (f"之前没记下要避开{'、'.join(asked)}。" if asked
+                               else "之前没记下这个忌口。")
+                return {"action": "clear", "changed": changed, "message": msg,
+                        "removed_tags": removed_tags,
+                        "removed_ingredients": removed_ings,
+                        "filters": self.filters(), "snapshot": self.snapshot()}
+        return None
+
+    def conflicts(self, dish) -> list[str]:
+        """当前菜是否碰到已记下的忌口（标签或菜名/needs/步骤里的食材）。"""
+        if not isinstance(dish, dict):
+            return []
+        with self._lock:
+            tags = list(self._tags)
+            ings = list(self._ingredients)
+        dish_tags = dish.get("tags") or []
+        if isinstance(dish_tags, str):
+            dish_tags = [dish_tags]
+        if not isinstance(dish_tags, (list, tuple, set)):
+            dish_tags = []
+        dset = {str(x or "").strip().lower() for x in dish_tags}
+        out = [t for t in tags if t in dset]
+        for ing in ings:
+            if dish_has_ingredient(dish, ing, normalizer=self._normalizer):
+                out.append(ing)
+        return _dedupe(out)
+
+    def filter_dishes(self, dishes) -> tuple[list, list]:
+        items = list(dishes or []) if isinstance(dishes, (list, tuple)) else []
+        kept, removed = [], []
+        for d in items:
+            if self.conflicts(d):
+                removed.append(d)
+            else:
+                kept.append(d)
+        return kept, removed

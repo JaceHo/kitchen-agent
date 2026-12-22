@@ -233,18 +233,52 @@ def _as_items(raw) -> list:
     return []
 
 
+def normalize_ingredient(raw) -> str:
+    """公开的食材归一化入口（复用 _norm 单一真源：去空白+小写+别名）。"""
+    return _norm(raw)
+
+
+def known_ingredients(recipes: list[dict] | None = None) -> set[str]:
+    """忌口解析可识别的食材词表（常见食材白名单 + 菜谱 needs + 常用香料）。"""
+    names = set(_ingredient_whitelist())
+    for r in (recipes if recipes is not None else load_recipes()):
+        if not isinstance(r, dict):
+            continue
+        for x in r.get("needs", []) or []:
+            n = _norm(x)
+            if n:
+                names.add(n)
+    names.update({"葱", "小葱", "香菜", "辣椒", "蒜", "姜"})
+    return names
+
+
+def _recommend_avoid_ingredients(avoid_ingredients) -> list[str]:
+    out: list[str] = []
+    for item in _as_items(avoid_ingredients):
+        if item is None:
+            continue
+        n = _norm(item)
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
 def recommend(
     available: list[str],
     avoid_tags: tuple[str, ...] = (),
     top_k: int = 2,
     recipes: list[dict] | None = None,
     max_sim: float = 0.6,
+    avoid_ingredients: tuple[str, ...] = (),
 ) -> list[dict]:
     """按食材交集对菜谱库排序，返回 top_k 推荐（含缺失说明）。
 
     多样性（2026-12-18 用户问题「这种撞车咋办」）：同一个食材组合只推一次。
     needs 的 Jaccard 相似度 > max_sim 视为撞车（如「西红柿炒鸡蛋」vs
     「番茄炒蛋」），跳过后者换下一候选，保证 top2 不是同一盘菜的两个名字。
+
+    忌口：avoid_tags 按菜谱 tags 过滤；avoid_ingredients 按菜名/needs/步骤文本
+    做保守过滤（菜谱没标注的隐藏调料不做推断，只保证不推明显含该食材的菜）。
     """
     top_k = _safe_int(top_k, 2)
     if top_k <= 0:                      # 探针 L5：top_k=0 旧实现仍吐第一道
@@ -258,12 +292,20 @@ def recommend(
         label = str(t).strip()
         if label:
             avoid.add(TAG_ALIASES.get(label, label))
+    avoid_ings = _recommend_avoid_ingredients(avoid_ingredients)
     available = _as_items(available)         # 单值不拆字；脏容器按空库存
     have = {_norm(x) for x in available}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
             continue
+        if avoid_ings:
+            hay_parts = [str(r.get("name", ""))]
+            hay_parts.extend(str(x) for x in (r.get("needs") or []))
+            hay_parts.extend(str(x) for x in (r.get("steps") or []))
+            hay = " ".join(p.lower() for p in hay_parts)
+            if any(t in hay for t in avoid_ings):
+                continue
         needs = [_norm(x) for x in r["needs"]]
         hit = [x for x in needs if x in have]
         missing = [x for x in r["needs"] if _norm(x) not in have]
@@ -291,7 +333,6 @@ def recommend(
         s.pop("needs_raw", None)
         s.pop("jacc", None)
     return out
-
 
 def _jaccard(a: list[str], b: list[str]) -> float:
     A, B = {_norm(x) for x in a}, {_norm(x) for x in b}
@@ -1249,18 +1290,28 @@ def console_sinks() -> dict:
 
 
 def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
-                      top_k: int = 2, recipes: list[dict] | None = None) -> dict:
+                      top_k: int = 2, recipes: list[dict] | None = None,
+                      avoid_ingredients: tuple[str, ...] = ()) -> dict:
     """带兜底话术的推荐（技能二对客出口）。
 
     返回 {"dishes": [...], "message": str}：推不出时不沉默——
     空库存提示先盘点；有货但凑不出一道，用 `_priority_pool` 的共现线索
     告诉用户「还差什么、买齐再做」（口径源自设计文档，此前只有文案没有实现）。
+    带忌口过滤时，兜底话术会说明是避开忌口后的结果，不假装库存里没菜。
     """
     available = _as_items(available)
     avail = [str(x) for x in available if x is not None and str(x).strip()]
-    hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes)
+    hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes,
+                     avoid_ingredients=avoid_ingredients)
     if hits:
         return {"dishes": hits, "message": ""}
+    blocked = []
+    for label in _as_items(avoid_tags):
+        if label is not None and str(label).strip():
+            blocked.append(str(TAG_ALIASES.get(label, label)).strip())
+    blocked.extend(_recommend_avoid_ingredients(avoid_ingredients))
+    blocked = [x for i, x in enumerate(blocked) if x and x not in blocked[:i]]
+    pref_prefix = (f"按现在忌口避开{'、'.join(blocked)}后，" if blocked else "")
     if not avail:
         return {"dishes": [],
                 "message": "还没看到食材——先拍一下台面，或直接报几个菜名给我。"}
@@ -1269,13 +1320,12 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     if not any(_norm(x) in pool for x in avail):
         shown = "、".join(avail[:3])
         return {"dishes": [],
-                "message": (f"家里这些暂时凑不出一道菜——没认出熟悉的食材（看到：{shown}），"
-                            "把食材放镜头中央，拍一下再试。")}
+                "message": (f"{pref_prefix}家里这些暂时凑不出一道菜——没认出熟悉的食材"
+                            f"（看到：{shown}），把食材放镜头中央，拍一下再试。")}
     tips = [x for x in _priority_pool(avail)][:3]
     suffix = f"，常见的还差：{'、'.join(tips)}，买齐就能做。" if tips else "。"
     return {"dishes": [],
-            "message": f"家里这些暂时凑不出一道菜{suffix}"}
-
+            "message": f"{pref_prefix}家里这些暂时凑不出一道菜{suffix}"}
 
 if __name__ == "__main__":
     import sys

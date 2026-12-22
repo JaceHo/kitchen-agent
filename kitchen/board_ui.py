@@ -36,7 +36,7 @@ from typing import Callable
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
-from . import interaction, social
+from . import cooking, interaction, social
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
@@ -160,6 +160,9 @@ class KitchenUI:
         # 菜谱页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
         self.voice_out: Callable[[str], None] | None = None
         self.dialogue_ledger = None
+        # SOTA 第五轮：会话级忌口/偏好记忆（菜谱页语音录入，推荐自动应用）
+        self.preferences = interaction.PreferenceMemory(
+            normalizer=cooking.normalize_ingredient)
         self.cook: CookSession | None = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -1784,6 +1787,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # SOTA 交互账本：统一记住设备刚说过的话（做菜/模式/巡检/omni），供「刚才说什么」复述
     ledger = interaction.DialogueLedger()
     ui.dialogue_ledger = ledger
+    if getattr(ui, "preferences", None) is None:
+        ui.preferences = interaction.PreferenceMemory(
+            normalizer=cooking.normalize_ingredient)
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
     # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
     _voice_sink = (sinks or {}).get("voice_callout")
@@ -2108,10 +2114,23 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         return cooking.recognize_ingredients(frame)
 
     def _recommend(ing: list) -> dict:
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
         if recommend_fn is not None:
-            return recommend_fn(ing)
-        from kitchen import cooking
-        return cooking.recommend_or_tell(ing, top_k=4)
+            rec = recommend_fn(ing)
+            if prefs and isinstance(rec, dict):
+                dishes = rec.get("dishes") or []
+                if isinstance(dishes, list):
+                    kept, removed = ui.preferences.filter_dishes(dishes)
+                    if removed:
+                        rec = dict(rec)
+                        rec["dishes"] = kept
+                        if not kept:
+                            rec["message"] = (
+                                f"按现在忌口（避开{ui.preferences.note()}）"
+                                "没找到能做的菜。")
+            return rec
+        return cooking.recommend_or_tell(ing, top_k=4, **prefs)
 
     def _start_cam_recognize(frame: str) -> bool:
         """满足「画面有变化」才启动后台识别，避免同一画面每轮烧模型。"""
@@ -2510,6 +2529,87 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "recap"
+        # SOTA 第五轮：饮食偏好/忌口记忆（跨轮）——推荐态与做菜态都先接住；
+        # 食材确认页的“不要X”若是在移池内食材，留给旧的口述移除流程，不抢话。
+        pref = None
+        if getattr(ui, "preferences", None) is not None:
+            pool_removal_intent = False
+            if (ui.pool_confirm and not ui.dishes and ui.cook is None):
+                try:
+                    pool_removal_intent = bool(parse_spoken_removals(text))
+                except Exception:  # noqa: BLE001 — 脏输入不拦偏好识别
+                    pool_removal_intent = False
+            if not pool_removal_intent:
+                pref = ui.preferences.apply(
+                    text,
+                    known_dishes=[str(d.get("name", "")) for d in ui.dishes
+                                  if isinstance(d, dict)],
+                    known_ingredients=cooking.known_ingredients())
+        if pref is not None:
+            action = pref.get("action")
+            changed = bool(pref.get("changed"))
+            msg = pref["message"]
+            cooking_now = ui.cook is not None and bool(ui.cook_step)
+            removed_n = 0
+            kept_n = None
+            conflict = []
+            try:
+                cur_dish_idx = max(0, min(int(ui.dish_idx),
+                                          len(ui.dishes) - 1)) if ui.dishes else 0
+            except (TypeError, ValueError, OverflowError):
+                cur_dish_idx = 0
+            if (cooking_now and changed and action in ("set", "clear")):
+                dish = (ui.dishes[cur_dish_idx]
+                        if ui.dishes else getattr(ui.cook, "dish", {}))
+                conflict = ui.preferences.conflicts(dish)
+                if conflict:
+                    msg += (f"不过正在做的这道含{'、'.join(conflict)}，"
+                            "要停就点结束或说「结束菜谱模式」。")
+            elif (not cooking_now and action == "set" and changed
+                  and ui.dishes and ui.recipe_confirmed):
+                old_cur = ui.dishes[cur_dish_idx]
+                kept, removed = ui.preferences.filter_dishes(ui.dishes)
+                removed_n = len(removed)
+                if removed and kept:
+                    try:
+                        new_idx = kept.index(old_cur)
+                    except ValueError:
+                        new_idx = 0
+                    ui.dishes = kept
+                    ui.dish_idx = new_idx
+                    kept_n = len(kept)
+                    msg += f"已避开{removed_n}道，剩下{kept_n}道。"
+                elif removed and not kept:
+                    kept_n = 0
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_preference",
+                             text=str(text or ""), source=source,
+                             action=action, changed=changed,
+                             avoid_tags=list(ui.preferences.filters()["avoid_tags"]),
+                             avoid_ingredients=list(
+                                 ui.preferences.filters()["avoid_ingredients"]),
+                             removed_dishes=removed_n, remaining=kept_n,
+                             cooking=cooking_now, conflict=conflict)
+            if changed:
+                _record_audit(
+                    "select", "preference",
+                    title=f"忌口更新 · 避开{ui.preferences.note() or '无'}",
+                    summary=msg[:160],
+                    meta={"action": action, "source": source,
+                          "text": str(text or ""),
+                          "tags": list(ui.preferences.filters()["avoid_tags"]),
+                          "ingredients": list(
+                              ui.preferences.filters()["avoid_ingredients"])},
+                    recipe_photo=True)
+            _speak(msg)
+            if kept_n == 0 and removed_n:
+                # 现有推荐全被新忌口排掉：按当前食材池与新忌口自动重算，不让用户卡空页
+                _confirm_and_recommend(source="voice", trigger_text=text)
+                return "preference"
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "preference"
         # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
             if interaction.is_pool_edit_request(text):
@@ -2662,6 +2762,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             dish = ui.dishes[idx] if isinstance(ui.dishes[idx], dict) else {}
             msg = interaction.explain_recommendation(
                 dish, ui.ingredients or ui.pool.active_names())
+            pref_note = (ui.preferences.note()
+                         if getattr(ui, "preferences", None) is not None else "")
+            if pref_note:
+                msg += f"（已按你的忌口避开{pref_note}）"
             ui.recipe_status = msg
             _append_ui_event(ui_log, "recipe_why", text=str(text or ""),
                              source=source, idx=idx,

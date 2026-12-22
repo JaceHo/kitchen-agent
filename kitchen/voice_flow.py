@@ -321,7 +321,11 @@ class VoiceFlow:
         self.cook = None
         self._offer_idx = 0
         self._last_inventory: dict = {"live": False, "sources": 0, "failed": 0}
+        self._last_ingredients: list[str] = list(self.available)
         self.ledger = interaction.DialogueLedger()
+        # SOTA 第五轮：会话级忌口记忆（"我不吃辣 / 对花生过敏"）自动应用到推荐
+        self.preferences = interaction.PreferenceMemory(
+            normalizer=cooking.normalize_ingredient)
 
     def _collect(self) -> tuple[list[str], dict]:
         """现场盘点优先，失败回退静态食材；如实返回来路，不伪造。"""
@@ -364,8 +368,10 @@ class VoiceFlow:
     def _start(self) -> dict:
         ingredients, inv = self._collect()
         self._last_inventory = inv
+        self._last_ingredients = list(ingredients)
+        prefs = self.preferences.filters()
         res = cooking.recommend_or_tell(ingredients, top_k=self.top_k,
-                                        recipes=self.recipes)
+                                        recipes=self.recipes, **prefs)
         dishes = list(res.get("dishes") or [])
         self.cook = None
         if not dishes:
@@ -380,8 +386,11 @@ class VoiceFlow:
         names = "、".join(cooking.dish_name(d) for d in dishes[:self.top_k])
         seen = ("刚拍的台面" if inv["live"] and not inv.get("empty_fallback")
                 else "现有食材")
+        pref_note = self.preferences.note()
         msg = (f"看到 {len(ingredients)} 样食材（{seen}），可以做{names}。"
                "做哪道？说「第一个」或直接报菜名。")
+        if pref_note:
+            msg = f"按你的忌口避开{pref_note}。" + msg
         self._emit(msg)
         return self._result("cook_start", msg, dishes=dishes, inventory=inv)
 
@@ -444,6 +453,9 @@ class VoiceFlow:
                 return self._result("explain", msg)
             dish = self.dishes[idx]
             msg = interaction.explain_recommendation(dish, self.available)
+            pref_note = self.preferences.note()
+            if pref_note:
+                msg += f"（已按你的忌口避开{pref_note}）"
             self._emit(msg)
             return self._result("explain", msg, dish=cooking.dish_name(dish))
         t = _normalize(text)
@@ -511,6 +523,62 @@ class VoiceFlow:
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)
             return self._result("recap", msg)
+        # SOTA 第五轮：饮食偏好/忌口记忆先于选菜与做菜指令；否定选项/退出语不误吞
+        pref = self.preferences.apply(
+            text, known_dishes=[cooking.dish_name(d) for d in self.dishes],
+            known_ingredients=cooking.known_ingredients(self.recipes))
+        if pref is not None:
+            action = pref.get("action")
+            changed = bool(pref.get("changed"))
+            msg = pref["message"]
+            extra: dict = {"action": action, "changed": changed,
+                           "filters": self.preferences.filters()}
+            if (self.phase == "cooking" and self.cook is not None
+                    and changed and action in ("set", "clear")):
+                conflict = self.preferences.conflicts(self.cook.dish)
+                if conflict:
+                    msg += (f"不过正在做的这道含{'、'.join(conflict)}，"
+                            "要停就说「结束」。")
+                extra["conflict"] = conflict
+            elif (self.phase == "choosing" and self.dishes
+                  and action == "set" and changed):
+                kept, removed = self.preferences.filter_dishes(self.dishes)
+                if removed:
+                    if kept:
+                        self.dishes = kept
+                        self._offer_idx = max(
+                            0, min(self._offer_idx, len(kept) - 1))
+                        names = "、".join(
+                            cooking.dish_name(d) for d in kept[:self.top_k])
+                        msg += (f"已避开{len(removed)}道，现在能做{names}；"
+                                "说「第一个」或菜名。")
+                    else:
+                        items = list(self._last_ingredients or self.available)
+                        res2 = cooking.recommend_or_tell(
+                            items, top_k=self.top_k, recipes=self.recipes,
+                            **self.preferences.filters())
+                        new_dishes = list(res2.get("dishes") or [])
+                        if new_dishes:
+                            self.dishes = new_dishes
+                            self._offer_idx = 0
+                            names = "、".join(
+                                cooking.dish_name(d)
+                                for d in new_dishes[:self.top_k])
+                            msg += (f"已避开{len(removed)}道，按新忌口重算可以做"
+                                    f"{names}；说「第一个」或菜名。")
+                        else:
+                            self.dishes = []
+                            self.phase = "idle"
+                            self._offer_idx = 0
+                            msg += (res2.get("message")
+                                    or "按现在忌口没找到能做的菜。")
+                    extra["filtered"] = len(removed)
+                    extra["remaining"] = len(self.dishes)
+            elif (self.phase == "choosing" and self.dishes
+                  and action == "clear" and changed):
+                msg += "以后推荐会正常带上；想重算就说「今天吃什么」。"
+            self._emit(msg)
+            return self._result("preference", msg, **extra)
         if interaction.is_pool_edit_request(text):
             return self._back_to_pool()
         if interaction.is_undo_request(text) and self.phase != "cooking":
