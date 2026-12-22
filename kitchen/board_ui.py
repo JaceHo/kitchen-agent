@@ -875,12 +875,23 @@ class KitchenUI:
         right_w = w - 16 - right_x
         return (16, top, preview_w, preview_h), right_x, right_w
 
+    def _draw_overlay_badge(self, c, image, x: int, y: int, label: str, rgb):
+        """画面左上角徽标：文字与圆点指示器共用同一条垂直中线，避免文字偏高。"""
+        scale = 0.58
+        bw = max(88, len(label) * 16 + 34)
+        bx, by, bh = x + 8, y + 8, 28
+        c.draw_rect(bx, by, bw, bh, self._color(image, BG), thickness=-1)
+        center_y = by + bh // 2
+        # 圆点按徽标垂直中线居中（8px 高）；文字按与按钮一致的 24*scale 字高居中。
+        c.draw_rect(x + 16, center_y - 4, 8, 8,
+                    self._color(image, rgb), thickness=-1)
+        text_h = int(round(24 * scale))
+        ty = center_y - text_h // 2
+        c.draw_string(x + 30, ty, label, self._color(image, rgb), scale=scale)
+
     def _draw_live_badge(self, c, image, x: int, y: int, label: str = "实时台面"):
         """在实时画面左上角叠一个小徽标，不占版面也不遮挡主体。"""
-        bw = max(88, len(label) * 16 + 34)
-        c.draw_rect(x + 8, y + 8, bw, 28, self._color(image, BG), thickness=-1)
-        c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, ACCENT), thickness=-1)
-        c.draw_string(x + 30, y + 12, label, self._color(image, ACCENT), scale=0.58)
+        self._draw_overlay_badge(c, image, x, y, label, ACCENT)
 
     def _draw_diet_strip(self, c, image, x: int, y: int, w: int, text: str):
         """菜谱页左图底部上一行「今日粗估」：只展示已记录餐次，不遮主画面。"""
@@ -990,10 +1001,7 @@ class KitchenUI:
 
     # ------------------------------------------------------------ 复盘回看页
     def _draw_audit_badge(self, c, image, x: int, y: int, label: str, rgb):
-        bw = max(88, len(label) * 16 + 34)
-        c.draw_rect(x + 8, y + 8, bw, 28, self._color(image, BG), thickness=-1)
-        c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, rgb), thickness=-1)
-        c.draw_string(x + 30, y + 12, label, self._color(image, rgb), scale=0.58)
+        self._draw_overlay_badge(c, image, x, y, label, rgb)
 
     def _render_audit(self, c, image, w, h):
         """复盘回看：左侧实拍证据主图 + 右侧 4 行带缩略图时间线 + 底部翻页/筛选。

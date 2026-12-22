@@ -1059,6 +1059,29 @@ def test_edge_cro_patrol_live_badge_and_risk_color_bar(tmp_path):
                for (x, y, w, h, c) in ui._canvas.rects)
 
 
+def test_live_badge_text_and_indicator_are_vertically_centered(tmp_path):
+    """实时台面徽标内：文字与圆点指示器都对齐徽标垂直中线，不偏高/偏低。"""
+    ui, _ = _make_ui(tmp_path)
+    live = tmp_path / "live.jpg"
+    live.write_bytes(b"L")
+    ui.set_live_frame(str(live), now=1.0)
+    ui.render()
+    # 主视图 (16,58,368,276) → 徽标 (24,66,w≥88,28)
+    badge = next(r for r in ui._canvas.rects
+                 if r[0] == 24 and r[1] == 66 and r[3] == 28)
+    dot = next(r for r in ui._canvas.rects
+               if r[2] == 8 and r[3] == 8 and r[0] == 32 and 66 <= r[1] <= 86)
+    tx, ty, label, _, scale = next(t for t in ui._canvas.texts
+                                   if t[2] == "实时台面")
+    badge_cy = badge[1] + badge[3] / 2
+    dot_cy = dot[1] + dot[3] / 2
+    text_cy = ty + round(24 * scale) / 2
+    assert abs(dot_cy - badge_cy) <= 0.5, (dot, badge)
+    assert abs(text_cy - badge_cy) <= 0.5, (ty, scale, badge)
+    assert abs(text_cy - dot_cy) <= 0.5, (ty, scale, dot)
+    assert label == "实时台面" and tx == 46
+
+
 def test_edge_cro_pool_chips_enlarged_and_zero_active_confirm_disabled_look(tmp_path):
     """食材池 chips 48px 高、名字/来源字号更大；全去掉时确认按钮显示「至少留1样」灰态。"""
     ui, _ = _make_ui(tmp_path)
