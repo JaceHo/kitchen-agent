@@ -37,6 +37,7 @@ CLAIM_FILES = [
     "docs/JUDGE-QUICKSTART.md",
     "docs/MODEL-CONTRIBUTION.md",
     "docs/NUTRITION-MEMORY.md",
+    "docs/HARNESS-MEMORY.md",
 ]
 
 # 禁词：与链路事实矛盾，或无法复算的绝对化承诺
@@ -87,6 +88,7 @@ REQUIRED = {
     "docs/JUDGE-QUICKSTART.md": ["claims_lint", "LOCAL-MODEL.md"],
     "docs/MODEL-CONTRIBUTION.md": ["本地模型", "MAP"],
     "docs/NUTRITION-MEMORY.md": ["粗估", "非医疗", "中国居民膳食指南", "参考摄入"],
+    "docs/HARNESS-MEMORY.md": ["粗估", "非医疗", "SHA-256", "observe"],
 }
 
 

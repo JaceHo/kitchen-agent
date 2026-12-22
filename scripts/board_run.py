@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from kitchen import board, local_cv, omni_realtime, settings, social, vision  # noqa: E402
+from kitchen import board, local_cv, omni_realtime, settings, social, vision, visual_verify  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
 from kitchen.prefilter import PrefilterState  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
@@ -399,6 +399,13 @@ def _run(args) -> int:
                 "live_interval": args.live_interval,
                 "live_frame_fn": realtime_cam.latest,
                 "eco_preview_fn": realtime_cam.set_power_eco,
+            })
+        # 按需视觉验证：只在步骤切换/用户说完成/风险状态变化时后台单飞调用本地 VLM，
+        # 不阻塞 640×480 UI；可用 KITCHEN_VISUAL_VERIFY=0 关闭（默认开）。
+        if str(os.environ.get("KITCHEN_VISUAL_VERIFY", "1")).strip() != "0":
+            upload_kwargs.update({
+                "visual_verify_fn": visual_verify.verify_step,
+                "visual_risk_verify_fn": visual_verify.verify_risk,
             })
         # 闲时省电：屏幕/预览/可选语音分层休眠；0 关闭休眠时也关闭降亮。
         idle_sleep = max(0.0, float(args.idle_sleep_sec or 0.0))

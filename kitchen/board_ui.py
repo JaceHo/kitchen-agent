@@ -33,10 +33,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from . import agent_harness
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
 from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, social
+from . import experience_memory
+from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
@@ -200,6 +203,8 @@ class KitchenUI:
         # 营养记忆：今日汇总（由 run_ui_loop 注入；None 表示未加载）
         self.diet_summary: dict | None = None
         self.diet_updated_at: float = 0.0
+        # 经验记忆（append-only 经验摘要；由 run_ui_loop 注入；None 表示未加载）
+        self.experience_summary: dict | None = None
 
     # ------------------------------------------------------------ 初始化
     def _modules(self):
@@ -1764,7 +1769,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 idle_sleep_sec: float = 0.0,
                 idle_sleep_audio: bool = False,
                 eco_preview_fn: Callable[[bool], None] | None = None,
-                diet_path: str | None = None) -> dict:
+                diet_path: str | None = None,
+                experience_path: str | None = None,
+                visual_verify_fn: Callable[[str, dict], dict] | None = None,
+                visual_risk_verify_fn: Callable[[str, dict], dict] | None = None,
+                visual_verify_async: bool = True,
+                step_verify_min_interval: float = 45.0,
+                harness_enabled: bool = True) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -1800,6 +1811,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     cap = _RoundCapture(capture_fn)
     need_exit = need_exit or (lambda: False)
     last_report: dict = {}
+    last_reported_risk: dict = {"value": None}
     done = 0
     next_due = 0.0
     next_live = 0.0
@@ -1877,6 +1889,34 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.diet_summary = None
         _append_ui_event(ui_log, "diet_load_failed", source="startup",
                          reason="exception")
+    # 经验记忆：append-only 摘要（读 diet_log + audit + preferences；不存照片/音频）。
+    # 坏链拒读拒写；清空只清经验摘要，不动饮食记录/家庭档案/审计。
+    experience_file = (str(experience_path) if experience_path
+                       else (str(Path(log_path).with_name(
+                           experience_memory.DEFAULT_LOG_NAME)) if log_path else None))
+    experience_store = experience_memory.ExperienceMemory(
+        experience_file, diet_path=diet_file,
+        audit_path=(str(audit.path) if audit is not None else None))
+    diet_ctrl = diet_dialogue.DietDialogue(diet_store, experience=experience_store)
+    ui.experience_summary = None
+    try:
+        _exp_health = experience_store.verify()
+        if _exp_health.get("ok"):
+            _prefs_snapshot = (ui.preferences.filters()
+                               if getattr(ui, "preferences", None) is not None else None)
+            ui.experience_summary = experience_store.refresh(
+                preferences=_prefs_snapshot)
+        _append_ui_event(
+            ui_log, "experience_loaded", chain_ok=bool(_exp_health.get("ok")),
+            snapshots=int((_exp_health or {}).get("count", 0) or 0),
+            stored=bool((ui.experience_summary or {}).get("stored")))
+        if not _exp_health.get("ok"):
+            _append_ui_event(ui_log, "experience_load_failed", source="startup",
+                             reason=str(_exp_health.get("reason") or "chain")[:80])
+    except Exception as e:  # noqa: BLE001 — 坏链/坏文件拒读旧经验，不阻断主 UI
+        ui.experience_summary = None
+        _append_ui_event(ui_log, "experience_load_failed", source="startup",
+                         reason=type(e).__name__)
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
     # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
     _voice_sink = (sinks or {}).get("voice_callout")
@@ -2095,14 +2135,22 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         return rec
 
     def _should_diet_preempt_mode(text: str) -> bool:
-        """「还能吃什么」在有今日饮食记录时优先回答营养缺口；没记录时仍走原菜谱模式。"""
+        """窄饮食/经验口令优先于“菜谱模式”的宽匹配（避免「常吃什么」被切页吞掉）。
+
+        - 「还能吃什么」有今日饮食记录时优先回答营养缺口；没记录时仍走原菜谱模式；
+        - 经验查询/清空若被 classify_mode_command 误判成菜谱，也优先由饮食对话处理。
+        """
         try:
-            if diet_dialogue.classify_diet_intent(text) != "diet_gap":
-                return False
-            if classify_mode_command(text) != "recipe":
-                return False
-            return bool(isinstance(ui.diet_summary, dict)
-                        and int(ui.diet_summary.get("meals", 0) or 0) > 0)
+            intent = diet_dialogue.classify_diet_intent(text)
+            mode_target = classify_mode_command(text)
+            if intent == "diet_gap":
+                if mode_target != "recipe":
+                    return False
+                return bool(isinstance(ui.diet_summary, dict)
+                            and int(ui.diet_summary.get("meals", 0) or 0) > 0)
+            if intent in ("diet_experience", "diet_experience_clear"):
+                return bool(mode_target)
+            return False
         except Exception:  # noqa: BLE001
             return False
 
@@ -2206,6 +2254,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 title = "更新营养档案"
                 summary = f"当前按{len((sm or {}).get('members') or [])}人：{labels}"
                 action = "profile"
+            elif event == "experience_cleared":
+                title = "清空饮食经验摘要"
+                summary = f"清除{int(res.get('count', 0) or 0)}条经验快照；饮食记录保留"
+                action = "experience_clear"
             else:
                 title, summary, action = event, "", "update"
             _record_audit("diet", action, title=title, summary=summary,
@@ -2227,6 +2279,17 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if snapshot_path:
             ui.snapshot(snapshot_path)
         _activity("diet")
+        if changed:
+            # 经验摘要在饮食/档案变更后刷新；清空经验本身不再立刻重建快照。
+            if event == "experience_cleared":
+                ui.experience_summary = None
+                _harness_cycle("experience_cleared", text=str(text or "")[:60])
+            elif event == "diet_profile_updated":
+                _harness_cycle("profile_changed", event=event,
+                               text=str(text or "")[:60])
+            else:
+                _harness_cycle("diet_changed", event=event,
+                               text=str(text or "")[:60])
         return intent
 
     def _flush_voice_queue() -> None:
@@ -2718,6 +2781,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             "total": ui.cook_total, "via": "voice",
                             "source": source, "text": str(text or "")},
                       recipe_photo=True)
+        _harness_cycle(
+            "step_change", trigger="voice_start", dish=dname,
+            step_idx=ui.cook_idx, step_total=ui.cook_total,
+            step_text=ui.cook_step, text=str(text or "")[:60],
+            frame=(getattr(ui, "live_frame", None) or getattr(ui, "frame_path", None)))
         ui.render()
         if snapshot_path:
             ui.snapshot(snapshot_path)
@@ -3217,6 +3285,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                           "ingredients": list(
                               ui.preferences.filters()["avoid_ingredients"])},
                     recipe_photo=True)
+                _harness_cycle("preference_changed", action=action,
+                               source=source, text=str(text or "")[:60])
             _speak(msg)
             if kept_n == 0 and removed_n:
                 # 现有推荐全被新忌口排掉：按当前食材池与新忌口自动重算，不让用户卡空页
@@ -3271,6 +3341,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                         "total": ui.cook_total, "via": "voice",
                                         "text": text},
                                   recipe_photo=True)
+                    _harness_cycle(
+                        "user_done", trigger="voice", dish=dname,
+                        step_idx=ui.cook_idx, step_total=ui.cook_total,
+                        step_text=ui.cook_step, text=str(text or "")[:60],
+                        frame=(getattr(ui, "live_frame", None)
+                               or getattr(ui, "frame_path", None)))
                 else:
                     _record_audit("cook", "step",
                                   title=f"{dname} · 第{ui.cook_idx}/{ui.cook_total}步",
@@ -3279,6 +3355,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                         "total": ui.cook_total, "via": "voice",
                                         "text": text},
                                   recipe_photo=True)
+                    _harness_cycle(
+                        "step_change", trigger="voice", dish=dname,
+                        step_idx=ui.cook_idx, step_total=ui.cook_total,
+                        step_text=ui.cook_step, text=str(text or "")[:60],
+                        frame=(getattr(ui, "live_frame", None)
+                               or getattr(ui, "frame_path", None)))
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
@@ -3699,6 +3781,366 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if snapshot_path:
             ui.snapshot(snapshot_path)
 
+    # ------------------------------------------------ SOTA: KitchenAgentHarness + 经验记忆 + 按需视觉验证
+    # 薄层统一循环：observe → decide → act → verify → remember。
+    # 现有巡检状态机 / CookSession / 饮食记忆继续确定性执行，这里只做统一上下文、
+    # 动作注册、按需验证与经验记忆刷新；不每个 tick 跑模型。
+    visual_job = {"thread": None, "results": queue.Queue(), "last_result": None,
+                  "step_last_ts": -1e9, "step_last_key": ""}
+    visual_verifier = None
+    if visual_verify_fn is not None or visual_risk_verify_fn is not None:
+        # 冷却在 board 层按“步骤类验证”统一节流；风险变化不因步骤冷却被跳过。
+        visual_verifier = visual_verify_mod.SelectiveVisualVerifier(
+            call_fn=visual_verify_fn, risk_call_fn=visual_risk_verify_fn,
+            min_interval=0.0)
+
+    def _finish_visual_result(res: dict, reason: str, frame: str | None = None) -> None:
+        if not isinstance(res, dict):
+            return
+        visual_job["last_result"] = res
+        status = str(res.get("status") or "")
+        checked = bool(res.get("checked"))
+        matches = res.get("matches") if res.get("matches") is not None else res.get("risk")
+        _append_ui_event(
+            ui_log, "visual_verify", reason=str(reason or ""),
+            kind=str(res.get("kind") or ""), status=status,
+            checked=checked, matches=str(matches or "unknown"),
+            confidence=str(res.get("confidence") or "未知"),
+            observation=str(res.get("observation") or res.get("evidence") or "")[:80],
+            hint=str(res.get("hint") or res.get("summary") or "")[:80],
+            latency_ms=int(res.get("latency_ms") or 0))
+        if status in ("checked", "error") and (checked or status == "error"):
+            try:
+                if str(res.get("kind") or "") == "risk_verify" or reason == "risk_change":
+                    _record_audit(
+                        "patrol", "verify", title="风险画面复核",
+                        summary=str(res.get("summary") or res.get("observation") or "")[:160],
+                        meta={"reason": reason, "status": status,
+                              "risk_before": res.get("risk_before"),
+                              "risk_after": res.get("risk_after"),
+                              "risk": res.get("risk"), "matches": res.get("matches"),
+                              "consistent": res.get("consistent"),
+                              "confidence": res.get("confidence"),
+                              "evidence": str(res.get("evidence") or "")[:160],
+                              "trigger": res.get("trigger")},
+                        recipe_photo=False)
+                else:
+                    _record_audit(
+                        "cook", "verify", title="步骤画面核对",
+                        summary=str(res.get("hint") or res.get("observation") or "")[:160],
+                        meta={"reason": reason, "status": status,
+                              "dish": res.get("dish"), "idx": res.get("step_idx"),
+                              "total": res.get("step_total"),
+                              "matches": res.get("matches"),
+                              "confidence": res.get("confidence"),
+                              "observation": str(res.get("observation") or "")[:160],
+                              "trigger": res.get("trigger")},
+                        recipe_photo=False)
+            except Exception:  # noqa: BLE001 — 审计失败不影响视觉验证结果
+                pass
+        # 画面明确不符/看不清时给一条短提示，不覆盖步骤大字。
+        if status == "checked" and ui.page == "recipe" and str(matches or "") in (
+                "no", "danger", "warn", "unknown"):
+            tip = str(res.get("hint") or res.get("observation")
+                      or res.get("summary") or "画面看不清")[:22]
+            try:
+                ui.set_notice(f"画面核对：{tip}", seconds=4.0)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _action_verify_visual_async(payload: dict) -> dict:
+        req = dict(payload or {})
+        if visual_verifier is None:
+            return {"checked": False, "status": "skipped",
+                    "reason": "no_verifier", "matches": "unknown"}
+        reason = str(req.get("reason") or req.get("trigger") or "")
+        if reason not in agent_harness.KitchenAgentHarness.VERIFY_REASONS:
+            return {"checked": False, "status": "skipped",
+                    "reason": "reason_not_allowed", "matches": "unknown"}
+        frame = req.get("frame") or req.get("frame_path")
+        try:
+            has_frame = bool(frame and Path(str(frame)).is_file())
+        except OSError:
+            has_frame = False
+        if not has_frame:
+            return {"checked": False, "status": "skipped",
+                    "reason": "no_frame", "matches": "unknown"}
+        t = visual_job.get("thread")
+        if t is not None and t.is_alive():
+            return {"checked": False, "status": "skipped",
+                    "reason": "busy", "matches": "unknown"}
+        now = time.time()
+        if reason != "risk_change":
+            key = (f"{req.get('dish') or ''}:{req.get('step_idx') or 0}:"
+                   f"{str(req.get('step_text') or '')[:80]}:{req.get('trigger') or reason}")
+            ivl = max(0.0, float(step_verify_min_interval or 0.0))
+            if ivl > 0 and now - float(visual_job.get("step_last_ts") or -1e9) < ivl:
+                return {"checked": False, "status": "skipped",
+                        "reason": "duplicate" if key == visual_job.get("step_last_key")
+                        else "cooldown", "matches": "unknown"}
+            visual_job["step_last_ts"] = now
+            visual_job["step_last_key"] = key
+
+        def _run_one() -> dict:
+            if reason == "risk_change":
+                return visual_verifier.verify_risk(
+                    str(frame),
+                    risk_before=str(req.get("risk_before") or ""),
+                    risk_after=str(req.get("risk_after") or "unknown"),
+                    trigger="risk_change")
+            return visual_verifier.verify_step(
+                str(frame), dish=str(req.get("dish") or ""),
+                step_idx=int(req.get("step_idx") or 0),
+                step_total=int(req.get("step_total") or 0),
+                step_text=str(req.get("step_text") or ""),
+                trigger=reason)
+
+        if not visual_verify_async:
+            res = _run_one()
+            _finish_visual_result(res, reason, frame=str(frame))
+            return res
+
+        def _job() -> None:
+            try:
+                out = _run_one()
+            except Exception as e:  # noqa: BLE001 — 后台失败转结构化结果，不崩 UI
+                out = {"checked": False, "status": "error",
+                       "reason": "verifier_exception", "matches": "unknown",
+                       "confidence": "未知", "observation": "",
+                       "hint": "", "error": f"{type(e).__name__}: {e}"[:160]}
+            visual_job["results"].put((out, reason, str(frame)))
+
+        th = threading.Thread(target=_job, name="kitchen-visual-verify", daemon=True)
+        visual_job["thread"] = th
+        th.start()
+        return {"checked": False, "status": "pending", "reason": "scheduled",
+                "matches": "unknown", "trigger": reason}
+
+    def _drain_visual_verify_results() -> int:
+        drained = 0
+        while True:
+            try:
+                out, reason, frame = visual_job["results"].get_nowait()
+            except queue.Empty:
+                break
+            except Exception:  # noqa: BLE001
+                break
+            drained += 1
+            _finish_visual_result(out, reason, frame=frame)
+        t = visual_job.get("thread")
+        if t is not None and not t.is_alive() and visual_job["results"].empty():
+            visual_job["thread"] = None
+        return drained
+
+    def _harness_observe() -> agent_harness.SessionContext:
+        dish = ""
+        if ui.dishes:
+            try:
+                item = ui.dishes[min(max(0, ui.dish_idx), len(ui.dishes) - 1)]
+                if isinstance(item, dict):
+                    dish = str(item.get("name", "") or "")
+            except Exception:  # noqa: BLE001
+                dish = ""
+        sm = ui.diet_summary if isinstance(ui.diet_summary, dict) else {}
+        ings = (list(ui.pool.active_names()) if getattr(ui, "pool", None)
+                else list(ui.ingredients or []))
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
+        exp = (ui.experience_summary
+               if isinstance(ui.experience_summary, dict) else None)
+        return agent_harness.SessionContext(
+            page=str(ui.page or "patrol"), mode=str(state.mode or "home"),
+            risk=str(getattr(ui, "risk", "") or "unknown"),
+            acknowledged=bool(ui.acknowledged), alert_active=bool(ui.alert),
+            alert_text=str(ui.alert or "")[:80], dish=dish,
+            dish_idx=int(ui.dish_idx or 0), dishes_count=len(ui.dishes or []),
+            cook_active=bool(ui.cook is not None and ui.cook_step),
+            cook_idx=int(ui.cook_idx or 0), cook_total=int(ui.cook_total or 0),
+            cook_done=bool(ui.cook is not None and getattr(ui.cook, "done", False)),
+            step_text=str(ui.cook_step or "")[:200], ingredients=ings,
+            pool_confirm=bool(ui.pool_confirm),
+            recipe_confirmed=bool(ui.recipe_confirmed),
+            pending_meal=bool(getattr(diet_ctrl, "_pending_log", None)),
+            profile_members=list(diet_store.members() or []),
+            profile_labels=[str(x) for x in (sm.get("profile_labels") or [])],
+            meals_today=int(sm.get("meals", 0) or 0),
+            gaps_today=[str(x) for x in (sm.get("gaps") or [])],
+            preference_tags=[str(x) for x in (prefs.get("avoid_tags") or [])],
+            preference_ingredients=[str(x) for x in
+                                    (prefs.get("avoid_ingredients") or [])],
+            experience_summary=(experience_memory.ExperienceMemory.format_summary(exp)
+                                if exp else ""),
+        )
+
+    def _current_dish_name() -> str:
+        if not ui.dishes:
+            return ""
+        try:
+            item = ui.dishes[min(max(0, ui.dish_idx), len(ui.dishes) - 1)]
+            return str(item.get("name", "") or "") if isinstance(item, dict) else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _harness_action_start_cook(payload: dict) -> dict:
+        if not ui.dishes:
+            return {"executed": False, "skipped": True, "reason": "no_dishes"}
+        idx = payload.get("idx")
+        if idx is not None:
+            try:
+                ui.dish_idx = max(0, min(len(ui.dishes) - 1, int(idx)))
+            except (TypeError, ValueError):
+                pass
+        ui.cook = None
+        ui.cook_step = ""
+        ui.cook_idx = ui.cook_total = 0
+        ui.cook_next()
+        return {"executed": True, "dish": _current_dish_name(),
+                "idx": int(ui.cook_idx or 0),
+                "total": int(ui.cook_total or 0),
+                "step": str(ui.cook_step or "")}
+
+    def _harness_action_cook_next(payload: dict) -> dict:
+        if not ui.dishes:
+            return {"executed": False, "skipped": True, "reason": "no_dishes"}
+        ui.cook_next()
+        return {"executed": True, "dish": _current_dish_name(),
+                "idx": int(ui.cook_idx or 0),
+                "total": int(ui.cook_total or 0),
+                "done": bool(ui.cook is not None and getattr(ui.cook, "done", False)),
+                "step": str(ui.cook_step or "")}
+
+    def _harness_action_log_meal(payload: dict) -> dict:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            dish = str(payload.get("dish") or _current_dish_name()).strip()
+            if not dish:
+                return {"executed": False, "skipped": True, "reason": "no_dish"}
+            text = f"记一下这顿 {dish}"
+            servings = payload.get("servings")
+            if servings:
+                try:
+                    text += f" {float(servings):g}人份"
+                except (TypeError, ValueError):
+                    pass
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
+        ings = list(ui.pool.active_names()) if getattr(ui, "pool", None) else []
+        res = diet_ctrl.handle(
+            text, current_dish=_current_dish_name(),
+            cooking_done=bool(ui.cook is not None and getattr(ui.cook, "done", False)),
+            ingredients=ings, preferences=prefs)
+        changed = bool(res.get("changed"))
+        if changed:
+            _refresh_diet_view()
+            try:
+                _prefs = (ui.preferences.filters()
+                          if getattr(ui, "preferences", None) is not None else None)
+                ui.experience_summary = experience_store.refresh(preferences=_prefs)
+            except Exception:  # noqa: BLE001 — 经验坏链不阻断记账
+                pass
+        return {"executed": True, "intent": res.get("intent"),
+                "changed": changed, "reply": str(res.get("reply") or "")[:160],
+                "log": res.get("log")}
+
+    def _harness_action_gap_recommend(payload: dict) -> dict:
+        ings = list(payload.get("ingredients") or (
+            ui.pool.active_names() if getattr(ui, "pool", None) else []))
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
+        res = diet_ctrl.handle(
+            "还能吃什么", current_dish=_current_dish_name(),
+            ingredients=ings, preferences=prefs)
+        return {"executed": True, "intent": res.get("intent"),
+                "changed": bool(res.get("changed")),
+                "reply": str(res.get("reply") or "")[:200]}
+
+    def _harness_action_acknowledge_alert(payload: dict) -> dict:
+        nonlocal state
+        state = acknowledge(state, time.time())
+        if on_state is not None:
+            on_state(state)
+        ui.alert = None
+        ui.acknowledged = True
+        ui.set_status("已确认：我在这里（90s 内降级）")
+        _append_ui_event(ui_log, "ack")
+        _record_audit("patrol", "ack", title="我在这里",
+                      summary="用户确认在场，90 秒内降级",
+                      meta={"mode": state.mode}, recipe_photo=True)
+        ui.render()
+        return {"executed": True, "acknowledged": True, "mode": state.mode}
+
+    def _refresh_experience(reason: str = "") -> dict | None:
+        try:
+            prefs = (ui.preferences.filters()
+                     if getattr(ui, "preferences", None) is not None else None)
+            sm = experience_store.refresh(preferences=prefs)
+            ui.experience_summary = sm
+            return sm
+        except Exception as e:  # noqa: BLE001 — 坏链拒写并如实记录
+            if not experience_store.verify().get("ok"):
+                ui.experience_summary = None
+            _append_ui_event(ui_log, "experience_refresh_failed",
+                             reason=f"{type(e).__name__}", source=str(reason or ""))
+            return None
+
+    def _harness_remember_hook(payload: dict) -> dict:
+        _append_ui_event(
+            ui_log, "harness_cycle", kind=str(payload.get("kind") or ""),
+            remembered=bool(payload.get("remembered")),
+            actions=list(payload.get("actions") or []),
+            verify_checked=int(payload.get("verify_checked") or 0),
+            verify_issues=int(payload.get("verify_issues") or 0))
+        return {"logged": True}
+
+    harness = None
+    if harness_enabled:
+        harness = agent_harness.KitchenAgentHarness(
+            observe_fn=_harness_observe,
+            actions={
+                "start_cook": _harness_action_start_cook,
+                "cook_next": _harness_action_cook_next,
+                "log_meal": _harness_action_log_meal,
+                "gap_recommend": _harness_action_gap_recommend,
+                "acknowledge_alert": _harness_action_acknowledge_alert,
+            },
+            verifier=visual_verifier,
+            experience=experience_store,
+            remember_fn=_harness_remember_hook)
+        # 视觉动作在 board 上走单飞后台线程（VLM ~8.5s/帧不能阻塞 640×480 触摸/预览）
+        harness.bind({"verify_visual": _action_verify_visual_async})
+        _append_ui_event(
+            ui_log, "harness_ready", loop=list(["observe", "decide", "act",
+                                                "verify", "remember"]),
+            actions=[a["name"] for a in harness.actions.describe()],
+            has_verifier=bool(visual_verifier is not None),
+            has_experience=True,
+            visual_async=bool(visual_verify_async))
+
+    def _harness_cycle(kind: str, **payload) -> dict | None:
+        if harness is None:
+            return None
+        event = {"kind": str(kind or "")}
+        event.update(payload)
+        try:
+            res = harness.run_cycle(event)
+            for act_res in (res.get("actions") or []):
+                if (act_res.get("action") == "remember_experience"
+                        and act_res.get("ok")):
+                    out = act_res.get("result") if isinstance(
+                        act_res.get("result"), dict) else {}
+                    sm = out.get("summary")
+                    if isinstance(sm, dict):
+                        ui.experience_summary = sm
+                    elif out.get("error"):
+                        _append_ui_event(ui_log, "experience_refresh_failed",
+                                         reason=str(out.get("error"))[:80],
+                                         source=str(kind or ""))
+            return res
+        except Exception as e:  # noqa: BLE001 — harness 异常不能拖垮主 UI
+            _append_ui_event(ui_log, "harness_error", kind=str(kind or ""),
+                             error=type(e).__name__)
+            return None
+
     while not need_exit() and (rounds == 0 or done < rounds):
         _persist_continuity()
         try:
@@ -3727,6 +4169,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 # 语音口令是最快的人工唤醒路径：先恢复屏幕/后台预览，再处理文本。
                 _user_activity("voice")
         _poll_cam_result()
+        _drain_visual_verify_results()
         _drain_voice_queue()
         _drain_omni_events()
         if handoff_req["app"]:
@@ -3779,6 +4222,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 last_report = report
                 ui.set_report(report, frame=cap.frame, state=state)
                 risk = str(report.get("risk") or "unknown")
+                _prev_reported_risk = last_reported_risk["value"]
+                last_reported_risk["value"] = risk
                 # 安全告警/失败/unknown 必须唤醒屏幕；正常 safe 巡检在休眠中静默完成。
                 if job["alerts"] or risk in ("warn", "danger", "unknown"):
                     _user_activity("patrol_alert" if job["alerts"] else "patrol_risk")
@@ -3804,6 +4249,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                     "abnormal": report.get("abnormal", []),
                                     "points": report.get("points"),
                                     "detail": details, "mode": job.get("spawn_mode")})
+                # 风险状态变化才触发按需画面复核（首轮 warn/danger 也算安全相关变化）
+                if ((_prev_reported_risk is not None and risk != _prev_reported_risk)
+                        or (_prev_reported_risk is None and risk in ("warn", "danger"))):
+                    _harness_cycle(
+                        "risk_change",
+                        frame=(cap.frame or getattr(ui, "live_frame", None)
+                               or getattr(ui, "frame_path", None)),
+                        risk_before=str(_prev_reported_risk or "unknown"),
+                        risk_after=risk, trigger="patrol")
                 done += 1
             job.update({"result": None, "error": None, "alerts": []})
             ui.render()
@@ -4076,16 +4530,22 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                               meta={"mode": mode}, recipe_photo=True)
                 ui.render()
             elif act == "ack":
-                state = acknowledge(state, time.time())
-                if on_state is not None:
-                    on_state(state)
-                ui.alert = None
-                ui.acknowledged = True
-                ui.set_status("已确认：我在这里（90s 内降级）")
-                _append_ui_event(ui_log, "ack")
-                _record_audit("patrol", "ack", title="我在这里",
-                              summary="用户确认在场，90 秒内降级",
-                              meta={"mode": state.mode}, recipe_photo=True)
+                _ack_res = None
+                if harness is not None:
+                    _ack_res = harness.actions.dispatch(
+                        "acknowledge_alert", {"source": "button"})
+                if not (_ack_res and _ack_res.get("ok")):
+                    state = acknowledge(state, time.time())
+                    if on_state is not None:
+                        on_state(state)
+                    ui.alert = None
+                    ui.acknowledged = True
+                    ui.set_status("已确认：我在这里（90s 内降级）")
+                    _append_ui_event(ui_log, "ack")
+                    _record_audit("patrol", "ack", title="我在这里",
+                                  summary="用户确认在场，90 秒内降级",
+                                  meta={"mode": state.mode}, recipe_photo=True)
+                _harness_cycle("ack", trigger="button")
                 ui.render()
             elif act in ("pool_prev", "pool_next"):
                 pages = ui.pool_page_count()
@@ -4205,7 +4665,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             elif act == "recipe_step":
                 was_cook = ui.cook is not None and bool(ui.cook_step)
                 was_done = bool(ui.cook and ui.cook.done)
-                ui.cook_next()
+                _cook_act = None
+                if harness is not None:
+                    _cook_act = harness.actions.dispatch("cook_next",
+                                                          {"via": "button"})
+                if not (_cook_act and _cook_act.get("ok")
+                        and isinstance(_cook_act.get("result"), dict)
+                        and _cook_act["result"].get("executed")):
+                    ui.cook_next()
                 dname = (str(ui.dishes[ui.dish_idx].get("name", ""))
                          if ui.dishes and isinstance(ui.dishes[ui.dish_idx], dict)
                          else "这道菜")
@@ -4237,6 +4704,17 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                         "total": ui.cook_total, "via": "button",
                                         "done": done_now},
                                   recipe_photo=True)
+                if ui.dishes:
+                    _btn_done = bool(ui.cook and ui.cook.done)
+                    _harness_cycle(
+                        "user_done" if _btn_done else "step_change",
+                        trigger=("button_start" if not was_cook
+                                 else ("button_restart" if was_done
+                                       else "button")),
+                        dish=dname, step_idx=ui.cook_idx,
+                        step_total=ui.cook_total, step_text=ui.cook_step,
+                        frame=(getattr(ui, "live_frame", None)
+                               or getattr(ui, "frame_path", None)))
                 ui.render()
                 if snapshot_path:
                     ui.snapshot(snapshot_path)

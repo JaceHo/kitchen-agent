@@ -86,6 +86,14 @@ _GAP_QUERY_RE = re.compile(
     r"(?:推荐|来)(?:点|些)?(?:适合|能补|补缺口|补钙|补铁|补蛋白|补维C|补维生素|补纤维)|"
     r"有什么(?:推荐|菜|吃的).*(?:补|适合)|"
     r"吃什么(?:能)?补(?:钙|铁|蛋白|维C|维生素|纤维)")
+_EXPERIENCE_QUERY_RE = re.compile(
+    r"(?:我的)?(?:饮食|吃饭)?经验(?:总结|摘要|怎么样|如何|查询)?|"
+    r"(?:我的)?饮食习惯|常吃(?:什么|啥)(?:菜)?|最近口味(?:变化)?|"
+    r"口味有?(?:什么)?变化|饮食偏好变化|提醒确认率|常做什么菜")
+_EXPERIENCE_CLEAR_RE = re.compile(
+    r"(?:清空|清除|清掉|删除|删掉|删了|忘掉)(?:我的)?(?:饮食)?经验(?:记录|摘要|总结)?|"
+    r"(?:把)?(?:我的)?(?:饮食)?经验(?:记录|摘要|总结)?(?:都|全部|全)?(?:给)?"
+    r"(?:清空|清除|清掉|删掉|删除|删了|忘掉)")
 _PROFILE_QUERY_RE = re.compile(
     r"(?:营养|饮食)(?:档案|目标|参考)|每天(?:需要|该吃|要吃)?多少|每日需要|"
     r"每天(?:要|该)吃多少|家里几口人|按谁算")
@@ -219,8 +227,12 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
         return "diet_clear"
     if _REMOVE_LAST_RE.search(t):
         return "diet_remove_last"
+    if _EXPERIENCE_CLEAR_RE.search(t):
+        return "diet_experience_clear"
     if _PROFILE_RESET_RE.search(t):
         return "diet_profile_reset"
+    if _EXPERIENCE_QUERY_RE.search(t):
+        return "diet_experience"
     if _PROFILE_QUERY_RE.search(t):
         return "diet_profile_query"
     # 显式记账（带“记一下/记录/帮我记”且说到这顿/菜名/吃）优先于档案与份数，
@@ -263,9 +275,10 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
 class DietDialogue:
     """把一条文本转成记忆操作 + 回复；所有方法不抛异常给 UI。"""
 
-    def __init__(self, memory, *, recipes=None):
+    def __init__(self, memory, *, recipes=None, experience=None):
         self.memory = memory
         self.recipes = recipes
+        self.experience = experience
         self._pending_log: dict | None = None
 
     def _dish_names(self) -> list[str]:
@@ -296,7 +309,8 @@ class DietDialogue:
                 self._pending_log = None
                 dish = extract_dish(t, self.recipes)
                 other_cmd = _has(t, "删", "清空", "营养", "档案", "还能", "缺",
-                                 "记一下", "记录", "改一下", "份量", "多少")
+                                 "记一下", "记录", "改一下", "份量", "多少",
+                                 "经验", "习惯", "口味")
                 if dish and not other_cmd and not _is_question(raw):
                     return self._log_meal(
                         t, current_dish="", raw=raw,
@@ -316,6 +330,42 @@ class DietDialogue:
 
     def _handle(self, t: str, *, current_dish: str, cooking_done: bool,
                 servings: float, ingredients, preferences, raw: str = "") -> dict:
+        # 0) 经验记忆：查询 / 清空（不动饮食记录与家庭档案）
+        if _EXPERIENCE_CLEAR_RE.search(t) and "档案" not in t:
+            if self.experience is None:
+                return self._reply_result(
+                    "diet_experience_clear",
+                    "经验记忆还没接上，没有可清除的经验摘要。",
+                    event="experience_cleared")
+            n = self.experience.clear()
+            return self._reply_result(
+                "diet_experience_clear",
+                f"已清空饮食经验摘要（{int(n)}条）；饮食记录和家庭档案保留。",
+                changed=True, event="experience_cleared", extra={"count": int(n)})
+        if _EXPERIENCE_QUERY_RE.search(t):
+            if self.experience is None:
+                return self._reply_result(
+                    "diet_experience", "经验记忆还没接上，先记几顿饮食再来看看。",
+                    event="experience_query")
+            try:
+                health = self.experience.verify()
+                if not health.get("ok"):
+                    return self._reply_result(
+                        "diet_experience",
+                        "经验记录校验没通过，先不读旧经验；可以说「清空经验记录」重来。",
+                        event="experience_query")
+                sm = self.experience.latest() or self.experience.refresh(
+                    preferences=preferences, append=False)
+            except Exception as e:  # noqa: BLE001
+                sm = None
+            reply = self.experience.format_summary(sm)
+            return self._reply_result(
+                "diet_experience", reply, event="experience_query",
+                extra={"summary_meta": {
+                    "frequent_dishes": (sm or {}).get("frequent_dishes", []),
+                    "recurring_gaps": (sm or {}).get("recurring_gaps", []),
+                    "alert_stats": (sm or {}).get("alert_stats", {}),
+                }})
         # 1) 清空 / 删除上一顿
         if "档案" not in t and _CLEAR_RE.search(t):
             n = self.memory.clear()

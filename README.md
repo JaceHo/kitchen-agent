@@ -60,6 +60,12 @@
 
 **边界**：菜谱无克重，按 2 人份 + 食材类别默认克重**粗估 ±30%**，非医疗建议；不做医疗诊断、处方、精确热量承诺、云端健康档案。存储 `diet_log.jsonl`（0600、SHA-256 哈希链、30 天滚动、不存照片/音频）+ `diet_profile.json`，坏链拒读且只允许显式清空恢复。细节与 CRO 审计见 `docs/NUTRITION-MEMORY.md`、`docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md`。
 
+## Agent Harness：统一上下文 / 经验记忆 / 按需视觉验证（dev 已验证）
+
+在既有确定性模块外补了一层薄 `KitchenAgentHarness`：`SessionContext` 汇总页面/模式/风险/当前菜与步骤/食材池/家庭档案/今日粗估/偏好/经验摘要，动作注册表统一 `start_cook`、`cook_next`、`log_meal`、`gap_recommend`、`acknowledge_alert`、`verify_visual`、`remember_experience`，每轮走 `observe → decide → act → verify → remember`，不推翻原有状态机与菜谱逻辑。四类记忆各司其职：factual（忌口/家庭档案）、working（SessionContext/CookSession）、episodic（`diet_log.jsonl` + append-only `experience_log.jsonl`，SHA-256 哈希链/0600/可删可清）、procedural（`recipes.json`）。
+
+按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。细节与 dev 验证（全量 1635 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
+
 ## 模型分工（dev / qa / prod）
 
 | 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
@@ -85,7 +91,9 @@
 | `kitchen/local_omni.py` | dev 本机 MiniCPM-o 4.5 适配（音频/帧替身/服务懒加载） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + 盘点 + `CookSession` + 口语指令 |
 | `kitchen/nutrition_data.py` / `nutrition.py` | 82/82 食材成分、2 人份粗估 ±30%、膳食指南/DRIs 参考、家庭目标、缺口推荐 |
-| `kitchen/diet_memory.py` / `diet_dialogue.py` | `diet_log.jsonl`（哈希链/0600/30 天）+ `diet_profile.json` 与营养口令控制 |
+| `kitchen/diet_memory.py` / `diet_dialogue.py` | `diet_log.jsonl`（哈希链/0600/30 天）+ `diet_profile.json` 与营养/经验口令控制 |
+| `kitchen/agent_harness.py` / `experience_memory.py` / `visual_verify.py` | 统一 SessionContext/动作注册表与循环；append-only 经验摘要；按需步骤/风险视觉复核 |
+| `docs/HARNESS-MEMORY.md` | Harness、四类记忆、按需视觉验证的架构/边界/dev 验证 |
 | `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
 | `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
 | `kitchen/recipes.json` | 本地菜谱库（158 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
