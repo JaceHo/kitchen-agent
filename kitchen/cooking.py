@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import settings, social
+from . import interaction, settings, social
 from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -271,8 +271,9 @@ def recommend(
         if not (score == 1.0 or (score >= 0.5 and missing)):
             continue
         union = have | set(needs)
+        matched = [orig for orig in r["needs"] if _norm(orig) in have]
         scored.append({
-            "name": r["name"], "score": round(score, 2),
+            "name": r["name"], "score": round(score, 2), "used": matched,
             "jacc": round(len(hit) / len(union), 3) if union else 0.0,
             "missing": missing, "mins": r.get("mins", 15),
             "tags": r.get("tags", []), "steps": r.get("steps", []),
@@ -621,7 +622,7 @@ class CookSession:
     # ASR 防抖窗口：同一指令 N 秒内重复到达视为识别重复（实测 ASR 常见）
     DEBOUNCE_SEC = 1.2
 
-    def __init__(self, dish: dict, sinks: dict, servings: int = 2):
+    def __init__(self, dish: dict, sinks: dict, servings: int = 2, *, ledger=None):
         self.dish = dish
         raw_steps = dish.get("steps") if isinstance(dish, dict) else None
         if isinstance(raw_steps, str):
@@ -652,6 +653,8 @@ class CookSession:
         self.timers = [t for t in raw_timers if _valid_timer(t)]
         self.servings = _clean_servings(servings)   # 脏份量按默认 2 人份，不崩（I4）
         self.sinks = sinks if isinstance(sinks, dict) else {}
+        self.ledger = ledger
+        self.last_utterance = ""
         self.idx = 0
         self.done = False
         self._fired: set[int] = set()         # 已触发的 timer at 序号（幂等）
@@ -702,8 +705,16 @@ class CookSession:
                         and x in valid_ats}
         return s
 
-    def _emit(self, voice: str, screen: str = "") -> None:
+    def _emit(self, voice: str, screen: str = "", *, record: bool = True) -> None:
         # 语音/屏幕是独立外设：一个挂了不能拖累另一个与状态机（探针 V1 修）
+        text = str(voice or "").strip()
+        if record and text:
+            self.last_utterance = text
+            if self.ledger is not None:
+                try:
+                    self.ledger.remember(text, source="cooking", mode="recipe")
+                except Exception:  # noqa: BLE001 — 记忆失败不能拖累播报
+                    pass
         for key, msg in (("voice", voice), ("screen", screen or voice)):
             fn = self.sinks.get(key, lambda m: None)
             try:
@@ -997,6 +1008,14 @@ class CookSession:
             return {"voice": msg, "screen": msg, "done": self.done,
                     "step": None, "social": True}
         act, arg = parse_command(text)
+        if act == "recap":
+            if self.last_utterance:
+                msg = interaction.recap_reply({"text": self.last_utterance})
+            else:
+                msg = "我刚才还没说话呢。说「重复」可以再听一遍当前步骤。"
+            self._emit(msg, record=False)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "recap": True}
         # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
         if act in ("next", "switch") and self._t0 is None:
             self._t0 = now
@@ -1143,6 +1162,8 @@ def parse_command(text: str) -> tuple[str, int | None]:
             n = _cn_to_int(mp.group(1))
             if n is not None:
                 return ("switch", n)
+    if interaction.is_recap_request(t):
+        return ("recap", None)
     if t in _CMD_WORDS:
         return (_CMD_WORDS[t], None)
     for k in sorted(_CMD_WORDS, key=len, reverse=True):   # 长词优先，歧义可预期

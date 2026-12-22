@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from . import board, cooking, social
+from . import board, cooking, interaction, social
 
 # 进入技能二的口语（ normalize 后精确匹配 + 原文子串兜底）
 _COOK_START = {
@@ -320,6 +320,7 @@ class VoiceFlow:
         self.cook = None
         self._offer_idx = 0
         self._last_inventory: dict = {"live": False, "sources": 0, "failed": 0}
+        self.ledger = interaction.DialogueLedger()
 
     def _collect(self) -> tuple[list[str], dict]:
         """现场盘点优先，失败回退静态食材；如实返回来路，不伪造。"""
@@ -343,7 +344,13 @@ class VoiceFlow:
             return list(self.available), meta
         return got, meta
 
-    def _emit(self, voice: str, screen: str = "") -> None:
+    def _emit(self, voice: str, screen: str = "", *, record: bool = True) -> None:
+        text = str(voice or "").strip()
+        if record and text:
+            try:
+                self.ledger.remember(text, source="voice_flow", mode=self.phase)
+            except Exception:  # noqa: BLE001 — 记忆失败不能拖累编排
+                pass
         for key, msg in (("voice", voice), ("screen", screen or voice)):
             try:
                 self.sinks[key](msg)
@@ -386,6 +393,12 @@ class VoiceFlow:
         return (n - 1) if isinstance(n, int) and n > 0 else None
 
     def _choose(self, text: str, now: float | None = None) -> dict:
+        if self.dishes and interaction.is_reason_request(text):
+            idx = (self._offer_idx if 0 <= self._offer_idx < len(self.dishes) else 0)
+            dish = self.dishes[idx]
+            msg = interaction.explain_recommendation(dish, self.available)
+            self._emit(msg)
+            return self._result("explain", msg, dish=cooking.dish_name(dish))
         t = _normalize(text)
         neg = _CHOOSE_NEG.match(t)
         if neg:
@@ -415,7 +428,7 @@ class VoiceFlow:
                     break
         if idx is not None and 0 <= idx < len(self.dishes):
             dish = self.dishes[idx]
-            self.cook = cooking.CookSession(dish, self.sinks)
+            self.cook = cooking.CookSession(dish, self.sinks, ledger=self.ledger)
             # now 必须穿透到 CookSession.start：dev/测试注入的时钟仿真锚点
             # 若在这里丢掉，后续 timer 的 armed_at 会对不上，过点提醒永不触发。
             out = self.cook.start(now=now)
@@ -439,6 +452,18 @@ class VoiceFlow:
             # 交回主流程；不在这里改安全状态机、不动当前会话。
             return {"intent": "safety", "phase": self.phase, "handled": False,
                     "voice": "", "raw": str(text)}
+        if interaction.is_stop_request(text):
+            # 用户明确叫停：只给屏幕视觉反馈，不再继续播报语音
+            msg = "好，后面的先不播了。"
+            try:
+                self.sinks.get("screen", lambda m: None)(msg)
+            except Exception:  # noqa: BLE001 — 外设异常不中断编排
+                pass
+            return {**self._result("stop", "", handled=True), "screen": msg}
+        if interaction.is_recap_request(text):
+            msg = interaction.recap_reply(self.ledger.last())
+            self._emit(msg, record=False)
+            return self._result("recap", msg)
         if social.is_social_ack(text):
             phase = ("done" if (self.phase == "cooking" and self.cook is not None
                                and self.cook.done) else self.phase)

@@ -36,7 +36,7 @@ from typing import Callable
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
-from . import social
+from . import interaction, social
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
@@ -158,6 +158,7 @@ class KitchenUI:
         self.omni_reply = ""
         # 菜谱页语音输出通道（run_ui_loop 注入；做菜步骤/回答走这里）
         self.voice_out: Callable[[str], None] | None = None
+        self.dialogue_ledger = None
         self.cook: CookSession | None = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -1653,6 +1654,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     elif getattr(ui, "audit_path", None):
         audit = audit_mod.AuditLog(ui.audit_path)
     exit_armed_until = 0.0
+    # SOTA 交互账本：统一记住设备刚说过的话（做菜/模式/巡检/omni），供「刚才说什么」复述
+    ledger = interaction.DialogueLedger()
+    ui.dialogue_ledger = ledger
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
     # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
     _voice_sink = (sinks or {}).get("voice_callout")
@@ -1690,13 +1694,28 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         voice_out_thread.start()
     prev_voice_out = getattr(ui, "voice_out", None)
 
-    def _speak(msg: str, mode: str | None = None) -> None:
+    def _flush_spoken_queue() -> int:
+        """清空尚未播出的桌端 TTS 队列；返回丢弃条数（不碰用户 ASR 队列）。"""
+        n = 0
+        while True:
+            try:
+                voice_out_q.get_nowait()
+                n += 1
+            except Exception:  # noqa: BLE001 — 队列空
+                break
+        return n
+
+    def _speak(msg: str, mode: str | None = None, *, record: bool = True) -> None:
         text = str(msg or "").strip()
-        if callable(voice_callout) and text:
-            # 在入队时捕获当前模式（切页/口令提示按目标模式选音色）；
-            # 队列异步播报期间页面再变也不会串音色。
-            resolved = mode if mode is not None else (
-                "recipe" if getattr(ui, "page", "patrol") == "recipe" else "patrol")
+        if not text:
+            return
+        # 在入队时捕获当前模式（切页/口令提示按目标模式选音色）；
+        # 队列异步播报期间页面再变也不会串音色。
+        resolved = mode if mode is not None else (
+            "recipe" if getattr(ui, "page", "patrol") == "recipe" else "patrol")
+        if record:
+            ledger.remember(text, source="tts", mode=resolved)
+        if callable(voice_callout):
             voice_out_q.put((text, resolved))
 
     ui.voice_out = _speak
@@ -1817,6 +1836,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if txt:
                         first = not ui.omni_reply
                         ui.omni_reply = txt[:200]
+                        ledger.remember(txt, source="omni", mode="recipe")
                         ui.omni_status = "正在回答…"
                         if first:
                             _append_ui_event(ui_log, "omni_text", chars=len(txt))
@@ -2228,6 +2248,41 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
         """菜谱页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
+        # SOTA：用户叫停播报——清空未播队列 + 可选 sink stop 钩子；只给视觉反馈，不再 TTS
+        if interaction.is_stop_request(text):
+            cleared = _flush_spoken_queue()
+            sink_stopped = False
+            stop_fn = getattr(voice_callout, "stop", None)
+            if callable(stop_fn):
+                try:
+                    stop_fn()
+                    sink_stopped = True
+                except Exception:  # noqa: BLE001 — 不可中断当前播放也不能崩
+                    sink_stopped = False
+            ui.recipe_status = "好，后面的先不播了。"
+            _append_ui_event(ui_log, "voice_stop", text=str(text or ""),
+                             source=source, cleared=cleared,
+                             sink_stopped=sink_stopped)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "stop"
+        # SOTA：复述设备刚说过的话（跨模式共享账本；复述本身不覆盖原记忆）
+        if interaction.is_recap_request(text):
+            last = ledger.last()
+            if last is None and ui.cook is not None and getattr(
+                    ui.cook, "last_utterance", ""):
+                last = {"text": ui.cook.last_utterance, "source": "cooking"}
+            msg = interaction.recap_reply(last)
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_recap", text=str(text or ""),
+                             source=source, found=bool(last),
+                             from_source=(last or {}).get("source", ""))
+            _speak(msg, record=False)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "recap"
         # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
             if is_change_dish_command(text) and ui.dishes:
@@ -2285,6 +2340,26 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "social"
+        # SOTA：可解释推荐——为什么推荐这道（透明给出 used / missing / 时间）
+        if (ui.dishes and ui.recipe_confirmed
+                and interaction.is_reason_request(text)):
+            try:
+                idx = int(ui.dish_idx)
+            except (TypeError, ValueError, OverflowError):
+                idx = 0
+            idx = max(0, min(idx, len(ui.dishes) - 1))
+            dish = ui.dishes[idx] if isinstance(ui.dishes[idx], dict) else {}
+            msg = interaction.explain_recommendation(
+                dish, ui.ingredients or ui.pool.active_names())
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_why", text=str(text or ""),
+                             source=source, idx=idx,
+                             dish=str(dish.get("name", "")))
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "explain"
         # 1) 推荐态：语音选菜/换菜/拒绝/开做，和点击走同一状态机
         if ui.dishes and ui.recipe_confirmed:
             names = [str(d.get("name", "")) for d in ui.dishes
@@ -2629,8 +2704,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 wsinks["manual_confirm"] = _queue_alert
             # 巡检告警是安全播报：固定男声，即使巡检返回时用户已切到菜谱页
             if "voice_callout" in wsinks:
-                wsinks["voice_callout"] = _pin_voice_mode(
-                    wsinks["voice_callout"], "patrol")
+                wsinks["voice_callout"] = interaction.wrap_spoken_sink(
+                    _pin_voice_mode(wsinks["voice_callout"], "patrol"),
+                    ledger, source="patrol_alert", mode="patrol")
 
             def _run_patrol(_state=spawn_state, _mode=spawn_mode, _sinks=wsinks):
                 try:
