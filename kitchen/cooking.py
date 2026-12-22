@@ -745,6 +745,64 @@ class CookSession:
                 "done": False, "step": None}
 
     @_locked
+    def previous_step(self) -> dict:
+        """“上一步是什么/做了啥”是查询：只回答，不改 idx/done/计时。"""
+        n = len(self.steps)
+        if n == 0:
+            msg = "这道菜没有步骤可查。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "prev_info": True}
+        if self.done:
+            step = str(self.steps[-1] or "").strip()
+            msg = f"最后一步是第{n}步：{step}。"
+        elif self.idx <= 0:
+            msg = "还没开始做，没有上一步；说「下一步」开始。"
+        elif self.idx == 1:
+            step = str(self.steps[0] or "").strip()
+            msg = f"现在才第1步，没有上一步；当前：{step}。"
+        else:
+            prev_no = self.idx - 1
+            step = str(self.steps[prev_no - 1] or "").strip()
+            msg = f"上一步是第{prev_no}步：{step}。"
+        self._emit(msg)
+        return {"voice": msg, "screen": msg, "done": self.done,
+                "step": None, "prev_info": True}
+
+    @_locked
+    def undo(self, now: float | None = None) -> dict:
+        """纠正/回退到上一个做菜步骤；按（动作,参数）防抖，ASR 复读不会连退两步。"""
+        n = len(self.steps)
+        if n == 0:
+            msg = "这道菜没有步骤可退。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "undo": True}
+        if self.done:
+            target = n          # 做完后回退 = 回看/重做最后一步，会话复活
+        elif self.idx <= 0:
+            msg = "还没开始做，没有上一步可以退；说「下一步」开始。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "undo": True}
+        elif self.idx == 1:
+            msg = "已经是第1步了，没有更早的步骤；说「下一步」继续，或「重复」再听一遍。"
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "undo": True}
+        else:
+            target = self.idx - 1
+        # 回退后重做后面的步骤，计时必须重新计满（否则旧 _fired/_armed_at 让计时沉默）
+        for timer in self.timers:
+            at = int(timer.get("at", 0))
+            if at > target:
+                self._fired.discard(at)
+                self._armed_at.pop(at, None)
+        out = self.switch(target, now=now)
+        out["undo"] = True
+        return out
+
+    @_locked
     def next(self, now: float | None = None) -> dict:
         if self.done:
             # 探针 T6：完成后又 next/switch 进来 = 用户回头重做某步，会话应复活；
@@ -1040,6 +1098,10 @@ class CookSession:
             msg = "好，先不往下走——需要时叫「下一步」。"
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        if act == "prev_info":
+            return self.previous_step()
+        if act == "undo":
+            return self.undo(now=now)
         if act == "next":
             return self.next(now=now)
         if act == "repeat":
@@ -1109,7 +1171,9 @@ def _is_negated(t: str) -> bool:
     rest = t[m.end():]
     if not rest or rest in ("了", "动"):
         return True
-    return any(k in rest for k in _CMD_WORDS) or bool(_NUM_CMD.match(rest))
+    return (any(k in rest for k in _CMD_WORDS) or bool(_NUM_CMD.match(rest))
+            or interaction.is_undo_request(rest)
+            or interaction.is_prev_step_question(rest))
 
 
 def _cn_to_int(s: str) -> int | None:
@@ -1150,6 +1214,10 @@ def parse_command(text: str) -> tuple[str, int | None]:
         return ("empty", None)
     if _is_negated(t):
         return ("negated", None)
+    if interaction.is_prev_step_question(t):
+        return ("prev_info", None)
+    if interaction.is_undo_request(t):
+        return ("undo", None)
     m = _NUM_CMD.match(t)
     if m:
         n = _cn_to_int(m.group(1))

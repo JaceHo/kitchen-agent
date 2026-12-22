@@ -2408,7 +2408,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.cook_idx = cook.idx
             ui.cook_step = (cook.steps[cook.idx - 1]
                             if 1 <= cook.idx <= len(cook.steps) else "")
-            ui.recipe_status = f"{name} · 第{ui.cook_idx}/{ui.cook_total}步"
+            if isinstance(res, dict) and res.get("prev_info"):
+                ui.recipe_status = str(res.get("screen") or res.get("voice")
+                                       or ui.recipe_status)
+            else:
+                ui.recipe_status = f"{name} · 第{ui.cook_idx}/{ui.cook_total}步"
 
     def _voice_start_dish(idx: int, text: str, source: str) -> str:
         """语音选菜后自动开做：选中菜并直接进第 1 步（与点击「开始教学」等价）。"""
@@ -2508,6 +2512,17 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return "recap"
         # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
+            if interaction.is_pool_edit_request(text):
+                msg = "正在做菜，先不切走；做完或说「结束菜谱模式」再改食材。"
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "voice_edit_pool", text=str(text or ""),
+                                 source=source, changed=False,
+                                 reason="cooking")
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "edit_pool"
             if is_change_dish_command(text) and ui.dishes:
                 _voice_change_dish(text, source)
                 return "change_dish"
@@ -2525,7 +2540,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 return "social"
             _append_ui_event(ui_log, "voice_cook_cmd", text=text, source=source,
                              idx=ui.cook.idx, done=bool(ui.cook.done),
-                             deduped=bool(res.get("deduped")))
+                             deduped=bool(res.get("deduped")),
+                             undo=bool(res.get("undo")),
+                             prev_info=bool(res.get("prev_info")),
+                             recap=bool(res.get("recap")))
             if ui.cook.idx != before_idx or bool(ui.cook.done) != before_done:
                 dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
                 dname = str(dish.get("name", "") if isinstance(dish, dict) else "") or "这道菜"
@@ -2549,6 +2567,64 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "cook"
+        # 0.3) 非做菜态问“上一步是什么”：没有步骤就诚实说，不误落入食材解析
+        if interaction.is_prev_step_question(text):
+            msg = "现在还没开始做菜，没有上一步；说第几个或菜名开始做。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_cook_cmd", text=str(text or ""),
+                             source=source, idx=0, done=False, deduped=False,
+                             undo=False, prev_info=True, recap=False, empty=True)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "prev_info"
+        # 0.4) 非做菜态：推荐后说“改食材/上一步”= 回到食材核对（SOTA 对话回退），不吞成未知
+        if interaction.is_pool_edit_request(text) or interaction.is_undo_request(text):
+            is_undo = interaction.is_undo_request(text)
+            if not ui.pool.all_names():
+                msg = ("还没开始做菜，也没有食材可改——先放食材到镜头下，或说「还有西红柿、鸡蛋」。"
+                       if is_undo else
+                       "还没有食材可核对——先放食材到镜头下，或说「还有西红柿、鸡蛋」。")
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "voice_edit_pool", text=str(text or ""),
+                                 source=source, changed=False,
+                                 reason="empty_pool")
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "edit_pool"
+            if ui.pool_confirm and not ui.dishes:
+                msg = "现在就在食材核对页：点食材可去掉或恢复，确认后说「确认看推荐」。"
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "voice_edit_pool", text=str(text or ""),
+                                 source=source, changed=False,
+                                 reason="already_pool_confirm")
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "edit_pool"
+            lead = "好，退回上一步：" if is_undo else "好，改食材："
+            msg = lead + "回到食材核对，点食材可去掉或恢复；确认后说「确认看推荐」。"
+            ui.begin_pool_edit()
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "pool_edit", via="voice",
+                             undo=is_undo, text=str(text or ""),
+                             source=source, items=len(ui.pool.all_names()))
+            _record_audit("pool", "edit", title="语音改食材",
+                          summary=f"回到核对 · {len(ui.pool.all_names())} 样",
+                          meta={"ingredients": ui.pool.all_names(),
+                                "excluded": ui.pool.excluded_names(),
+                                "via": "voice", "source": source,
+                                "text": str(text or "")},
+                          recipe_photo=True)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "edit_pool"
         # 0.5) 非做菜态收到纯感谢/夸奖：回一句人话，不误判成食材/未知指令
         if manual and social.is_social_ack(text):
             phase = ("choosing" if ((ui.dishes and ui.recipe_confirmed)
@@ -2567,10 +2643,22 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if (ui.dishes and ui.recipe_confirmed
                 and interaction.is_reason_request(text)):
             try:
-                idx = int(ui.dish_idx)
+                cur_idx = int(ui.dish_idx)
             except (TypeError, ValueError, OverflowError):
-                idx = 0
-            idx = max(0, min(idx, len(ui.dishes) - 1))
+                cur_idx = 0
+            cur_idx = max(0, min(cur_idx, len(ui.dishes) - 1))
+            why_idxs = interaction.option_indices(text)
+            idx = why_idxs[0] if why_idxs else cur_idx
+            if not (0 <= idx < len(ui.dishes)):
+                msg = f"只有 {len(ui.dishes)} 道菜，说第1到第{len(ui.dishes)}个。"
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "recipe_why", text=str(text or ""),
+                                 source=source, idx=idx, out_of_range=True)
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "explain"
             dish = ui.dishes[idx] if isinstance(ui.dishes[idx], dict) else {}
             msg = interaction.explain_recommendation(
                 dish, ui.ingredients or ui.pool.active_names())
@@ -2585,6 +2673,65 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return "explain"
         # 1) 推荐态：语音选菜/换菜/拒绝/开做，和点击走同一状态机
         if ui.dishes and ui.recipe_confirmed:
+            # SOTA：选项对比/选项问答（问细节不等于下单，绝不误开做）
+            if interaction.is_compare_request(text):
+                idxs = interaction.option_indices(text)
+                try:
+                    cur_idx = int(ui.dish_idx)
+                except (TypeError, ValueError, OverflowError):
+                    cur_idx = 0
+                cur_idx = max(0, min(cur_idx, len(ui.dishes) - 1))
+                if len(idxs) < 2:
+                    idxs = [cur_idx] + ([i for i in range(len(ui.dishes))
+                                         if i != cur_idx][:1]
+                                        if len(ui.dishes) > 1 else [])
+                msg = interaction.compare_options(
+                    ui.dishes, idxs,
+                    ui.ingredients or ui.pool.active_names())
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "recipe_compare",
+                                 text=str(text or ""), source=source,
+                                 indices=[i + 1 for i in idxs],
+                                 count=len(ui.dishes))
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "compare"
+            if interaction.is_option_inquiry(text):
+                idxs = interaction.option_indices(text)
+                try:
+                    cur_idx = int(ui.dish_idx)
+                except (TypeError, ValueError, OverflowError):
+                    cur_idx = 0
+                cur_idx = max(0, min(cur_idx, len(ui.dishes) - 1))
+                opt_idx = idxs[0] if idxs else cur_idx
+                if not (0 <= opt_idx < len(ui.dishes)):
+                    msg = f"只有 {len(ui.dishes)} 道菜，说第1到第{len(ui.dishes)}个。"
+                    ui.recipe_status = msg
+                    _append_ui_event(ui_log, "recipe_option_info",
+                                     text=str(text or ""), source=source,
+                                     idx=opt_idx, out_of_range=True)
+                    _speak(msg)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "option_info"
+                dish = ui.dishes[opt_idx] if isinstance(
+                    ui.dishes[opt_idx], dict) else {}
+                msg = interaction.describe_option(
+                    opt_idx, dish,
+                    ui.ingredients or ui.pool.active_names())
+                ui.recipe_status = msg
+                _append_ui_event(ui_log, "recipe_option_info",
+                                 text=str(text or ""), source=source,
+                                 idx=opt_idx,
+                                 dish=str(dish.get("name", "")))
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "option_info"
             names = [str(d.get("name", "")) for d in ui.dishes
                      if isinstance(d, dict)]
             choice = classify_recipe_choice(text, names)

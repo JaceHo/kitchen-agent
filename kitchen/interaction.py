@@ -200,3 +200,250 @@ def is_stop_request(text: str) -> bool:
         return False
     t = re.sub(r"^(?:那|嗯|好)+", "", t)
     return bool(_STOP_RE.match(t))
+
+
+# ---------------------------------------------------------------- 澄清 / 纠正 / 回退（第四轮）
+# 对标 SOTA 语音 Agent 的对话修复能力：用户问选项细节不等于下单；说“上一步”是可控回退；
+# 推荐后说“改食材”能回到核对页，而不是掉进“没听出食材”的未知分支。
+
+_POOL_EDIT_KEYS = (
+    "改食材", "改一下食材", "换食材", "重选食材", "重新选食材", "重新盘点",
+    "返回食材", "回到食材", "返回选食材", "回到选食材", "食材不对",
+    "不对重新选", "重新核对食材", "核对食材",
+)
+
+
+def is_pool_edit_request(text: str) -> bool:
+    """识别“改食材 / 回到食材核对”的显式回退请求；不抢“换一道/换一个”换菜语义。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = re.sub(r"^(?:那|嗯|好|我要|我想|帮我|麻烦|请)+", "", t)
+    return any(k in t for k in _POOL_EDIT_KEYS)
+
+
+_UNDO_RE = re.compile(
+    r"^(?:(?:帮我|麻烦|请)?"
+    r"(?:撤销(?:上一步|刚才那步|刚才)?"
+    r"|(?:退回|退回到|回到|返回到?|返回)(?:上一步|前一步)"
+    r"|退一步|往回退(?:一步)?|上一步|刚才那步不算|说错了(?:重来)?(?:上一步)?)"
+    r")(?:吧|啊|呀|哦|呢)*$"
+)
+
+
+def is_undo_request(text: str) -> bool:
+    """识别做菜时“回退上一步”的控制口令；问句“上一步是什么”不算回退。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = re.sub(r"^(?:那|嗯|好|快|我要|我想|要|想|帮我|麻烦|请)+", "", t)
+    if is_prev_step_question(t):
+        return False
+    return bool(_UNDO_RE.match(t))
+
+
+_PREV_STEP_Q_RES = (
+    re.compile(r"^(?:那|嗯|请问)?(?:上一步|前一步|刚才那一步|刚才一步)"
+               r"(?:是|做的|做了|讲的是?)?(?:什么|啥|哪一步)(?:来着)?$"),
+    re.compile(r"^(?:那|嗯|请问)?(?:上一步|前一步)(?:内容)?(?:是什么|是啥|做了啥|做了什么)(?:来着)?$"),
+)
+
+
+def is_prev_step_question(text: str) -> bool:
+    """“上一步是什么/做了啥”是查询，不触发回退，也不改当前步骤。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = re.sub(r"^(?:那|嗯|请问)+", "", t)
+    return any(p.match(t) for p in _PREV_STEP_Q_RES)
+
+
+_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+           "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_OPTION_RE = re.compile(r"(第)?([0-9]+|[零一两二三四五六七八九十]+)(?:个|道|样|份|号)")
+
+
+def _cn_to_index_num(token: str) -> int | None:
+    if token.isdigit():
+        try:
+            return int(token)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if token == "十":
+        return 10
+    if len(token) == 1:
+        return _CN_NUM.get(token)
+    if len(token) == 2 and token[0] == "十":
+        return 10 + _CN_NUM.get(token[1], 0)
+    if len(token) == 2 and token[1] == "十":
+        return _CN_NUM.get(token[0], 0) * 10
+    return None
+
+
+def option_indices(text: str) -> list[int]:
+    """从“第一个和第二个哪个快”里稳定抽出 0-based 选项序号（去重保序）。"""
+    t = _clean(text)
+    if not t:
+        return []
+    out: list[int] = []
+    for m in _OPTION_RE.finditer(t):
+        has_di, token = m.group(1), m.group(2)
+        # “两个/三个”没有“第”时是数量不是序号：只有阿拉伯数字才当序号（如 2个）。
+        if not has_di and not token.isdigit():
+            continue
+        n = _cn_to_index_num(token)
+        if not isinstance(n, int) or not (1 <= n <= 99):
+            continue
+        idx = n - 1
+        if idx not in out:
+            out.append(idx)
+    return out
+
+
+_OPTION_Q_MARKERS = (
+    "是什么", "是啥", "怎么样", "怎样", "如何", "好吃吗", "难吗", "难不难",
+    "多久", "几分钟", "多少步", "几步", "缺什么", "缺啥", "用什么", "要什么",
+    "什么菜", "介绍", "说说", "讲讲", "能做吗", "行吗", "适合", "简单吗",
+    "麻烦吗", "快吗",
+)
+_OPTION_Q_DEICTIC = (
+    "这个怎么样", "这道怎么样", "这道菜怎么样", "这个难吗", "这道难吗",
+    "这道菜难吗", "这个多久", "这个要多久", "这道要多久", "这道菜要多久",
+    "这个缺什么", "这道缺什么", "这道菜缺什么",
+    "这个是什么", "这道是什么", "这道菜是什么", "这个叫什么", "这道叫什么",
+)
+
+
+def is_option_inquiry(text: str) -> bool:
+    """问某道推荐菜的细节（第二个怎么样/第二道要多久/那个呢），不是选它开做。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = re.sub(r"^(?:那|嗯|请问)+", "", t)
+    if is_compare_request(t):
+        return False
+    if any(k in t for k in _OPTION_Q_DEICTIC):
+        return True
+    idxs = option_indices(t)
+    if not idxs:
+        return False
+    if any(k in t for k in _OPTION_Q_MARKERS):
+        return True
+    return t.endswith("呢") or t.endswith("如何")
+
+
+_COMPARE_KEYS = (
+    "哪个快", "哪个更快", "哪个简单", "哪个容易", "哪个省事", "哪个好做",
+    "哪个用时短", "哪个时间短", "哪个缺", "哪个好", "有什么区别", "有啥区别",
+    "什么区别", "对比", "比较一下", "比较", "差别", "不一样",
+)
+
+
+def is_compare_request(text: str) -> bool:
+    """识别“第一个和第二个哪个快/有什么区别”的对比问句。"""
+    t = _clean(text)
+    if not t:
+        return False
+    if any(k in t for k in _COMPARE_KEYS):
+        return True
+    idxs = option_indices(t)
+    return len(idxs) >= 2 and any(k in t for k in ("哪个", "哪道", "谁"))
+
+
+def _dish_profile(dish, ingredients=None) -> dict:
+    if not isinstance(dish, dict):
+        return {"name": "", "used": [], "missing": [], "mins": 0,
+                "steps": 0, "has_ingredients": bool(ingredients)}
+    name = str(dish.get("name") or "").strip()
+    raw_used = dish.get("used") or []
+    if isinstance(raw_used, str):
+        raw_used = [raw_used]
+    used = [str(x).strip() for x in raw_used if str(x).strip()] if isinstance(
+        raw_used, (list, tuple)) else []
+    raw_missing = dish.get("missing") or []
+    if isinstance(raw_missing, str):
+        raw_missing = [raw_missing]
+    missing = [str(x).strip() for x in raw_missing if str(x).strip()] if isinstance(
+        raw_missing, (list, tuple)) else []
+    try:
+        mins = int(float(dish.get("mins", 0) or 0))
+    except (TypeError, ValueError, OverflowError):
+        mins = 0
+    if not (0 < mins < 24 * 60):
+        mins = 0
+    raw_steps = dish.get("steps")
+    if isinstance(raw_steps, str):
+        steps = 1 if raw_steps.strip() else 0
+    elif isinstance(raw_steps, (list, tuple)):
+        steps = len([x for x in raw_steps if str(x or "").strip()])
+    else:
+        steps = 0
+    return {"name": name, "used": used, "missing": missing,
+            "mins": mins, "steps": steps,
+            "has_ingredients": bool(ingredients)}
+
+
+def describe_option(index, dish, ingredients=None) -> str:
+    """把某道推荐菜讲清楚（耗时/步数/用上什么/还差什么），不改会话状态。"""
+    p = _dish_profile(dish, ingredients)
+    try:
+        idx = max(0, int(index))
+    except (TypeError, ValueError, OverflowError):
+        idx = 0
+    if not p["name"]:
+        return "这道菜的资料还不完整；想知道具体做法，先开始教学看步骤。"
+    facts = []
+    if p["mins"]:
+        facts.append(f"约{p['mins']}分钟")
+    if p["steps"]:
+        facts.append(f"共{p['steps']}步")
+    if p["missing"]:
+        facts.append(f"还差{'、'.join(p['missing'][:4])}，先买齐更好做")
+    elif p["used"]:
+        facts.append(f"用上了{'、'.join(p['used'][:4])}，食材齐全")
+    body = f"，{'，'.join(facts)}" if facts else ""
+    return f"第{idx + 1}个是「{p['name']}」{body}。"
+
+
+def compare_options(dishes, indices, ingredients=None) -> str:
+    """用确定性字段做两道（最多三道）推荐对比；不评价口味/健康，不编造数据。"""
+    items = list(dishes or []) if isinstance(dishes, (list, tuple)) else []
+    idxs: list[int] = []
+    for raw in (indices or []):
+        try:
+            i = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if 0 <= i < len(items) and i not in idxs:
+            idxs.append(i)
+    if len(idxs) < 2:
+        return "现在就推荐了 1 道菜，没有别的可对比；想知道细节可以问「第二个怎么样」。"
+    profiles = [(i, _dish_profile(items[i], ingredients)) for i in idxs[:3]]
+    clauses = []
+    for i, p in profiles:
+        name = p["name"] or "这道菜"
+        facts = []
+        if p["mins"]:
+            facts.append(f"约{p['mins']}分钟")
+        if p["missing"]:
+            facts.append(f"还差{'、'.join(p['missing'][:2])}")
+        elif p["used"]:
+            facts.append("食材齐全")
+        suffix = f"，{'，'.join(facts)}" if facts else ""
+        clauses.append(f"第{i + 1}个「{name}」{suffix}")
+    msg = "对比一下：" + "；".join(clauses) + "。"
+    with_mins = [(p["mins"], i, p["name"]) for i, p in profiles if p["mins"] > 0]
+    if len(with_mins) >= 2:
+        low = min(x[0] for x in with_mins)
+        fastest = [x for x in with_mins if x[0] == low]
+        if len(fastest) == 1 and len({x[0] for x in with_mins}) > 1:
+            _m, i, name = fastest[0]
+            msg += f"时间上第{i + 1}个「{name or '这道菜'}」更快。"
+    missing_counts = [len(p["missing"]) for _i, p in profiles]
+    if len(set(missing_counts)) > 1:
+        low = min(missing_counts)
+        winners = [(i, p) for i, p in profiles if len(p["missing"]) == low]
+        if len(winners) == 1:
+            i, p = winners[0]
+            msg += f"食材上第{i + 1}个「{p['name'] or '这道菜'}」更齐全。"
+    return msg

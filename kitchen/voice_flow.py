@@ -124,7 +124,8 @@ def classify_intent(text: str) -> str:
     if any(k in t for k in _CHANGE):
         return "choose"
     act, _ = cooking.parse_command(text)
-    if act in ("next", "repeat", "switch", "status", "negated"):
+    if act in ("next", "repeat", "switch", "status", "negated",
+               "undo", "prev_info", "recap"):
         return "cook_cmd"
     return "unknown"
 
@@ -392,9 +393,55 @@ class VoiceFlow:
         n = cooking._cn_to_int(digit) if digit.isdigit() else cooking._cn_to_int(digit)
         return (n - 1) if isinstance(n, int) and n > 0 else None
 
+    def _back_to_pool(self, *, undo: bool = False) -> dict:
+        """从推荐态退回食材核对（SOTA 对话修复）：不把“改食材/上一步”当未知或开做。"""
+        if self.phase == "choosing":
+            self.phase = "idle"
+            self.dishes = []
+            self.cook = None
+            self._offer_idx = 0
+            lead = "好，退回上一步：" if undo else "好，改食材："
+            msg = lead + "重新核对食材，再报一次食材或说「今天吃什么」重新盘点。"
+            self._emit(msg)
+            return self._result("edit_pool", msg)
+        if self.phase == "cooking":
+            msg = "正在做菜，先不切走；做完或说「结束」再改食材。"
+            self._emit(msg)
+            return self._result("edit_pool", msg)
+        msg = ("现在还没有上一步可以退；直接报食材，或者说「今天吃什么」开始。"
+               if undo else "现在还没开始选菜——直接报食材，或者说「今天吃什么」开始。")
+        self._emit(msg)
+        return self._result("edit_pool", msg)
+
     def _choose(self, text: str, now: float | None = None) -> dict:
+        n = len(self.dishes)
+        cur = self._offer_idx if 0 <= self._offer_idx < n else 0
+        if self.dishes and interaction.is_compare_request(text):
+            idxs = interaction.option_indices(text)
+            if len(idxs) < 2:
+                idxs = [cur] + ([i for i in range(n) if i != cur][:1] if n > 1 else [])
+            msg = interaction.compare_options(self.dishes, idxs, self.available)
+            self._emit(msg)
+            return self._result("compare", msg)
+        if self.dishes and interaction.is_option_inquiry(text):
+            idxs = interaction.option_indices(text)
+            target = idxs[0] if idxs else cur
+            if not (0 <= target < n):
+                msg = f"只有 {n} 道菜，说第1到第{n}个。"
+                self._emit(msg)
+                return self._result("option_info", msg)
+            dish = self.dishes[target]
+            msg = interaction.describe_option(target, dish, self.available)
+            self._emit(msg)
+            return self._result("option_info", msg,
+                                dish=cooking.dish_name(dish), idx=target)
         if self.dishes and interaction.is_reason_request(text):
-            idx = (self._offer_idx if 0 <= self._offer_idx < len(self.dishes) else 0)
+            idxs = interaction.option_indices(text)
+            idx = idxs[0] if idxs else cur
+            if not (0 <= idx < n):
+                msg = f"只有 {n} 道菜，说第1到第{n}个。"
+                self._emit(msg)
+                return self._result("explain", msg)
             dish = self.dishes[idx]
             msg = interaction.explain_recommendation(dish, self.available)
             self._emit(msg)
@@ -464,6 +511,10 @@ class VoiceFlow:
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)
             return self._result("recap", msg)
+        if interaction.is_pool_edit_request(text):
+            return self._back_to_pool()
+        if interaction.is_undo_request(text) and self.phase != "cooking":
+            return self._back_to_pool(undo=True)
         if social.is_social_ack(text):
             phase = ("done" if (self.phase == "cooking" and self.cook is not None
                                and self.cook.done) else self.phase)
