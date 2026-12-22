@@ -430,18 +430,15 @@ def recipe_headline_ingredients(r: dict) -> list[str]:
     return [x for x in recipe_needs(r) if _recipe_headlines(r, _match_norm(x))]
 
 
-# 用户给的食材顺序即优先级：第 1 样权重最高（1.0），之后快速衰减。
-# 结合菜名/主料命中（headline=1.0）vs 仅作为配料出现（supporting=0.3），
-# 保证「胡萝卜、洋葱」先出胡萝卜主菜，再出洋葱主菜，最后才是两者都只当配料的菜；
-# 允许单品菜（如清炒胡萝卜丝）与第一顺位食材主菜同分竞争，不强制必须凑两样。
-_QUERY_PRIORITY_WEIGHTS = (1.0, 0.55, 0.32, 0.22, 0.16, 0.12)
-_SUPPORTING_WEIGHT = 0.30
-
-
-def _query_priority_weight(index: int) -> float:
-    if index < len(_QUERY_PRIORITY_WEIGHTS):
-        return _QUERY_PRIORITY_WEIGHTS[index]
-    return max(0.08, 0.12 - 0.02 * (index - len(_QUERY_PRIORITY_WEIGHTS) + 1))
+# 推荐排序规则（2026-12-22 用户澄清）：
+# 1) 按用户报食材的先后顺序分组：第 1 样做主料（菜名/显式主料）的菜为第 0 组，
+#    第 2 样做主料的菜为第 1 组……前面组的所有菜严格高于后面组，不允许后面的菜
+#    因为同时命中更多配料而跨组插队（如「胡萝卜、洋葱、鸡爪」时洋葱主菜必须全部
+#    排在泡椒凤爪之前）；没有任何点名食材做主料的菜归入最后的「仅配料」组。
+# 2) 组内按「识别到的食材」等权重、无序匹配：每命中用户点名的一样本事记 1 分，
+#    不因食材先后顺序或主料/配料身份改变单样权重；命中样数多者优先，再看配方
+#    满足率、缺料数、Jaccard、时长。
+# 允许单品菜（如清炒胡萝卜丝/凉拌洋葱）合法竞争。
 
 
 def _ingredient_variants(norm_ing: str) -> set[str]:
@@ -500,13 +497,13 @@ def recommend(
     avoid_ings = _recommend_avoid_ingredients(avoid_ingredients)
     available = _as_items(available)         # 单值不拆字；脏容器按空库存
     have = {_match_norm(x) for x in available}
-    query_terms: list[tuple[str, float]] = []
+    query_terms: list[str] = []
     seen_query: set[str] = set()
     for x in available:
         qn = _match_norm(x)
         if qn and qn not in seen_query:
             seen_query.add(qn)
-            query_terms.append((qn, _query_priority_weight(len(query_terms))))
+            query_terms.append(qn)
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
@@ -529,20 +526,19 @@ def recommend(
             continue
         union = have | set(needs)
         matched = [orig for orig in all_needs if _match_norm(orig) in have]
-        # 内容检索相关性：原料级匹配 + 用户食材优先级 + 菜名/主料显著度。
-        # 单品菜允许（一道菜只用到用户第一顺位食材也能排最前）；隐藏配料
-        # 只给小权重，避免「冬瓜烧山药 / 咖喱鸡肉饭」这类菜名不含胡萝卜的菜
-        # 压过清炒胡萝卜丝、胡萝卜炒鸡蛋、凉拌洋葱等主料明确的菜。
-        relevance = 0.0
+        # 分组：找最早出现在用户点名单里的「主料命中」，前面组严格优先。
+        # 菜名/显式主料都不命中任一点名食材的菜，归入最后的仅配料组。
         headline_used: list[str] = []
-        for qn, qw in query_terms:
-            if qn not in needs:
-                continue
-            if _recipe_headlines(r, qn):
-                relevance += qw
+        priority_group = len(query_terms)
+        for idx, qn in enumerate(query_terms):
+            if qn in needs and _recipe_headlines(r, qn):
                 headline_used.append(qn)
-            else:
-                relevance += qw * _SUPPORTING_WEIGHT
+                if priority_group == len(query_terms):
+                    priority_group = idx
+        # 识别到的食材匹配：等权重、无序。每命中一样记 1 分（不按输入顺序
+        # 或主/配角色加权），命中样数仅在本组内比较，不能跨组插队。
+        recognized_matches = len(hit)
+        relevance = round(recognized_matches / len(query_terms), 3) if query_terms else 0.0
         scored.append({
             "name": r["name"], "score": round(score, 2), "used": matched,
             "jacc": round(len(hit) / len(union), 3) if union else 0.0,
@@ -550,15 +546,17 @@ def recommend(
             "tags": r.get("tags", []), "steps": r.get("steps", []),
             "timers": r.get("timers", []), "needs": list(all_needs),
             "needs_raw": needs,
-            "relevance": round(relevance, 3),
+            "relevance": relevance,
+            "recognized_matches": recognized_matches,
+            "priority_group": priority_group,
             "headline_used": headline_used,
         })
-    # 排序：内容相关性（食材优先级 × 主料显著度）→ 配方可用率 → 用上食材数
-    # → 缺料更少 → Jaccard → 时长。相关性优先让用户点名的第一样食材真正
-    # 排在前面；score 仍保留原「菜谱需求满足率」口径供 UI/测试读取。
-    scored.sort(key=lambda s: (-s["relevance"], -s["score"], -len(s["used"]),
-                               len(s["missing"]), -s["jacc"], s["mins"],
-                               s["name"]))
+    # 排序：用户食材顺序分组（前组全部严格高于后组）→ 组内等权重无序
+    # 识别命中数 → 配方满足率 → 缺料更少 → Jaccard → 时长。
+    # score 仍保留原「菜谱需求满足率」口径供 UI/测试读取。
+    scored.sort(key=lambda s: (s["priority_group"], -s["recognized_matches"],
+                               -s["score"], len(s["missing"]), -s["jacc"],
+                               s["mins"], s["name"]))
     out = []
     for s in scored:
         if all(_jaccard(s["needs_raw"], o["needs_raw"]) <= max_sim for o in out):

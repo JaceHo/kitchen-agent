@@ -198,14 +198,17 @@ def test_parse_command_variants_and_locked_guards():
 # ---------------------------------------------------------------- VoiceFlow 状态机
 
 def test_voiceflow_select_aliases_start_chosen_dish_and_keep_offer_idx():
-    for phrase, expected_name in (("开始做这个", None), ("做吧", None),
-                                  ("选第一个", "番茄炒蛋"), ("1号", "番茄炒蛋"),
-                                  # 用户报食材按输入顺序优先：青菜(第3) 排在 土豆(第4) 前
-                                  ("第二道菜", "清炒时蔬")):
+    for phrase, expected_name, option_idx in (
+            ("开始做这个", None, None), ("做吧", None, None),
+            ("选第一个", "番茄炒蛋", None), ("1号", "番茄炒蛋", None),
+            ("第二道菜", None, 1)):
         flow, _ = _flow()
         flow.handle("今天吃什么")
         assert flow.phase == "choosing" and len(flow.dishes) >= 2
-        want = expected_name or cooking.dish_name(flow.dishes[flow._offer_idx])
+        if option_idx is not None:
+            want = cooking.dish_name(flow.dishes[option_idx])
+        else:
+            want = expected_name or cooking.dish_name(flow.dishes[flow._offer_idx])
         r = flow.handle(phrase)
         assert r["phase"] == "cooking" and r["dish"] == want, (phrase, r)
         assert flow.cook is not None and flow.cook.idx == 0
