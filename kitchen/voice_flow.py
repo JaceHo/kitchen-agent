@@ -743,8 +743,10 @@ class VoiceFlow:
             timer_note = "本步计时之前已经响过了。"
         conflict_note = (f"不过正在做的这道含{'、'.join(conflict)}，"
                          "要停就说「结束」。" if conflict else "")
+        age = continuity.resume_age(offer, now=now)
         msg = continuity.resume_voice_text(
-            offer, timer_note=timer_note, conflict_note=conflict_note)
+            offer, timer_note=timer_note, conflict_note=conflict_note,
+            now=now)
         self.phase = "cooking"
         self.resume_offer = None
         self._emit(msg)
@@ -755,6 +757,8 @@ class VoiceFlow:
             "dishes": dishes,
             "timer_rearmed": bool(timer),
             "conflict": conflict,
+            "stale": bool(age.get("stale")),
+            "age_bucket": age.get("bucket", "unknown"),
         }
 
     def _restart_dish(self, dish: dict, *, now: float | None = None,
@@ -1061,12 +1065,17 @@ class VoiceFlow:
             if cooking_now:
                 msg = self._cooking_progress_text(now=now)
             elif self.resume_offer is not None:
-                msg = continuity.resume_offer_text(self.resume_offer)
+                msg = continuity.resume_offer_text(
+                    self.resume_offer, now=now)
             else:
                 msg = "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
             self._emit(msg)
+            age = (continuity.resume_age(self.resume_offer, now=now)
+                   if self.resume_offer is not None else None)
             return self._result("resume_status", msg,
-                                has_offer=bool(self.resume_offer))
+                                has_offer=bool(self.resume_offer),
+                                stale=bool((age or {}).get("stale")),
+                                age_bucket=(age or {}).get("bucket", ""))
         if continuity.is_resume_dismiss_request(text):
             if cooking_now:
                 msg = "正在做菜；要停就说「结束菜谱模式」，我不擅自把进度丢掉。"

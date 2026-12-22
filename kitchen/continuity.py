@@ -11,7 +11,9 @@ SOTA 语音 Agent 的「连续性」不只存在于一次进程生命周期内�
 2. `save_resume()` / `load_resume()`：原子写（临时文件 + fsync + os.replace）
    与损坏/截断/版本不符/超大文件诚实拒绝（返回 None，不崩 UI，不恢复假进度）；
 3. `resume_offer_text()` / `resume_status_line()` / `resume_voice_text()`：
-   面向用户的确定性话术——只承诺「上次做到第几步」，不猜断电期间过了多久；
+   面向用户的确定性话术——只承诺「上次做到第几步」与「上次保存大约多久前」，
+   不猜断电期间过了多久；超过 24 小时或保存时间对不上时先提示确认食材和火候，
+   但不静默过期、也不阻止用户明确说「继续做」；
    计时重新由 `CookSession.rearm_current()` 从用户确认续做的那一刻计满；
 4. 口令识别：`is_resume_status_query` / `is_resume_request` /
    `is_restart_request` / `is_resume_dismiss_request`：
@@ -37,6 +39,8 @@ MAX_RESUME_BYTES = 256 * 1024
 MAX_DISHES = 8
 MAX_POOL_ITEMS = 80
 DEFAULT_FILENAME = "resume.json"
+# 第七轮：时间感知续做——超过该时长只增加「先确认食材和火候」提示，不静默作废
+STALE_SEC = 24 * 3600
 
 
 # ---------------------------------------------------------------- 基础清洗
@@ -171,9 +175,11 @@ def build_state(*, preferences=None, cook=None, dish=None, dishes=None,
                 dish_idx: int = 0, pool=None, ingredients=None,
                 recipe_confirmed: bool = True, now: float | None = None) -> dict:
     """组装持久化状态；只有活跃做菜会话（idx>=1 且未完成）才携带 cook。"""
+    saved_at = _clean_ts(now) if _clean_ts(now) is not None else time.time()
     state = {
         "version": RESUME_VERSION,
-        "saved_at": _clean_ts(now) if _clean_ts(now) is not None else time.time(),
+        "saved_at": saved_at,
+        "cook_saved_at": 0.0,
         "preferences": _clean_prefs(preferences),
         "cook": None,
     }
@@ -213,6 +219,7 @@ def build_state(*, preferences=None, cook=None, dish=None, dishes=None,
         "ingredients": ing,
         "recipe_confirmed": bool(recipe_confirmed),
     }
+    state["cook_saved_at"] = saved_at
     return state
 
 
@@ -254,8 +261,16 @@ def normalize_state(raw) -> dict | None:
                         "recipe_confirmed": True,
                     }
     saved = _clean_ts(raw.get("saved_at"))
+    cook_saved = _clean_ts(raw.get("cook_saved_at"))
+    if cook_out is not None:
+        # 旧版（第六轮）文件没有 cook_saved_at：回退到 saved_at 作为进度保存时间
+        if cook_saved is None or cook_saved <= 0:
+            cook_saved = saved if (saved is not None and saved > 0) else 0.0
+    else:
+        cook_saved = 0.0
     return {"version": RESUME_VERSION,
             "saved_at": saved if saved is not None else 0.0,
+            "cook_saved_at": cook_saved,
             "preferences": prefs,
             "cook": cook_out}
 
@@ -265,11 +280,15 @@ def with_preferences(state, preferences, *, now: float | None = None) -> dict:
     base = normalize_state(state) if isinstance(state, dict) else None
     if base is None:
         base = {"version": RESUME_VERSION, "saved_at": 0.0,
+                "cook_saved_at": 0.0,
                 "preferences": {"tags": [], "ingredients": []}, "cook": None}
     out = dict(base)
     out["preferences"] = _clean_prefs(preferences)
     ts = _clean_ts(now)
     out["saved_at"] = ts if ts is not None else time.time()
+    # 只改偏好不能刷新「上次做饭进度」的年龄；cook 存在时沿用 normalize 得到的 cook_saved_at
+    out["cook_saved_at"] = (base.get("cook_saved_at") or 0.0
+                            if base.get("cook") is not None else 0.0)
     return out
 
 
@@ -286,6 +305,7 @@ def save_resume(path, state) -> bool:
         pass
     norm = dict(norm)
     norm["saved_at"] = round(time.time(), 3)
+    # cook_saved_at 不由保存动作刷新：偏好写入/重复保存不能让旧进度显得新鲜
     tmp_name = None
     try:
         p = Path(path)
@@ -333,6 +353,71 @@ def load_resume(path) -> dict | None:
     return normalize_state(raw)
 
 
+# ---------------------------------------------------------------- 时间感知（第七轮）
+
+def _fmt_age(age_sec: float) -> str:
+    if age_sec < 60:
+        return "不到1分钟前"
+    if age_sec < 3600:
+        return f"约{max(1, int(age_sec // 60))}分钟前"
+    if age_sec < 86400:
+        return f"约{max(1, int(age_sec // 3600))}小时前"
+    return f"约{max(1, int(age_sec // 86400))}天前"
+
+
+def _age_bucket(age_sec: float | None) -> str:
+    if age_sec is None or age_sec < 0:
+        return "unknown"
+    if age_sec < 60:
+        return "just_now"
+    if age_sec < 3600:
+        return "minutes"
+    if age_sec < 86400:
+        return "hours"
+    return "days"
+
+
+def resume_age(state, *, now: float | None = None) -> dict:
+    """返回进度保存年龄（基于 cook_saved_at 或旧文件 saved_at），不猜断电时长。
+
+    - known=False：时间戳缺失/非法，或 now 早于保存时间（时钟回拨/测试合成时钟）；
+      保守视为 stale=True，文案提示「保存时间对不上，先确认」；
+    - age_sec 是「记录时间到现在」的年龄，不是断电期间锅还在火上多久；
+    - stale 只是提示确认食材和火候，不自动删除/过期续做。
+    """
+    ts = None
+    if isinstance(state, dict):
+        cand = _clean_ts(state.get("cook_saved_at"))
+        if cand is None or cand <= 0:
+            cand = _clean_ts(state.get("saved_at"))
+        if cand is not None and cand > 0:
+            ts = cand
+    if now is None:
+        clock = time.time()
+    else:
+        clock = _clean_ts(now)
+        if clock is None:
+            return {"known": False, "age_sec": None, "age_text": "时间未知",
+                    "bucket": "unknown", "stale": True}
+    if ts is None or not math.isfinite(ts) or not math.isfinite(clock):
+        return {"known": False, "age_sec": None, "age_text": "时间未知",
+                "bucket": "unknown", "stale": True}
+    age = clock - ts
+    if age < 0:
+        return {"known": False, "age_sec": None, "age_text": "保存时间对不上",
+                "bucket": "unknown", "stale": True}
+    return {"known": True, "age_sec": age, "age_text": _fmt_age(age),
+            "bucket": _age_bucket(age), "stale": age >= STALE_SEC}
+
+
+def _freshness_note(age: dict) -> str:
+    if age.get("stale"):
+        if age.get("known"):
+            return f"注意，上次是{age['age_text']}保存的，先确认食材和火候。"
+        return "注意，上次保存时间对不上，先确认食材和火候。"
+    return ""
+
+
 # ---------------------------------------------------------------- 文案
 
 def _ctx(state) -> dict | None:
@@ -369,8 +454,8 @@ def _ctx(state) -> dict | None:
             "pool": cook.get("pool")}
 
 
-def resume_offer_text(state) -> str:
-    """进入菜谱页/被问「上次做到哪」时的自然提示；不假装知道断电经过多久。"""
+def resume_offer_text(state, *, now: float | None = None) -> str:
+    """进入菜谱页/被问「上次做到哪」时的自然提示；带保存年龄，不猜断电多久。"""
     c = _ctx(state)
     if c is None:
         return "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
@@ -380,20 +465,33 @@ def resume_offer_text(state) -> str:
         where = f"第{c['idx']}/{c['total']}步"
     else:
         where = "上次的进度"
-    return f"上次做到「{c['name']}」{where}。说「继续做」接着来，说「从头开始」重来。"
+    age = resume_age(state, now=now)
+    note = _freshness_note(age)
+    if age["known"]:
+        lead = f"上次（{age['age_text']}）做到「{c['name']}」{where}。"
+    else:
+        lead = f"上次做到「{c['name']}」{where}。"
+    return (f"{note}{lead}说「继续做」接着来，说「从头开始」重来。")
 
 
-def resume_status_line(state) -> str:
-    """菜谱页状态栏/高对比提示条用的短句（≤44 字符）。"""
+def resume_status_line(state, *, now: float | None = None) -> str:
+    """菜谱页状态栏/高对比提示条用的短句（带年龄/确认提示，尽量 ≤44 字符）。"""
     c = _ctx(state)
     if c is None:
         return ""
     total = c["total"] or 0
-    return f"上次未完 · {c['name'][:12]} {c['idx']}/{total} · 说「继续做」"
+    age = resume_age(state, now=now)
+    if age.get("stale"):
+        if age.get("known"):
+            return f"上次{age['age_text']} · {c['name'][:8]} {c['idx']}/{total} · 先确认"
+        return f"上次时间未知 · {c['name'][:8]} {c['idx']}/{total} · 先确认"
+    return (f"上次未完 · {c['name'][:10]} {c['idx']}/{total} · "
+            f"{age['age_text']} · 说「继续做」")
 
 
 def resume_voice_text(state, *, timer_note: str = "",
-                      conflict_note: str = "") -> str:
+                      conflict_note: str = "",
+                      now: float | None = None) -> str:
     """「继续做」恢复后的完整播报；计时说明由外部按真实重挂结果传入。"""
     c = _ctx(state)
     if c is None:
@@ -402,7 +500,12 @@ def resume_voice_text(state, *, timer_note: str = "",
         where = f"第{c['idx']}/{c['total']}步：{c['step']}"
     else:
         where = "上次的进度"
-    msg = f"好，接着做「{c['name']}」，{where}。"
+    age = resume_age(state, now=now)
+    msg = _freshness_note(age)
+    if age.get("known"):
+        msg += f"好，接着做「{c['name']}」，{where}（上次是{age['age_text']}保存的）。"
+    else:
+        msg += f"好，接着做「{c['name']}」，{where}。"
     if timer_note:
         msg += timer_note
     if conflict_note:

@@ -1860,6 +1860,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _offer_dish = _offer_dish[int(_offer_idx)]
         except Exception:  # noqa: BLE001
             _offer_dish = _offer_dish[0] if _offer_dish else {}
+        _loaded_age = continuity.resume_age(_loaded_resume)
         _append_ui_event(
             ui_log, "resume_loaded",
             has_cook=bool(_loaded_resume.get("cook")),
@@ -1867,7 +1868,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             idx=((_loaded_resume.get("cook") or {}).get("snapshot") or {}).get("idx", 0),
             total=len((_offer_dish or {}).get("steps") or []),
             preferences=(len((_loaded_resume.get("preferences") or {}).get("tags") or [])
-                         + len((_loaded_resume.get("preferences") or {}).get("ingredients") or [])))
+                         + len((_loaded_resume.get("preferences") or {}).get("ingredients") or [])),
+            stale=bool(_loaded_age.get("stale")),
+            age_bucket=_loaded_age.get("bucket", "unknown"))
     elif resume_file and os.path.isfile(resume_file):
         _append_ui_event(ui_log, "resume_load_failed", source="startup")
     # 饮食记忆：与 events/audit 同目录的 diet_log.jsonl + diet_profile.json；
@@ -3092,6 +3095,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         timer_note = _resume_timer_note(timer, view)
         conflict_note = (f"不过正在做的这道含{'、'.join(conflict)}，"
                          "要停就点结束或说「结束菜谱模式」。" if conflict else "")
+        resume_now = time.time()
+        age = continuity.resume_age(offer, now=resume_now)
+        stale = bool(age.get("stale"))
+        age_bucket = age.get("bucket", "unknown")
         ui.cook_total = len(ui.cook.steps)
         ui.cook_idx = ui.cook.idx
         ui.cook_step = (ui.cook.steps[ui.cook.idx - 1]
@@ -3099,22 +3106,29 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.resume_offer = None
         ui.pool_confirm = False
         ui.recipe_confirmed = True
-        ui.set_notice(f"已续做 · {dname} · 第{ui.cook_idx}/{ui.cook_total}步",
-                      seconds=4.0)
+        if stale:
+            ui.set_notice(f"已续做 · 第{ui.cook_idx}/{ui.cook_total}步 · 先确认食材和火候",
+                          seconds=4.0)
+        else:
+            ui.set_notice(f"已续做 · {dname} · 第{ui.cook_idx}/{ui.cook_total}步",
+                          seconds=4.0)
         ui.recipe_status = f"{dname} · 第{ui.cook_idx}/{ui.cook_total}步"
         msg = continuity.resume_voice_text(
-            offer, timer_note=timer_note, conflict_note=conflict_note)
+            offer, timer_note=timer_note, conflict_note=conflict_note,
+            now=resume_now)
         _append_ui_event(ui_log, "resume_continue", text=str(text or ""),
                          source=source, ok=True, dish=dname,
                          idx=ui.cook_idx, total=ui.cook_total,
-                         timer_rearmed=bool(timer), conflict=conflict)
+                         timer_rearmed=bool(timer), conflict=conflict,
+                         stale=stale, age_bucket=age_bucket)
         _record_audit("cook", "resume", title=f"续做 · {dname}",
                       summary=ui.cook_step,
                       meta={"dish": dname, "idx": ui.cook_idx,
                             "total": ui.cook_total, "via": "voice",
                             "source": source, "text": str(text or ""),
                             "timer_rearmed": bool(timer),
-                            "conflict": conflict},
+                            "conflict": conflict,
+                            "stale": stale, "age_bucket": age_bucket},
                       recipe_photo=True)
         _speak(msg)
         ui.render()
@@ -3187,13 +3201,42 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if not resume_file:
             return
         state = _capture_continuity()
-        sig_src = {k: v for k, v in state.items() if k != "saved_at"}
+        # 保存时间与进度保存时间不算内容签名：否则每轮循环都会重复写盘/刷事件
+        sig_src = {k: v for k, v in state.items()
+                   if k not in ("saved_at", "cook_saved_at")}
         try:
             sig = json.dumps(sig_src, sort_keys=True, ensure_ascii=False)
         except Exception:  # noqa: BLE001
             return
         if sig == resume_sig["sig"]:
             return
+        cook_obj = state.get("cook")
+        if isinstance(cook_obj, dict):
+            try:
+                cook_sig = json.dumps(cook_obj, sort_keys=True, ensure_ascii=False)
+            except Exception:  # noqa: BLE001
+                cook_sig = None
+            prev_cook_sig = resume_sig.get("cook_sig")
+            snap_ts = state.get("cook_saved_at") or 0.0
+            if (cook_sig is not None and prev_cook_sig is not None
+                    and cook_sig == prev_cook_sig
+                    and resume_sig.get("cook_saved_at")):
+                # 只改偏好/重复落盘：保留上次进度保存时间
+                state["cook_saved_at"] = resume_sig["cook_saved_at"]
+            elif (cook_sig is not None and prev_cook_sig is not None
+                  and cook_sig != prev_cook_sig):
+                # 做菜进度本身变了：刷新进度保存时间
+                state["cook_saved_at"] = time.time()
+            elif snap_ts <= 0:
+                # 首次落盘且状态里没有可信进度时间：用当前时间兜底
+                state["cook_saved_at"] = time.time()
+            # 首次落盘但状态自带 cook_saved_at（如刚加载的旧续做提议）：原样保留
+            resume_sig["cook_sig"] = cook_sig
+            resume_sig["cook_saved_at"] = state["cook_saved_at"]
+        else:
+            resume_sig["cook_sig"] = None
+            resume_sig["cook_saved_at"] = 0.0
+            state["cook_saved_at"] = 0.0
         empty = (not state["preferences"]["tags"]
                  and not state["preferences"]["ingredients"]
                  and not state.get("cook"))
@@ -3288,9 +3331,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             else:
                 msg = "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
             ui.recipe_status = msg
+            _status_age = (continuity.resume_age(ui.resume_offer)
+                           if had_offer else None)
             _append_ui_event(ui_log, "resume_status_query",
                              text=str(text or ""), source=source,
-                             has_offer=bool(had_offer), cooking=cooking_now)
+                             has_offer=bool(had_offer), cooking=cooking_now,
+                             stale=bool((_status_age or {}).get("stale")),
+                             age_bucket=(_status_age or {}).get("bucket", ""))
             _speak(msg)
             ui.render()
             if snapshot_path:
@@ -4690,13 +4737,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             status = continuity.resume_status_line(ui.resume_offer)
                             ui.recipe_status = status
                             ui.set_notice(status, seconds=4.0)
+                            _tab_age = continuity.resume_age(ui.resume_offer)
                             _append_ui_event(ui_log, "resume_offer_shown",
                                              has_cook=True,
                                              dish=((ui.resume_offer.get("cook") or {})
                                                    .get("snapshot") or {}).get("name", ""),
                                              idx=((ui.resume_offer.get("cook") or {})
                                                   .get("snapshot") or {}).get("idx", 0),
-                                             source="tab")
+                                             source="tab",
+                                             stale=bool(_tab_age.get("stale")),
+                                             age_bucket=_tab_age.get("bucket", "unknown"))
                         elif (social.continuity_line(entries)
                                 and not ui.pool.active_names()
                                 and not ui.dishes and ui.cook is None):
