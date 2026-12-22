@@ -3545,21 +3545,29 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "preference"
-        # 第八轮：计时暂停/恢复只在做菜中有效；未开做时诚实回话（与 VoiceFlow 同口径）
+        # 第八/九轮：计时暂停/恢复/加时只在做菜中有效；未开做时诚实回话（与 VoiceFlow 同口径）
+        _ext_req = interaction.is_timer_extend_request(text)
         if (interaction.is_timer_pause_request(text)
-                or interaction.is_timer_resume_request(text)):
+                or interaction.is_timer_resume_request(text)
+                or _ext_req):
             if not (ui.cook is not None and ui.cook_step):
                 _is_pause = interaction.is_timer_pause_request(text)
-                msg = ("现在没有正在做的菜，没有可暂停的计时。"
-                       if _is_pause else
-                       "现在没有正在做的菜，也没有暂停中的计时。")
+                _is_resume = interaction.is_timer_resume_request(text)
+                if _is_pause:
+                    msg = "现在没有正在做的菜，没有可暂停的计时。"
+                    _tev = "cook_timer_pause"
+                elif _is_resume:
+                    msg = "现在没有正在做的菜，也没有暂停中的计时。"
+                    _tev = "cook_timer_resume"
+                else:
+                    msg = "现在没有正在做的菜，也没有可加时的计时。"
+                    _tev = "cook_timer_extend"
                 ui.recipe_status = msg
                 _append_ui_event(
-                    ui_log, "cook_timer_pause" if _is_pause
-                    else "cook_timer_resume",
+                    ui_log, _tev,
                     text=str(text or ""), source=source, ok=False,
                     reason="not_cooking", remaining=None, paused_for=None,
-                    stale=False)
+                    added_sec=None, stale=False)
                 _speak(msg)
                 ui.render()
                 if snapshot_path:
@@ -3600,16 +3608,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              prev_info=bool(res.get("prev_info")),
                              recap=bool(res.get("recap")),
                              timer_paused=bool(res.get("timer_paused")),
-                             timer_resumed=bool(res.get("timer_resumed")))
+                             timer_resumed=bool(res.get("timer_resumed")),
+                             timer_extended=bool(res.get("timer_extended")))
             if res.get("timer_cmd"):
                 _timer_cmd = str(res.get("timer_cmd"))
-                _timer_ev = ("cook_timer_pause" if _timer_cmd == "pause"
-                             else "cook_timer_resume")
+                _timer_ev = {
+                    "pause": "cook_timer_pause",
+                    "resume": "cook_timer_resume",
+                    "extend": "cook_timer_extend",
+                }.get(_timer_cmd, "cook_timer_resume")
                 _append_ui_event(ui_log, _timer_ev, text=str(text or ""),
                                  source=source, ok=bool(res.get("ok")),
                                  reason=str(res.get("reason") or ""),
                                  remaining=res.get("remaining"),
                                  paused_for=res.get("paused_for"),
+                                 added_sec=res.get("added_sec"),
                                  stale=bool(res.get("stale")))
                 if res.get("ok"):
                     _tdish = ui.dishes[ui.dish_idx] if ui.dishes else {}
@@ -3620,7 +3633,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                               "source": source,
                               "text": str(text or "")[:60],
                               "reason": str(res.get("reason") or "")}
-                    for _k in ("remaining", "paused_for"):
+                    for _k in ("remaining", "paused_for", "added_sec"):
                         if res.get(_k) is not None:
                             try:
                                 _tmeta[_k] = round(float(res[_k]), 1)
@@ -3628,11 +3641,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                 pass
                     if res.get("stale"):
                         _tmeta["stale"] = True
+                    if res.get("ad_hoc"):
+                        _tmeta["ad_hoc"] = True
+                    _audit_action = {"pause": "timer_pause",
+                                     "resume": "timer_resume",
+                                     "extend": "timer_extend"}.get(
+                                         _timer_cmd, "timer_resume")
+                    _audit_title = {"pause": "暂停计时",
+                                    "resume": "继续计时",
+                                    "extend": "计时加时"}.get(
+                                        _timer_cmd, "继续计时")
                     _record_audit(
-                        "cook", "timer_pause" if _timer_cmd == "pause"
-                        else "timer_resume",
-                        title=("暂停计时" if _timer_cmd == "pause"
-                               else "继续计时"),
+                        "cook", _audit_action,
+                        title=_audit_title,
                         summary=str(res.get("voice") or "")[:80],
                         meta=_tmeta, recipe_photo=True)
             if ui.cook.idx != before_idx or bool(ui.cook.done) != before_done:

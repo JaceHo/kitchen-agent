@@ -297,6 +297,159 @@ def is_timer_resume_request(text: str) -> bool:
     return _timer_prefix_hit(t, _TIMER_RESUME_PREFIXES)
 
 
+# ---------------------------------------------------------------- 计时加时 / 再等一会儿（第九轮）
+# 厨房时序：闹钟响了用户说「再等2分钟 / 再加1分钟」，或计时中想多炖一会儿。
+# 只认带明确时长或「一会儿」的加时说法；时长支持阿拉伯/中文数字、分+秒、
+# 两分半、半分钟；一次最多 30 分钟（超过由内核诚实拒绝，不偷偷截断）。
+
+_TIMER_EXTEND_MAX_SEC = 30 * 60
+_TIMER_EXTEND_LEAD = re.compile(
+    r"^(?:那你就|那就|那|好的|好|行|可以|嗯|我们|咱们|帮我|麻烦你|麻烦|"
+    r"请你|请|直接|要不|还是|现在|先|我|要|再帮我)+")
+_TIMER_EXTEND_TAIL = re.compile(
+    r"(?:吧|啊|呀|哦|呢|啦|嘛|了|谢谢|谢了|好吗|行吗|可以吗)+$")
+_TIMER_CN_DIGITS = {
+    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_TIMER_EXTEND_RES = (
+    re.compile(r"^再等(.+)$"),
+    re.compile(r"^等(.+)$"),
+    re.compile(r"^(?:再)?(?:多等|多)(.+)$"),
+    re.compile(r"^(?:再)?(?:加|多加|增加|延长|多)(.+)$"),
+    re.compile(r"^再(?:煮|炖|焖|烤|蒸|热|炒|煎|熬|煨|泡)(.+)$"),
+    re.compile(r"^(?:把|将)?(?:本步|当前)?(?:的)?计时(?:器)?"
+               r"(?:再)?(?:加|增加|延长|多)(.+)$"),
+    re.compile(r"^(?:再)?加时(.+)$"),
+)
+
+
+def _cn_small_int(s: str) -> int | None:
+    if not s:
+        return None
+    if s == "十":
+        return 10
+    if "十" in s:
+        left, right = s.split("十", 1)
+        tens = 1 if not left else _TIMER_CN_DIGITS.get(left)
+        ones = 0 if not right else _TIMER_CN_DIGITS.get(right)
+        if tens is None or ones is None:
+            return None
+        return tens * 10 + ones
+    if len(s) == 1:
+        return _TIMER_CN_DIGITS.get(s)
+    return None
+
+
+def _parse_extend_duration(raw: str) -> int | None:
+    """把「2分钟 / 两分半 / 1分30秒 / 30秒 / 半分钟」解析成秒；非法返回 None。"""
+    tok = _clean(raw)
+    if not tok:
+        return None
+    # 半分钟 / 半小时
+    if tok in ("半分钟", "半分"):
+        return 30
+    if tok in ("半小时", "半个钟头", "半个钟"):
+        return 1800
+    # 数字 + 单位（阿拉伯或中文）
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)(分钟|分|秒钟|秒|小时)$", tok)
+    if m:
+        val = float(m.group(1))
+        unit = m.group(2)
+        if unit == "小时":
+            val *= 3600
+        elif unit in ("分钟", "分"):
+            val *= 60
+        return int(round(val))
+    m = re.match(r"^([零一二两三四五六七八九十]+)(分钟|分|秒钟|秒)$", tok)
+    if m:
+        n = _cn_small_int(m.group(1))
+        if n is None:
+            return None
+        return n * 60 if m.group(2) in ("分钟", "分") else n
+    # 「两分半 / 一分半钟 / 2分半」
+    m = re.match(r"^([零一二两三四五六七八九十]+)分半(?:钟)?$", tok)
+    if m:
+        n = _cn_small_int(m.group(1))
+        return None if n is None else n * 60 + 30
+    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)分半(?:钟)?$", tok)
+    if m:
+        return int(round(float(m.group(1)) * 60 + 30))
+    # 「1分30秒 / 两分钟二十秒」
+    m = re.match(r"^(.+?)(?:分钟|分)(.+?)秒(?:钟)?$", tok)
+    if m:
+        a_raw, b_raw = m.group(1), m.group(2)
+        if re.match(r"^[0-9]+(?:\.[0-9]+)?$", a_raw):
+            a = float(a_raw)
+        else:
+            a = _cn_small_int(a_raw)
+        if re.match(r"^[0-9]+$", b_raw):
+            b = int(b_raw)
+        else:
+            b = _cn_small_int(b_raw)
+        if a is None or b is None:
+            return None
+        return int(round(float(a) * 60 + b))
+    return None
+
+
+def _parse_extend_duration_clause(frag: str) -> int | None:
+    """时长后带自然从句（「再等2分钟我去接个电话」）时截取开头的时长。"""
+    if not frag:
+        return None
+    for end in range(len(frag), 0, -1):
+        sec = _parse_extend_duration(frag[:end])
+        if sec is None:
+            continue
+        rest = frag[end:]
+        if (not rest or rest[0] in "，,。.！!吧啊呀哦呢啦嘛了"
+                or rest.startswith(("我", "你", "帮", "麻烦", "先", "去",
+                                    "等", "看", "接", "收", "谢谢",
+                                    "现在", "要", "得"))):
+            return sec
+    return None
+
+
+def parse_timer_extend_request(text: str) -> dict | None:
+    """识别计时加时/再等一会儿；返回 {"kind":"extend","sec":N} 或 {"kind":"vague"}。"""
+    t = _clean(text)
+    if not t:
+        return None
+    t = _TIMER_EXTEND_TAIL.sub("", t)
+    while t:
+        new = _TIMER_EXTEND_LEAD.sub("", t)
+        if new == t:
+            break
+        t = new
+    if not t:
+        return None
+    # 模糊时长：只澄清不猜默认值
+    if (t in ("再等", "等会儿", "等一会", "再等等", "加时", "延时", "延长时间",
+              "再延时", "延长一点", "延长点", "再延长一点", "再延长点",
+              "延长计时", "延长一下计时", "延长本步计时",
+              "再多一点", "再加点时间", "再加一点时间")
+            or re.match(r"^(?:再)?(?:多等|等)(?:一)?(?:会儿?|下)$", t)
+            or re.match(r"^再(?:多)?(?:煮|炖|焖|烤|蒸|热|炒|煎|熬|煨|泡)"
+                        r"(?:一)?(?:会儿?|会)$", t)):
+        return {"kind": "vague"}
+    for pat in _TIMER_EXTEND_RES:
+        m = pat.match(t)
+        if not m:
+            continue
+        sec = _parse_extend_duration(m.group(1))
+        if sec is None:
+            sec = _parse_extend_duration_clause(m.group(1))
+        if sec is None or sec <= 0:
+            continue
+        return {"kind": "extend", "sec": sec,
+                "too_long": sec > _TIMER_EXTEND_MAX_SEC}
+    return None
+
+
+def is_timer_extend_request(text: str) -> bool:
+    return parse_timer_extend_request(text) is not None
+
+
 # ---------------------------------------------------------------- 澄清 / 纠正 / 回退（第四轮）
 # 对标 SOTA 语音 Agent 的对话修复能力：用户问选项细节不等于下单；说“上一步”是可控回退；
 # 推荐后说“改食材”能回到核对页，而不是掉进“没听出食材”的未知分支。

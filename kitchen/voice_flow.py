@@ -393,7 +393,7 @@ def classify_intent(text: str) -> str:
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "switch", "status", "negated",
                "undo", "prev_info", "recap",
-               "pause_timer", "resume_timer"):
+               "pause_timer", "resume_timer", "extend_timer"):
         return "cook_cmd"
     choice = classify_recipe_choice(text, [])
     if choice and choice[0] in ("choose", "change", "reject", "confirm", "start"):
@@ -1059,18 +1059,27 @@ class VoiceFlow:
             except Exception:  # noqa: BLE001 — 外设异常不中断编排
                 pass
             return {**self._result("stop", "", handled=True), "screen": msg}
-        # 第八轮：计时暂停/恢复只在做菜中有意义；未开做时诚实说明，不误动旧语义
+        # 第八/九轮：计时暂停/恢复/加时只在做菜中有意义；未开做时诚实说明，不误动旧语义
+        _ext_req = interaction.is_timer_extend_request(text)
         if (interaction.is_timer_pause_request(text)
-                or interaction.is_timer_resume_request(text)):
+                or interaction.is_timer_resume_request(text)
+                or _ext_req):
             if not (self.phase == "cooking" and self.cook is not None):
                 is_pause = interaction.is_timer_pause_request(text)
-                msg = ("现在没有正在做的菜，没有可暂停的计时。"
-                       if is_pause else
-                       "现在没有正在做的菜，也没有暂停中的计时。")
+                is_resume = interaction.is_timer_resume_request(text)
+                if is_pause:
+                    msg = "现在没有正在做的菜，没有可暂停的计时。"
+                    tcmd = "pause"
+                elif is_resume:
+                    msg = "现在没有正在做的菜，也没有暂停中的计时。"
+                    tcmd = "resume"
+                else:
+                    msg = "现在没有正在做的菜，也没有可加时的计时。"
+                    tcmd = "extend"
                 self._emit(msg)
                 return self._result(
                     "cook_cmd", msg, handled=True, reason="not_cooking",
-                    timer_cmd=("pause" if is_pause else "resume"))
+                    timer_cmd=tcmd)
         if interaction.is_recap_request(text):
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)

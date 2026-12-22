@@ -709,6 +709,9 @@ class CookSession:
         self._paused: dict[int, float] = {}       # at → 暂停时冻结的剩余秒数
         self._paused_offset: dict[int, float] = {}  # at → 原挂锚点 - 暂停时刻
         self._paused_at: float | None = None       # 暂停时刻（算已暂停多久，脏时钟不猜）
+        # 第九轮：计时加时/再等（不持久化；重启续做仍按第六/七轮边界重挂原始时长）
+        self._extra_sec: dict[int, float] = {}     # at → 运行中累计追加秒数
+        self._timer_override: dict[int, float] = {}  # at → snooze 后的本次计时秒数
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
@@ -780,6 +783,15 @@ class CookSession:
             return self._t0, True
         return _t.time(), False
 
+    def _timer_sec(self, timer: dict) -> float:
+        """本轮有效计时秒数 = snooze 覆盖值（若有）+ 运行中累计加时。"""
+        try:
+            at = int(timer.get("at", 0))
+            base = float(self._timer_override.get(at, timer.get("sec", 0)))
+            return max(0.0, base + float(self._extra_sec.get(at, 0.0)))
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
     @_locked
     def start(self, now: float | None = None) -> dict:
         mins = self.dish.get("mins", 15) if isinstance(self.dish, dict) else 15
@@ -796,6 +808,8 @@ class CookSession:
         self._paused.clear()
         self._paused_offset.clear()
         self._paused_at = None
+        self._extra_sec.clear()
+        self._timer_override.clear()
         self._last_cmd = None
         parsed_now = _clean_clock(now)
         self._t0 = parsed_now if parsed_now is not None else _t.time()   # 可注入时钟：dev 演练/探针
@@ -860,6 +874,8 @@ class CookSession:
                 self._armed_at.pop(at, None)
                 self._paused.pop(at, None)
                 self._paused_offset.pop(at, None)
+                self._extra_sec.pop(at, None)
+                self._timer_override.pop(at, None)
         out = self.switch(target, now=now)
         out["undo"] = True
         return out
@@ -905,11 +921,18 @@ class CookSession:
                 self._t0 = _now
                 self._t0_synthetic = parsed_now is not None
             off = max(0.0, _now - self._t0)
-            self._armed_at.setdefault(self.idx + 1, off)
+            target_at = self.idx + 1
+            if (target_at in self._timer_override
+                    or target_at in self._extra_sec):
+                # 上一次到过这步且加过时：重新进入按原始时长计满，不继承旧加时
+                self._timer_override.pop(target_at, None)
+                self._extra_sec.pop(target_at, None)
+                self._armed_at.pop(target_at, None)
+            self._armed_at.setdefault(target_at, off)
         voice = f"第{self.idx + 1}步，{step}"
         screen = f"{self.idx + 1}/{len(self.steps)} {step}"
         if timer:
-            voice += f"。计时{fmt_duration(timer['sec'])}，到点我叫你。"
+            voice += f"。计时{fmt_duration(self._timer_sec(timer))}，到点我叫你。"
         self.idx += 1
         self._emit(voice, screen)
         return {"voice": voice, "screen": screen, "done": False, "step": step,
@@ -930,6 +953,10 @@ class CookSession:
         self._paused_at = None
         cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
         pending = [t for t in cur if int(t["at"]) not in self._fired]
+        for t in cur:
+            _at = int(t["at"])
+            self._extra_sec.pop(_at, None)
+            self._timer_override.pop(_at, None)
         if not pending:
             return None
         import time as _t
@@ -945,7 +972,7 @@ class CookSession:
         for t in pending:
             self._armed_at[int(t["at"])] = 0.0
         primary = pending[0]
-        return {"at": int(primary["at"]), "sec": primary["sec"],
+        return {"at": int(primary["at"]), "sec": self._timer_sec(primary),
                 "timer": primary, "rearmed": True}
 
     @_locked
@@ -984,6 +1011,9 @@ class CookSession:
         self._paused.clear()
         self._paused_offset.clear()
         self._paused_at = None
+        # 第九轮：切回/重做该步按原始时长重新计满，不继承上次加时/snooze 覆盖
+        self._extra_sec.pop(i, None)
+        self._timer_override.pop(i, None)
         self.idx = i - 1
         # 回头重做带计时的步（探针 L4）：旧实现已响集合不让它再响、口播却说
         # 「计时 N，到点我叫你」——承诺落空。重挂锚点从此刻重新计满时长。
@@ -1037,7 +1067,7 @@ class CookSession:
             anchor = (self._t0 + self._armed_at.get(at, 0.0)
                       if self._t0 is not None else None)
             if at <= self.idx and at not in self._fired and anchor is not None:
-                remain = anchor + float(t.get("sec", 0)) - now
+                remain = anchor + self._timer_sec(t) - now
                 if remain <= 0:
                     due.append(t)
                 elif at == self.idx:
@@ -1126,7 +1156,7 @@ class CookSession:
                     "ok": False, "reason": "idle"}
         anchor = self._t0 + self._armed_at[self.idx]
         remain_min = max(0.0, min(
-            anchor + float(t.get("sec", 0)) - tnow for t in pending))
+            anchor + self._timer_sec(t) - tnow for t in pending))
         self._paused[self.idx] = remain_min
         self._paused_offset[self.idx] = anchor - tnow
         self._paused_at = tnow
@@ -1183,7 +1213,7 @@ class CookSession:
         self._paused_at = None
         if offset is None:
             cur_sec = next(
-                (float(t.get("sec", 0)) for t in self.timers
+                (self._timer_sec(t) for t in self.timers
                  if int(t.get("at", 0)) == self.idx
                  and int(t["at"]) not in self._fired), remaining)
             offset = remaining - cur_sec
@@ -1217,6 +1247,153 @@ class CookSession:
                 "stale": stale}
 
     @_locked
+    def extend_timer(self, sec: int | None = None,
+                     now: float | None = None) -> dict:
+        """用户时序（第九轮）：本步计时加时 / 闹钟响后「再等N分钟」。
+
+        - 运行中：截止时刻顺延 N 秒（不重计满）；
+        - 暂停中：冻结剩余 +N 秒，保持暂停（不擅自恢复）；
+        - 已响/已过点/未挂锚：从此刻按 N 秒重新计时（snooze）；
+        - 本步无计时：临时创建一个 N 秒计时（不写回菜谱，重启不保留）；
+        - 时长为空：只澄清不猜默认值；超过 30 分钟诚实拒绝。
+        """
+        tnow, synthetic = self._now_pair(now)
+        paused_now = (not self.done and self.idx in self._paused)
+        base = {"done": self.done, "step": None, "timer_cmd": "extend",
+                "timer_extended": False, "timer_paused": paused_now}
+        if sec is None:
+            msg = "要再等多久？说「再等2分钟」或「再加1分钟」，一次最多30分钟。"
+            self._emit(msg, "要加多久？")
+            return {**base, "voice": msg, "screen": "要加多久？",
+                    "ok": False, "reason": "need_duration"}
+        try:
+            add = int(round(float(sec)))
+        except (TypeError, ValueError, OverflowError):
+            add = 0
+        if add <= 0:
+            msg = "加时要说一个正的时间，比如「再等2分钟」。"
+            self._emit(msg, "加时没听清")
+            return {**base, "voice": msg, "screen": "加时没听清",
+                    "ok": False, "reason": "invalid"}
+        if add > 30 * 60:
+            msg = "一次最多加30分钟；想再久可以分两次说。"
+            self._emit(msg, "一次最多加30分钟")
+            return {**base, "voice": msg, "screen": "一次最多加30分钟",
+                    "ok": False, "reason": "too_long", "sec": add}
+        if self.done:
+            msg = "菜已经做好了，不用再加时。"
+            self._emit(msg, "做好了，不用加时")
+            return {**base, "voice": msg, "screen": "做好了，不用加时",
+                    "ok": False, "reason": "done"}
+        if self.idx <= 0:
+            msg = ("还没开始做菜，没有正在走的计时；"
+                   "说「下一步」开始后再叫我加时。")
+            self._emit(msg, "还没开始计时")
+            return {**base, "voice": msg, "screen": "还没开始计时",
+                    "ok": False, "reason": "not_started"}
+        cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        if not cur:
+            # 原本没设计时：临时给当前步加一个真实倒计时（会话内有效，不改菜谱）
+            self.timers.append({
+                "at": self.idx, "sec": float(add),
+                "say": "临时加时的计时到了，看看火候"})
+            if self._t0 is None:
+                self._t0 = tnow
+                self._t0_synthetic = bool(synthetic)
+            self._armed_at[self.idx] = max(0.0, tnow - self._t0)
+            self._timer_override.pop(self.idx, None)
+            self._extra_sec.pop(self.idx, None)
+            self._fired.discard(self.idx)
+            self._paused.pop(self.idx, None)
+            self._paused_offset.pop(self.idx, None)
+            msg = (f"这步原本没设计时，我给你临时计"
+                   f"{fmt_duration(add)}，到点叫你。")
+            screen = f"临时计时 · {fmt_duration(add)}"
+            self._emit(msg, screen)
+            return {**base, "voice": msg, "screen": screen, "ok": True,
+                    "reason": "ad_hoc", "timer_extended": True,
+                    "ad_hoc": True, "remaining": float(add),
+                    "added_sec": add, "sec": add, "timer_paused": False}
+        if self.idx in self._paused:
+            self._extra_sec[self.idx] = (
+                self._extra_sec.get(self.idx, 0.0) + float(add))
+            new_rem = float(self._paused[self.idx]) + float(add)
+            self._paused[self.idx] = new_rem
+            stale_pause = False
+            if self._paused_at is not None:
+                stale_pause = (
+                    tnow - self._paused_at >= self.TIMER_PAUSE_STALE_SEC)
+            if new_rem > 0:
+                sec_txt = fmt_duration(max(1, int(math.ceil(new_rem))))
+                msg = (f"好，本步计时再加{fmt_duration(add)}；现在暂停中，"
+                       f"还剩约{sec_txt}。说「继续计时」恢复。")
+                screen = f"计时加时 · 暂停中 · 剩约{sec_txt}"
+            else:
+                msg = (f"好，本步计时再加{fmt_duration(add)}；"
+                       "暂停时已经到点，说「继续计时」我马上提醒。")
+                screen = "计时加时 · 暂停中 · 已到点"
+            if stale_pause:
+                msg += "已经暂停较久，继续前先确认食材和火候。"
+            self._emit(msg, screen)
+            return {**base, "voice": msg, "screen": screen, "ok": True,
+                    "reason": "extended_paused", "timer_extended": True,
+                    "remaining": new_rem, "added_sec": add,
+                    "timer_paused": True, "stale_pause": stale_pause}
+        pending = [t for t in cur if int(t["at"]) not in self._fired]
+        anchor = (self._t0 + self._armed_at[self.idx]
+                  if self._t0 is not None and self.idx in self._armed_at
+                  else None)
+        old_rem = None
+        state = "idle"
+        if pending and anchor is not None:
+            old_rem = min(anchor + self._timer_sec(t) - tnow for t in pending)
+            state = "running" if old_rem > 0 else "due"
+        if state == "running":
+            self._extra_sec[self.idx] = (
+                self._extra_sec.get(self.idx, 0.0) + float(add))
+            new_rem = float(old_rem) + float(add)
+            sec_txt = fmt_duration(max(1, int(math.ceil(new_rem))))
+            msg = (f"好，本步计时再加{fmt_duration(add)}，"
+                   f"还剩约{sec_txt}，到点我叫你。")
+            screen = f"计时加时 · 剩约{sec_txt}"
+            self._emit(msg, screen)
+            return {**base, "voice": msg, "screen": screen, "ok": True,
+                    "reason": "extended_running", "timer_extended": True,
+                    "remaining": new_rem, "added_sec": add,
+                    "timer_paused": False}
+        # fired / due / idle：从此刻按加时秒数重新计时（snooze）；不补响旧闹钟
+        was_fired = not pending
+        was_due = bool(pending and old_rem is not None and old_rem <= 0)
+        if self._t0 is None:
+            self._t0 = tnow
+            self._t0_synthetic = bool(synthetic)
+        self._armed_at[self.idx] = max(0.0, tnow - self._t0)
+        self._timer_override[self.idx] = float(add)
+        self._extra_sec.pop(self.idx, None)
+        self._fired.discard(self.idx)
+        self._paused.pop(self.idx, None)
+        self._paused_offset.pop(self.idx, None)
+        self._paused_at = None
+        if was_fired:
+            msg = f"好，再等{fmt_duration(add)}，到点我再叫你。"
+            screen = f"计时加时 · 再等{fmt_duration(add)}"
+            reason = "snoozed_fired"
+        elif was_due:
+            msg = f"好，再等{fmt_duration(add)}，我重新计时，到点叫你。"
+            screen = f"计时加时 · 再等{fmt_duration(add)}"
+            reason = "snoozed_due"
+        else:
+            msg = (f"本步计时还没开始，我先按{fmt_duration(add)}"
+                   "给你计上，到点叫你。")
+            screen = f"计时加时 · 再等{fmt_duration(add)}"
+            reason = "armed_idle"
+        self._emit(msg, screen)
+        return {**base, "voice": msg, "screen": screen, "ok": True,
+                "reason": reason, "timer_extended": True,
+                "remaining": float(add), "added_sec": add,
+                "timer_paused": False}
+
+    @_locked
     def timer_view(self, now: float | None = None) -> dict | None:
         """当前步骤的计时器可视化状态（边端 UI 倒计时/到点提示用，不触发播报）。
 
@@ -1244,7 +1421,7 @@ class CookSession:
         best = None
         for t in cur:
             at = int(t["at"])
-            sec = float(t["sec"])
+            sec = self._timer_sec(t)
             if at in self._fired:
                 item = {"at": at, "sec": sec, "state": "fired",
                         "remaining": 0.0, "count": len(cur)}
@@ -1303,7 +1480,8 @@ class CookSession:
             if at in self._fired or at in self._paused or at > self.idx:
                 continue
             anchor = self._t0 + self._armed_at.get(at, 0.0)
-            if now >= anchor + float(t.get("sec", 0)):
+            eff_sec = self._timer_sec(t)
+            if now >= anchor + eff_sec:
                 self._fired.add(at)
                 # 探针 L3：一桌多菜时自动播报必须带菜名（两锅同时响分不清谁是谁）；
                 # 探针 L4 配套：锚点按步取 _armed_at（重做该步从重做时刻重新计满）。
@@ -1315,9 +1493,9 @@ class CookSession:
                 else:
                     tail = "该进行下一步了"
                 msg = (f"「{dish_name(self.dish)}」第{at}步的计时到了"
-                       f"（{fmt_duration(t['sec'])}）——{tail}。")
+                       f"（{fmt_duration(eff_sec)}）——{tail}。")
                 self._emit(msg)
-                out.append({"at": at, "sec": t["sec"], "voice": msg})
+                out.append({"at": at, "sec": eff_sec, "voice": msg})
         return out
 
     @_locked
@@ -1359,7 +1537,9 @@ class CookSession:
             self._t0_synthetic = injected
         # 防抖按（动作, 参数）配对：切到别的步是纠错不是 ASR 复读（探针 N2）；
         # unknown/empty/negated 没有状态副作用，也不该被静默吞掉
-        if (act not in ("unknown", "empty", "negated")
+        # 恢复计时不做静默去重：若计时已在 running/done，再喊「继续计时」
+        # 必须诚实回应当前状态（ok=False），不能因为 1.2s 内同短语而无声吞掉。
+        if (act not in ("unknown", "empty", "negated", "resume_timer")
                 and self._last_cmd
                 and act == self._last_cmd[0] and arg == self._last_cmd[1]
                 and 0 <= now - self._last_cmd[2] < self.DEBOUNCE_SEC):
@@ -1374,25 +1554,33 @@ class CookSession:
             # negated 是用户真实改口，仍刷新锚点，让之后的「下一步」正常执行。
             self._last_cmd = (act, arg, now)
         if act == "negated":
-            msg = "好，先不往下走——需要时叫「下一步」。"
+            if any(k in str(text or "") for k in ("计时", "加时", "再等")):
+                msg = "好，计时先不动——需要时叫「下一步」。"
+            else:
+                msg = "好，先不往下走——需要时叫「下一步」。"
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        # 真实墙钟调用不能伪装成显式注入时钟：否则 pause/resume 等内部
+        # 会把它标为 synthetic，后续 tick() 永远停在合成锚点，计时不再响。
+        arg_now = now if injected else None
         if act == "pause_timer":
-            return self.pause_timer(now=now)
+            return self.pause_timer(now=arg_now)
         if act == "resume_timer":
-            return self.resume_timer(now=now)
+            return self.resume_timer(now=arg_now)
+        if act == "extend_timer":
+            return self.extend_timer(arg, now=arg_now)
         if act == "prev_info":
             return self.previous_step()
         if act == "undo":
-            return self.undo(now=now)
+            return self.undo(now=arg_now)
         if act == "next":
-            return self.next(now=now)
+            return self.next(now=arg_now)
         if act == "repeat":
             return self.repeat()
         if act == "status":
-            return self.status(now=now)
+            return self.status(now=arg_now)
         if act == "switch" and arg is not None:
-            return self.switch(arg, now=now)
+            return self.switch(arg, now=arg_now)
         msg = social.cook_unknown_reply(dish_name(self.dish), self.idx,
                                          len(self.steps), self.done)
         self._emit(msg)
@@ -1485,7 +1673,8 @@ def _is_negated(t: str) -> bool:
         return True
     return (any(k in rest for k in _CMD_WORDS) or bool(_NUM_CMD.match(rest))
             or interaction.is_undo_request(rest)
-            or interaction.is_prev_step_question(rest))
+            or interaction.is_prev_step_question(rest)
+            or interaction.is_timer_extend_request(rest))
 
 
 def _cn_to_int(s: str) -> int | None:
@@ -1531,6 +1720,12 @@ def parse_command(text: str) -> tuple[str, int | None]:
         return ("pause_timer", None)
     if interaction.is_timer_resume_request(t):
         return ("resume_timer", None)
+    # 第九轮：计时加时 / 再等N分钟（无时长只澄清，参数 None）
+    _ext = interaction.parse_timer_extend_request(t)
+    if _ext is not None:
+        if _ext.get("kind") == "extend":
+            return ("extend_timer", int(_ext["sec"]))
+        return ("extend_timer", None)
     if interaction.is_prev_step_question(t):
         return ("prev_info", None)
     if interaction.is_undo_request(t):
