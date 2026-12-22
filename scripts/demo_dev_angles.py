@@ -270,7 +270,7 @@ def angle6():
 
 
 def main() -> int:
-    print("Dev-mode 六角度全面测试 · kitchen-agent")
+    print("Dev-mode 六角度全面测试 · ZaoLing")
     for fn in (angle1, angle2, angle3, angle4, angle5, angle6):
         fn()
     passed = sum(1 for _, ok, _ in RESULTS if ok)

@@ -230,7 +230,7 @@ def _md(metrics: dict) -> str:
         "| 指标 | 数值 | 口径说明 |",
         "|---|---|---|",
         f"| 板端 App 进程 RSS | {app.get('vm_rss_kb')} kB（约 {app.get('rss_mib')} MiB；HWM {app.get('vm_hwm_kb')} kB） | 完整 App（相机/视觉/UI/语音等）进程驻留，**不是**纯后台服务；不与竞品“管理后台 ≤30MB”直接对比（来源 `data/board_runtime.json`） |",
-        f"| 板端菜谱库文件 | {rt.get('recipes', {}).get('bytes')} bytes（{rt.get('recipes', {}).get('kib')} KiB） | `/maixapp/kitchen-agent/kitchen/recipes.json` |",
+        f"| 板端菜谱库文件 | {rt.get('recipes', {}).get('bytes')} bytes（{rt.get('recipes', {}).get('kib')} KiB） | `/maixapp/zaoling/kitchen/recipes.json` |",
         f"| 本地菜谱检索耗时 | 平均 {rec.get('avg_ms')} ms · p50 {rec.get('p50_ms')} ms · p95 {rec.get('p95_ms')} ms（{rec.get('runs')} 次） | 板端 `cooking.recommend` 确定性检索，不含 VLM/网络 |",
         "",
         "## 4. 预筛节省率（真实板端 bench）",

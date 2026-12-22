@@ -84,7 +84,7 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 ## 6. dev 验证与复现
 
 ```bash
-cd ~/code/kitchen-agent
+cd ~/code/zaoling
 KITCHEN_TEST_HARDWARE=0 pytest tests/test_agent_harness.py tests/test_experience_memory.py tests/test_visual_verify.py -q
 KITCHEN_TEST_HARDWARE=0 pytest tests/test_relation_index.py tests/test_relation_voice_ui.py -q
 KITCHEN_TEST_HARDWARE=0 pytest tests/test_harness_ui_integration.py tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py tests/test_board_ui.py -q
@@ -105,7 +105,7 @@ python3 scripts/claims_lint.py
 
 ### 板端部署冒烟（2026-12-22）
 
-- 已用 `./scripts/deploy_qa.sh --apply` 将 P1 关系索引版本部署到松果CAM（`root@10.8.161.1:/maixapp/kitchen-agent`），板端 `compileall` 与 `relation_index` import 通过，`launcher.service` / `kitchen-photo-inbox.service` 均为 active。
+- 已用 `./scripts/deploy_qa.sh --apply` 将 P1 关系索引版本部署到松果CAM（`root@10.8.161.1:/maixapp/zaoling`），板端 `compileall` 与 `relation_index` import 通过，`launcher.service` / `zaoling-photo-inbox.service` 均为 active。
 - 板端运行 `python3 scripts/relation_eval.py`（exit 0）：158/158 可索引；top-1 共有食材/确定性/忌口过滤/替代同 group 全部通过；构建 `19.09ms`（<50ms）、查询平均 `1.52ms`、最大 `3.61ms`（<5ms）。
 - 停止 launcher 后以 `board_run.py --ui --rounds 1 --snapshot /tmp/relation_board_snap.png --targets stove,person --no-push --no-voice --no-omni` 冒烟（真实 MAP 一轮）：退出码 0，640×480 巡检渲染正常，快照存在；`/tmp/ui_events.jsonl` 出现 `diet_loaded(chain_ok=true)`、`experience_loaded(chain_ok=true)`、`harness_ready(actions=7, available_actions=[acknowledge_alert])`；因本轮没有步骤切换或风险等级变化，`visual_verify` 调用数为 0（符合按需触发预期）。冒烟后已重新启动 launcher 并确认 active。
 - 诚实边界：P1 的相似换菜/替代提示完整语音→UI→审计闭环已在 Mac dev 集成测试（fake 触摸/队列语音）验证；板端冒烟只覆盖启动接线、关系索引实际板端评测与一轮真实 MAP 巡检，**尚未**在板端真实麦克风/TTS 上复验这两条新语音口令。

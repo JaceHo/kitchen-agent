@@ -57,7 +57,7 @@ def prepare_frame(src: str | Path, max_side: int | None = None,
                            Image.LANCZOS)
         im = im.convert("RGB")
     cache = Path(cache_dir) if cache_dir else Path(
-        tempfile.gettempdir()) / "kitchen-agent-frames"
+        tempfile.gettempdir()) / "zaoling-frames"
     cache.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
     out = cache / f"{p.stem}_{key}_{side}.jpg"

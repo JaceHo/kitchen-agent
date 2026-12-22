@@ -19,7 +19,7 @@
 用法：
     python3 scripts/fetch_recipes.py --limit 5        # 试跑前 N 道，看质量
     python3 scripts/fetch_recipes.py                  # 全量 51 道
-    python3 scripts/validate_recipes.py --candidates ~/cowork/scratch/kitchen-agent/candidates.real.jsonl --write
+    python3 scripts/validate_recipes.py --candidates ~/cowork/scratch/zaoling/candidates.real.jsonl --write
 """
 from __future__ import annotations
 
@@ -49,8 +49,8 @@ API = "http://127.0.0.1:8081/v1/chat/completions"
 MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
 SRC_URL = ("https://hf-mirror.com/datasets/wh1223/Chinese_Recipe_small"
            "/resolve/main/cookery1.csv")
-CSV_PATH = Path.home() / "cowork/scratch/kitchen-agent/cookery1.csv"
-OUT = Path.home() / "cowork/scratch/kitchen-agent/candidates.real.jsonl"
+CSV_PATH = Path.home() / "cowork/scratch/zaoling/cookery1.csv"
+OUT = Path.home() / "cowork/scratch/zaoling/candidates.real.jsonl"
 from kitchen.cooking import RECIPE_TAGS as TAGS_OK  # 单一真源（P1）
 
 # needs 不走模型：实测小模型会虚构食材（「清蒸多宝鱼」抽出五花肉/猪肝）。

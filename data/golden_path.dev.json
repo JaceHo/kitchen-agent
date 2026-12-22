@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "log": "/Users/jace/code/kitchen-agent/data/golden_path.dev.jsonl",
+  "log": "/Users/jace/code/zaoling/data/golden_path.dev.jsonl",
   "cook": {
     "inventory": [
       "西红柿",

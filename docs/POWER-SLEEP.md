@@ -31,7 +31,7 @@
 5. **退出兜底**：主循环退出时若仍在 dim/sleep，会先 `wake_screen()` 恢复背光并恢复音频监听，避免把黑屏留给 launcher。
 6. **背光标称值保护**：进入 UI 时读取 `Display.get_backlight()` 作为恢复值；若上次异常退出留下 0，回退 100 防止唤醒仍黑屏。
 7. **辅助灯恢复**：休眠前若 `maix.light.Light` 原本点亮，休眠时 `off()`，唤醒时 `on()`；原本关闭则不动（真机默认 `is_on=False, freq=10000`）。
-8. **常驻服务边界**：`kitchen-photo-inbox.service` 仍保持监听（手机补图是唤醒/补拍入口）；Omni 仅按需启动、休眠前必须退出（`_power_block_reason` 阻止休眠）；TTS 播报中/队列非空不休眠，休眠中无音频播放；关闭 ASR 可选 `--idle-sleep-audio`，此时触摸仍可唤醒。
+8. **常驻服务边界**：`zaoling-photo-inbox.service` 仍保持监听（手机补图是唤醒/补拍入口）；Omni 仅按需启动、休眠前必须退出（`_power_block_reason` 阻止休眠）；TTS 播报中/队列非空不休眠，休眠中无音频播放；关闭 ASR 可选 `--idle-sleep-audio`，此时触摸仍可唤醒。
 
 ## 2. 参数（CLI / 环境变量）
 
@@ -65,12 +65,12 @@
 ## 4. 复现
 
 ```bash
-# 1) 部署（仓库 → /maixapp/kitchen-agent）
+# 1) 部署（仓库 → /maixapp/zaoling）
 PINECAM_SSH=root@camai ./scripts/deploy_qa.sh --apply
 
 # 2) 停 launcher（独占显示/VO），跑真机省电 bench，再恢复 launcher
 ssh camai 'systemctl stop launcher.service'
-ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/board_power_bench.py --out /tmp/board_power_test.json'
+ssh camai 'cd /maixapp/zaoling && python3 scripts/board_power_bench.py --out /tmp/board_power_test.json'
 scp camai:/tmp/board_power_test.json data/board_power_test.json
 ssh camai 'systemctl start launcher.service'
 

@@ -62,8 +62,8 @@
   `05_cook_timer`（计时 5:00）、`06_cook_timer_done`（计时到点）、`07_audit`（两行摘要）。
 - **松果 CAM 真机验证（2026-12-21，maixcam2-943c / aarch64）**：
   - 从干净 worktree（commit `901d240`）执行 `scripts/deploy_qa.sh --apply`，同步到
-    `/maixapp/kitchen-agent` 并注册 launcher 应用 `kitchen_agent`；
-  - 重启板上 `kitchen.photo_inbox`（`--root /maixapp/kitchen-agent/data/photo_inbox --lan --port 8765 --token camai0defefa2`），
+    `/maixapp/zaoling` 并注册 launcher 应用 `kitchen_agent`；
+  - 重启板上 `kitchen.photo_inbox`（`--root /maixapp/zaoling/data/photo_inbox --lan --port 8765 --token camai0defefa2`），
     设备本机 HTTP 返回 14201 字节，已确认包含 CRO v4 标记「拍冰箱 / 橱柜」「已传到板子」「技术计数」；
   - 用设备真实 `maix.image` + 板端字库渲染 640×480 截图（不占 VO）：
     食材池 9 样显示「食材池（9）」「1/2 页 · 点选去掉」+「上页 / 下页」可读无缺字，

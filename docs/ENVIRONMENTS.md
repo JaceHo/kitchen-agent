@@ -28,7 +28,7 @@
 - 想在 Mac 上用**官方 MAP 模型**跑 dev（云模型 mimic，不占板上时间）：
 
 ```bash
-source ~/.config/kitchen-agent/map.env      # 本机私密文件，仓库外
+source ~/.config/zaoling/map.env      # 本机私密文件，仓库外
 export DEV_MODEL_API=https://api.modelbest.cn/v1
 export DEV_MODEL=MiniCPM-V-4.7-1B
 KITCHEN_ENV=dev python3 scripts/verify_env.py dev

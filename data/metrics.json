@@ -2,7 +2,7 @@
   "schema": 1,
   "git": {
     "branch": "main",
-    "commit": "066b236",
+    "commit": "2ee7fc1",
     "dirty": true
   },
   "recipes": {
@@ -42,7 +42,7 @@
       "file": "kitchen/recipes.json",
       "bytes": 85462,
       "kib": 83.5,
-      "note": "板端部署文件 /maixapp/kitchen-agent/kitchen/recipes.json 实测大小"
+      "note": "板端部署文件 /maixapp/zaoling/kitchen/recipes.json 实测大小"
     },
     "recommend": {
       "queries": [
@@ -129,10 +129,10 @@
     "spec_doc": "docs/FEEDBACK-SPEC.md"
   },
   "tests": {
-    "collected": 1856,
+    "collected": 1858,
     "command": "python3 -m pytest --collect-only -q",
     "ok": true
   },
-  "generated_at": "2026-12-22T23:39:04+0800",
+  "generated_at": "2026-12-22T23:48:10+0800",
   "recompute": "python3 scripts/metrics_report.py"
 }

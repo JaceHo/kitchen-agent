@@ -17,7 +17,7 @@
     "file": "kitchen/recipes.json",
     "bytes": 85462,
     "kib": 83.5,
-    "note": "板端部署文件 /maixapp/kitchen-agent/kitchen/recipes.json 实测大小"
+    "note": "板端部署文件 /maixapp/zaoling/kitchen/recipes.json 实测大小"
   },
   "recommend": {
     "queries": ["西红柿+鸡蛋", "胡萝卜+洋葱", "土豆+牛肉+青椒"],

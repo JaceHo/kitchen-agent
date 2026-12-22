@@ -503,7 +503,7 @@ def _tts_cache_dir() -> str | None:
         raw = settings.get("sinks.tts_cache_dir", None)
     if raw is None:
         if settings.profile() in ("qa", "prod"):
-            return str(Path.home() / ".cache" / "kitchen-agent" / "tts")
+            return str(Path.home() / ".cache" / "zaoling" / "tts")
         return None
     val = str(raw).strip()
     if val.lower() in ("", "0", "off", "none", "false"):

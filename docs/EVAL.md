@@ -130,6 +130,6 @@ python3 scripts/review_packet.py --live   # 重新测 MAP 延迟并刷新 data/m
 python3 scripts/board_preflight.py        # 板到当天采集 hostkind=board 设备证据
 python3 scripts/claims_lint.py            # 口径守卫
 # 真机闲时省电（需先停 launcher 独占显示；测完恢复）
-ssh camai 'systemctl stop launcher.service' && ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/board_power_bench.py --out /tmp/board_power_test.json' && ssh camai 'systemctl start launcher.service'
+ssh camai 'systemctl stop launcher.service' && ssh camai 'cd /maixapp/zaoling && python3 scripts/board_power_bench.py --out /tmp/board_power_test.json' && ssh camai 'systemctl start launcher.service'
 pytest tests/test_power_sleep.py -q       # dev 省电状态机/主循环/相机 eco 单测
 ```

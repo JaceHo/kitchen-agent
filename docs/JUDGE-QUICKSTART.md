@@ -14,8 +14,8 @@
 ## 2. 5 分钟复现（Mac dev，无需板）
 
 ```bash
-cd ~/code/kitchen-agent
-source ~/.config/kitchen-agent/map.env 2>/dev/null || true
+cd ~/code/zaoling
+source ~/.config/zaoling/map.env 2>/dev/null || true
 python3 scripts/claims_lint.py
 python3 scripts/golden_path_demo.py
 pytest tests/test_prefilter.py tests/test_omni_realtime.py tests/test_arch_upgrade_2026_12_21.py -q
@@ -27,9 +27,9 @@ pytest tests/test_prefilter.py tests/test_omni_realtime.py tests/test_arch_upgra
 ## 3. 真机 1 分钟验收（板在线时）
 
 ```bash
-ssh camai 'cd /maixapp/kitchen-agent && md5sum kitchen/board_ui.py kitchen/patrol.py kitchen/prefilter.py'
-ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
-  python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env \
+ssh camai 'cd /maixapp/zaoling && md5sum kitchen/board_ui.py kitchen/patrol.py kitchen/prefilter.py'
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
+  python3 scripts/board_run.py --env-file /root/.config/zaoling/map.env \
   --rounds 1 --targets stove,person --no-push --json-out /tmp/judge_report.json'
 ```
 

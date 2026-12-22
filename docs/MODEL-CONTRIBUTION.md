@@ -32,5 +32,5 @@ python3 scripts/golden_path_demo.py
 ./misc_service/dev.sh mimic check --services
 # 真板（可选）LAN 本地 MiniCPM-V：
 python3 scripts/lan_local_vlm.py serve --port 18081
-ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
 ```

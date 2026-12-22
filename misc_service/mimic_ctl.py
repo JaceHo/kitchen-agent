@@ -127,7 +127,7 @@ def cmd_test(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="kitchen-agent dev 全 mimic 环境（VLM+voice+omni + 虚拟设备）")
+        description="ZaoLing dev 全 mimic 环境（VLM+voice+omni + 虚拟设备）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("env", help="输出全 mimic 环境变量")

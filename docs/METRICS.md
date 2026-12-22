@@ -1,14 +1,14 @@
 # 灶灵 ZaoLing · 硬数字与口径清账（唯一真源）
 
-> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-22 23:39:04。
+> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-22 23:48:10。
 > 对外材料（README / PITCH / 提交材料）不再手写散落计数，统一引用本页并由 `scripts/claims_lint.py` 守门。
 
 ## 1. 代码与测试
 
 | 指标 | 数值 | 复算命令 / 说明 |
 |---|---|---|
-| 分支 / 提交 | `main` @ `066b236` | `git rev-parse --short HEAD` |
-| 全量 pytest 收集用例 | 1856 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
+| 分支 / 提交 | `main` @ `2ee7fc1` | `git rev-parse --short HEAD` |
+| 全量 pytest 收集用例 | 1858 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
 | claims 口径守门 | `python3 scripts/claims_lint.py` | 禁词 + 必含口径 + 数字对齐 `data/metrics.json` |
 
 ## 2. 菜谱库与覆盖率（本地确定性检索）
@@ -25,7 +25,7 @@
 | 指标 | 数值 | 口径说明 |
 |---|---|---|
 | 板端 App 进程 RSS | 110244 kB（约 107.7 MiB；HWM 111684 kB） | 完整 App（相机/视觉/UI/语音等）进程驻留，**不是**纯后台服务；不与竞品“管理后台 ≤30MB”直接对比（来源 `data/board_runtime.json`） |
-| 板端菜谱库文件 | 85462 bytes（83.5 KiB） | `/maixapp/kitchen-agent/kitchen/recipes.json` |
+| 板端菜谱库文件 | 85462 bytes（83.5 KiB） | `/maixapp/zaoling/kitchen/recipes.json` |
 | 本地菜谱检索耗时 | 平均 26.57 ms · p50 23.83 ms · p95 43.7 ms（90 次） | 板端 `cooking.recommend` 确定性检索，不含 VLM/网络 |
 
 ## 4. 预筛节省率（真实板端 bench）

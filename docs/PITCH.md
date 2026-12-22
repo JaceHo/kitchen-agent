@@ -4,7 +4,7 @@
 
 **灶灵 ZaoLing —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶**
 
-> 内部工程代号 `kitchen-agent` / 板端 app id `kitchen_agent` 仅为兼容保留，对外统一使用「灶灵 ZaoLing」。
+> 项目目录 `~/code/zaoling`；板端 app id `kitchen_agent`、Python 包名 `kitchen` 与 `KITCHEN_*` 环境变量为兼容保留，对外统一使用「灶灵 ZaoLing」。
 
 ## 0. 一句话差异定位（对照同类在册作品与市售产品）
 

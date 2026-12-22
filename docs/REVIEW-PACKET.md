@@ -70,6 +70,6 @@
 ./scripts/dev_setup.sh --full                    # 环境 + 全量 pytest + 黄金路径 + 口径 + 本包
 python3 scripts/claims_lint.py                   # 口径守卫（F6/W5）
 python3 scripts/golden_path_demo.py              # 黄金路径 + 失败路径 + 链校验（F1/F3/F4）
-python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env  # 板到 D0
+python3 scripts/board_preflight.py --env-file ~/.config/zaoling/map.env  # 板到 D0
 python3 scripts/review_packet.py --live --strict # 投稿前最终闸门（PENDING 必须清零）
 ```

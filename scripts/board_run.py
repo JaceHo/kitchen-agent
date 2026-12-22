@@ -2,8 +2,8 @@
 """松果CAM 板端巡检入口（qa profile）。
 
 用法（板上）：
-  set -a; . /root/.config/kitchen-agent/map.env; set +a
-  cd /maixapp/kitchen-agent
+  set -a; . /root/.config/zaoling/map.env; set +a
+  cd /maixapp/zaoling
   KITCHEN_ENV=qa python3 scripts/board_run.py --rounds 1 --mode home --targets stove,sink,person
 
 真实现场（全量三目标）：默认 KITCHEN_TARGETS（灶台 / 水槽 / 人在场）。
@@ -131,7 +131,7 @@ def make_sinks(args) -> dict:
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="松果CAM 板端 灶灵 ZaoLing 巡检入口")
-    ap.add_argument("--env-file", default="", help="KEY=VALUE env 文件（如 /root/.config/kitchen-agent/map.env）")
+    ap.add_argument("--env-file", default="", help="KEY=VALUE env 文件（如 /root/.config/zaoling/map.env）")
     ap.add_argument("--mode", choices=["home", "away"], default="home")
     ap.add_argument("--rounds", type=int, default=1, help="0 = 无限循环（板上常驻）")
     ap.add_argument("--interval", type=float, default=20.0, help="轮次间隔秒")

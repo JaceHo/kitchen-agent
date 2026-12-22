@@ -7,7 +7,7 @@
 
 只用标准库（板上不一定有 pytest/yaml；本脚本不依赖 kitchen 包）。
 用法：
-  python3 scripts/board_preflight.py [--env-file ~/.config/kitchen-agent/map.env]
+  python3 scripts/board_preflight.py [--env-file ~/.config/zaoling/map.env]
                                      [--output data/board_evidence.json]
 退出码：0 无 FAIL（可带 WARN/SKIP）；1 有 FAIL；2 参数/写盘错误。
 """
@@ -292,7 +292,7 @@ def run_checks(env_file: str | None = None) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="board-day preflight evidence collector")
     ap.add_argument("--env-file", default=None,
-                    help="加载 KEY=VALUE（如 ~/.config/kitchen-agent/map.env）")
+                    help="加载 KEY=VALUE（如 ~/.config/zaoling/map.env）")
     ap.add_argument("--output", default=str(DEFAULT_OUT))
     args = ap.parse_args()
     rep = run_checks(args.env_file)

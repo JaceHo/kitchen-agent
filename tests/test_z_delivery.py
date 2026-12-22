@@ -96,7 +96,7 @@ def test_z2_deploy_dry_run_plan_only():
     out = r.stdout
     assert "[dry-run]" in out
     assert "rsync -az --delete" in out
-    assert "--exclude data" in out and "kitchen-agent" in out
+    assert "--exclude data" in out and "zaoling" in out
     assert "(APPLY)" not in out                                  # 没带 --apply 就不许真传
 
 
@@ -157,7 +157,7 @@ def test_z4_smoke_local_real_model():
 def test_z5_fetch_pipeline_limit1(tmp_path):
     fr = _load("fetch_recipes")
     vr = _load("validate_recipes")
-    csv = Path.home() / "cowork/scratch/kitchen-agent/cookery1.csv"
+    csv = Path.home() / "cowork/scratch/zaoling/cookery1.csv"
     if not csv.exists():
         pytest.skip("UGC 源 csv 不在本机")
     out = tmp_path / "cand.jsonl"

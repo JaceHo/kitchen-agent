@@ -40,7 +40,7 @@ python3 scripts/review_packet.py --live --strict   # 硬闸 + PENDING 清零（�
 本地状态机闭环；视觉语义理解仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅限：① 推理帧 ② 结构化事件（类型/时间/SHA-256 哈希）；**非连续录像、只在判定时刻抓单帧**。
 
 ## 投稿提交后（GitHub 开公开）
-- 当前 GitHub 镜像 `JaceHo/kitchen-agent` 为 **private**（提交前保护）；
+- 当前 GitHub 镜像 `JaceHo/kitchen-agent`（远端仓库名暂沿用旧名）为 **private**（提交前保护）；
 - 投稿问卷/作品正式提交完成后改为 public：
 ```bash
 gh repo edit JaceHo/kitchen-agent --visibility public --accept-visibility-change-consequences

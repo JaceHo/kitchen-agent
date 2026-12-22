@@ -5,9 +5,9 @@ description: >
   推送上线。板到后按 docs/DEPLOY.md 过 preflight 再切本 profile。
 device:
   ssh: ${PINECAM_SSH:-root@10.8.161.1}       # 松果CAM USB 网卡 usb1（2026-12-20 实测）
-  app_dir: /maixapp/kitchen-agent            # 仓库部署目录（不动预装应用）
+  app_dir: /maixapp/zaoling            # 仓库部署目录（不动预装应用）
   app_registry: /maixapp/apps/kitchen_agent  # launcher 应用入口（app.yaml + main.py）
-  map_env: /root/.config/kitchen-agent/map.env  # 个人 MAP Key（600，不入库）
+  map_env: /root/.config/zaoling/map.env  # 个人 MAP Key（600，不入库）
   busy_lock: /maixapp/modelbest/run/busy     # 使用相机/麦克风/模型期间写进程号，结束删除
   ntp_required: true                         # 首个事件前必须时钟同步（证据链时间戳依赖）
 model:
@@ -40,7 +40,7 @@ camera:
   close_before_call: true                    # 拍完先 close() 再请求模型，否则 AX_POOL（DEPLOY.md §2）
 sinks:
   voice: voxcpm2                             # MAP /v1/audio/speech SSE → aplay
-  tts_cache_dir: ${KITCHEN_TTS_CACHE:-~/.cache/kitchen-agent/tts}  # 持久缓存，断网/抖动不拖慢告警
+  tts_cache_dir: ${KITCHEN_TTS_CACHE:-~/.cache/zaoling/tts}  # 持久缓存，断网/抖动不拖慢告警
   tts_fallback_beep: true                    # TTS 失败时本地短提示音兜底（不开静默失败）
   audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡

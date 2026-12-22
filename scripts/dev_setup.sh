@@ -14,9 +14,9 @@
 #
 # 说明：
 # - dev 默认用本地 llama.cpp :8081 + 夹具帧 + console sinks，不花 MAP 配额；
-#   想用官方 MAP 做云模型 mimic：source ~/.config/kitchen-agent/map.env 后再
+#   想用官方 MAP 做云模型 mimic：source ~/.config/zaoling/map.env 后再
 #   export DEV_MODEL_API=https://api.modelbest.cn/v1 DEV_MODEL=MiniCPM-V-4.7-1B
-# - qa/prod 的 MAP 校验只在 ~/.config/kitchen-agent/map.env 存在时自动加载；
+# - qa/prod 的 MAP 校验只在 ~/.config/zaoling/map.env 存在时自动加载；
 #   不存在则 verify_env.py 对 qa 的环境变量项诚实 SKIP。
 set -u
 
@@ -53,12 +53,12 @@ elif [ "${KITCHEN_DEV_AUTOSTART:-1}" = "0" ]; then
 fi
 
 # 本机私密 MAP env（chmod 600，仓库外）；已显式设置的环境变量优先
-if [ -f "$HOME/.config/kitchen-agent/map.env" ]; then
+if [ -f "$HOME/.config/zaoling/map.env" ]; then
   set -a
   # shellcheck disable=SC1090
-  . "$HOME/.config/kitchen-agent/map.env"
+  . "$HOME/.config/zaoling/map.env"
   set +a
-  echo "[dev_setup] 已加载 ~/.config/kitchen-agent/map.env（MAP key 已脱敏，不打印）"
+  echo "[dev_setup] 已加载 ~/.config/zaoling/map.env（MAP key 已脱敏，不打印）"
 fi
 
 export KITCHEN_ENV="${KITCHEN_ENV:-dev}"

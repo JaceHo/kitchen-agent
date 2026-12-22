@@ -4,7 +4,7 @@
 前置：板上停掉 launcher.service（它独占 VO/显示，否则 Display() 会 VO init failed）：
     ssh camai 'systemctl stop launcher.service'
 运行：
-    ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/board_power_bench.py \
+    ssh camai 'cd /maixapp/zaoling && python3 scripts/board_power_bench.py \
         --out /tmp/board_power_test.json'
     ssh camai 'systemctl start launcher.service'   # 测完恢复 launcher
 

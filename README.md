@@ -1,11 +1,11 @@
 # 灶灵 ZaoLing · 松果厨房双技能智能体（松果CAM × MiniCPM 火种计划 S2）
 
 > 对外品牌：**灶灵 ZaoLing** —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶。
-> 工程代号保留 `kitchen-agent`（板端 app id 仍为 `kitchen_agent`，部署路径 `/maixapp/apps/kitchen_agent`，避免破坏 launcher 兼容）。
+> 项目目录与仓库部署路径：`~/code/zaoling` → `/maixapp/zaoling`（板端 launcher app id 保留 `kitchen_agent`、Python 包保留 `kitchen`、环境变量保留 `KITCHEN_*`，兼容已有启动与配置契约）。
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
-> 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / kitchen-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
-> 镜像：<https://github.com/JaceHo/kitchen-agent>（**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
+> 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
+> 远端镜像：<https://github.com/JaceHo/kitchen-agent>（远端仓库名暂沿用旧名；**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.6**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 
@@ -119,7 +119,7 @@
 ## 本地快速开始
 
 ```bash
-cd ~/code/kitchen-agent
+cd ~/code/zaoling
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
 pytest tests/ -q                                      # 全量质量门禁（收集/通过数以 docs/METRICS.md 与现场输出为准；含真模型 e2e 用例，需 :8081）
@@ -146,8 +146,8 @@ python3 scripts/board_preflight.py                    # 板到当天 preflight �
 板端（真机 qa 冒烟）：
 
 ```bash
-ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
-  python3 scripts/board_run.py --env-file /root/.config/kitchen-agent/map.env \
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
+  python3 scripts/board_run.py --env-file /root/.config/zaoling/map.env \
   --rounds 1 --targets stove,sink,person --no-push'
 ```
 
@@ -157,7 +157,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 # Mac 上启动本机 llama.cpp → LAN 桥
 python3 scripts/lan_local_vlm.py serve --port 18081
 # 板端指向 Mac 局域网 IP；私网地址不会携带 MAP_API_KEY
-ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
   MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf \
   python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
 ```

@@ -9,18 +9,19 @@
 ```
 
 一次 `--apply` 幂等完成 6 件事：
-1. **后端**：rsync 仓库 → `/maixapp/kitchen-agent`（排除 `data/`、`.git/`、缓存，不碰板端数据）；
+1. **后端**：rsync 仓库 → `/maixapp/zaoling`（排除 `data/`、`.git/`、缓存，不碰板端数据）；
 2. **前屏 App**：rsync `board_app/` → `/maixapp/apps/kitchen_agent/`，并用 `gen_app_info.py` 注册 launcher；
-3. **管理台**：写入并启用 `kitchen-console.service`（systemd，`Restart=always`，端口 8770），自动清掉旧的 nohup 管理台进程；
-4. **手机补拍**：写入并重启 `kitchen-photo-inbox.service`（systemd，端口 8765，沿用已有 token）；
+3. **管理台**：写入并启用 `zaoling-console.service`（systemd，`Restart=always`，端口 8770），自动清掉旧的 nohup 管理台进程；
+4. **手机补拍**：写入并重启 `zaoling-photo-inbox.service`（systemd，端口 8765，沿用已有 token）；
 5. **App 重启**：重启 `launcher.service` → `maix.app.switch_app("kitchen_agent")` 拉起新版；
 6. **健康检查**：本机回环验证 `/api/dashboard`、`/health`，打印手机入口 URL。
 
 板端手机入口（实测）：
 - 管理台/查看：`http://192.168.31.186:8770/`
-- 手机补拍上传/回看：`http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>`（token 见板端 `/root/.config/kitchen-agent/photo_inbox.env`）
+- 手机补拍上传/回看：`http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>`（token 见板端 `/root/.config/zaoling/photo_inbox.env`）
 
 > 旧的 `./scripts/deploy_qa.sh --apply` 已改为委托本脚本（不再只同步仓库）。
+> 从旧名升级也无需手工搬文件：`--apply` 会自动把板端 `/maixapp/kitchen-agent` 迁到 `/maixapp/zaoling`、`/root/.config/kitchen-agent` 迁到 `/root/.config/zaoling`，并停用/归档旧 `kitchen-console.service` 与 `kitchen-photo-inbox.service`。
 
 > 来源：群内高频故障（相机占用/o5 权限 404/黑屏/首启报错/NTP 竞态）+ CPM Harness 文档 +
 > 松伴 SongBan 被批评的「首装链路长」。板到后**先过本清单再跑第一条判定**。
@@ -46,7 +47,7 @@
 
 ## 3. 资源与环境自检
 
-- [ ] 一条命令留证（先于首帧判定）：`python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env --output data/board_evidence.json`（采集主机/内存/磁盘/时钟偏差/MAP 验权/busy 锁/runtime；`hostkind=board` 且无 FAIL 才算过）；
+- [ ] 一条命令留证（先于首帧判定）：`python3 scripts/board_preflight.py --env-file ~/.config/zaoling/map.env --output data/board_evidence.json`（采集主机/内存/磁盘/时钟偏差/MAP 验权/busy 锁/runtime；`hostkind=board` 且无 FAIL 才算过）；
 - [ ] 板上首帧数字：`python3 scripts/review_packet.py --live`（写 `data/map_latency.json` 并回填 `EVAL.md` 待真机补测表）；提交前最终闸门 `python3 scripts/review_packet.py --live --strict` 必须无 PENDING；
 - [ ] `free -m`：Linux 可用内存紧（1GB 变体约 447MB 可见）——驻留进程只保留必要服务；
 - [ ] `python3 -c "import maix..."` 或直接跑 `--selftest`（`./o5-harness-rs --headless --selftest`）做硬件自检；
@@ -66,7 +67,7 @@
 - 视觉判定始终走 API（MAP），断网时只保留本地状态机与屏幕告警，判定降级为 unknown 转人工。
 - 巡检同一轮的同一帧只送一次 VLM（三目标共用判定，避免 3× MAP 调用）；瞬时断网/超时/5xx/429 做有界退避重试（默认 1 次），4xx 与坏 body 不重试。
 - 板端预装 YOLO11 Pose 仅作本地「人在场」旁证（模型缺失/NPU 占用自动降级，不阻断巡检），灶台/水槽仍由云 VLM 判定；不并加载 SmolVLM/Qwen 本地大模型（官方 local_vlm/local_chat 需 4GB 内存版本并关 AI ISP，本板实测可见内存紧张）。
-- TTS 告警按「文本+模型」持久缓存（`~/.cache/kitchen-agent/tts`，默认 64 条有界、原子写、坏 WAV 丢弃重建）；合成失败/断网降级本地短提示音（仍失败才不记已执行）。
+- TTS 告警按「文本+模型」持久缓存（`~/.cache/zaoling/tts`，默认 64 条有界、原子写、坏 WAV 丢弃重建）；合成失败/断网降级本地短提示音（仍失败才不记已执行）。
 
 ## 6. 板端适配层与 qa 部署（2026-12-20 松果CAM 实测）
 
@@ -79,7 +80,7 @@
 
 ```bash
 ./scripts/deploy_qa.sh            # dry-run（打印实际选中的主机与 [USB]/[WiFi]）
-./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/kitchen-agent；board_app → /maixapp/apps/kitchen_agent 并注册 app.info
+./scripts/deploy_qa.sh --apply    # 仓库 → /maixapp/zaoling；board_app → /maixapp/apps/kitchen_agent 并注册 app.info
 ```
 
 SSH 别名同样智能：`ssh camai` / `ssh maixcam2` 经 `~/.ssh/camai-proxy.sh` 在连接时探测，
@@ -88,7 +89,7 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
 板端个人 Key（600，不入库）：
 
 ```bash
-/root/.config/kitchen-agent/map.env   # MAP_API_BASE / MAP_MODEL / MAP_API_KEY
+/root/.config/zaoling/map.env   # MAP_API_BASE / MAP_MODEL / MAP_API_KEY
 ```
 
 板端适配层（`kitchen/board.py`）实测口径：
@@ -103,7 +104,7 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
 - **屏幕**：`maix.display.Display()` + `image.Image.draw_string`，字体
   `/maixapp/share/font/SourceHanSansCN-Regular.otf`（同官方 MiniCPM-V 应用）。
   **launcher 运行中从 SSH 直跑会 `VO init failed`**（屏被 launcher 占）：经 launcher 启动
-  `kitchen-agent` 应用时正常；SSH 冒烟可加 `--no-screen`，或短暂 `systemctl stop launcher`
+  灶灵（`kitchen_agent`）应用时正常；SSH 冒烟可加 `--no-screen`，或短暂 `systemctl stop launcher`
   验证后 `systemctl start launcher`（实测停/起正常，`SHOW: True`）。屏幕失败返回 `False`，
   不把 `screen_alert` 记为已执行。
 - **推送**：`WX_SENDKEY` 缺失时 push sink 返回 `False`（不记为已执行）。
@@ -112,7 +113,7 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
 
 ```bash
 KITCHEN_ENV=qa python3 scripts/board_run.py \
-  --env-file /root/.config/kitchen-agent/map.env \
+  --env-file /root/.config/zaoling/map.env \
   --rounds 1 --targets stove --no-push
 ```
 
@@ -181,8 +182,8 @@ pool_item_toggle/recipe_start/recipe_next/upload_requested/upload_merged/voice_a
 
 **怎么打开**（板上）：launcher 入口读环境变量 `KITCHEN_PHOTO_INBOX`（见 `board_app/main.py`）：
 ```sh
-# 在 /root/.config/kitchen-agent/map.env 追加（绝对路径，600 权限）
-KITCHEN_PHOTO_INBOX=/maixapp/kitchen-agent/data/photo_inbox
+# 在 /root/.config/zaoling/map.env 追加（绝对路径，600 权限）
+KITCHEN_PHOTO_INBOX=/maixapp/zaoling/data/photo_inbox
 ```
 板端由 CPM Harness 工具把手机传来的图片写进这个目录（文件名任意，验图/去重在收件箱层）。
 launcher 重启后生效；不设该变量时，手机补图请求/收集回调为空，点「手机补图」会诚实提示
@@ -190,7 +191,7 @@ launcher 重启后生效；不设该变量时，手机补图请求/收集回调�
 
 **怎么上传**（dev / 本机联调）——手机直接打开网页拍照/选图，不用命令行：
 ```sh
-cd ~/code/kitchen-agent
+cd ~/code/zaoling
 # --lan 手机才访问得到；--token 设口令（同网段不再任何人都能传/看）
 python3 -m kitchen.photo_inbox --root data/photo_inbox --lan --token mysecret
 # 手机浏览器打开（口令在 URL 里）：http://<跑服务那台机器的局域网IP>:8765/?token=mysecret
@@ -236,6 +237,6 @@ upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧�
 
 **开关**：`KITCHEN_NO_OMNI=1`（或 `--no-omni` / `KITCHEN_OMNI=off`）隐藏入口并关闭本模式；
 `KITCHEN_OMNI_MODEL` / `KITCHEN_OMNI_URL` 可覆盖模型与端点；qa/prod 的 `omni:` 配置在
-`env/qa.yaml` / `env/prod.yaml`。板端需先 `set -a; . /root/.config/kitchen-agent/map.env; set +a`
+`env/qa.yaml` / `env/prod.yaml`。板端需先 `set -a; . /root/.config/zaoling/map.env; set +a`
 （当前已实测该 Key 能完成 realtime `queue_done → session.created` 握手；真板双工音频听感与
 `switch_app` 凭据继承仍需现场点一次确认，见 `docs/OMNI-REALTIME-2026-12-21.md`）。

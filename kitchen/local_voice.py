@@ -2,7 +2,7 @@
 """dev 本机语音链路：SenseVoice(ASR) + VoxCPM2(TTS)，模型放在 ~/code/ai/。
 
 设计：
-- kitchen-agent 系统 Python 不装 torch/onnx；本模块用 ~/code/ai/voice-venv 的
+- 板端系统 Python 不装 torch/onnx；本模块用 ~/code/ai/voice-venv 的
   Python 启动常驻 worker 子进程（JSON-lines），避免每次调用重复加载模型。
 - 模型路径可用环境变量覆盖：
     KITCHEN_VOICE_PYTHON   默认 ~/code/ai/voice-venv/bin/python

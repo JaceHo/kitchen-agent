@@ -22,7 +22,7 @@
 
 ## 2. Record / Observe（板端事件证据，E1）
 
-来源：camai `/maixapp/kitchen-agent/data/ui_events.jsonl`（读取于 2026-12-22，共 1822 行，跨度 1797780228.743–1797950377.547）。
+来源：camai `/maixapp/zaoling/data/ui_events.jsonl`（读取于 2026-12-22，共 1822 行，跨度 1797780228.743–1797950377.547）。
 
 | 事件 | 全量 | 22:00 后窗口 | 读法 |
 |---|---:|---:|---|

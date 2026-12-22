@@ -6,7 +6,7 @@ description: >
 model:
   # 默认本机 llama.cpp；Mac 上也可切官方 MAP 做「云模型 mimic」：
   #   DEV_MODEL_API=https://api.modelbest.cn/v1 DEV_MODEL=MiniCPM-V-4.7-1B \
-  #   MAP_API_KEY=...（或 source ~/.config/kitchen-agent/map.env）
+  #   MAP_API_KEY=...（或 source ~/.config/zaoling/map.env）
   api_base: ${DEV_MODEL_API:-http://127.0.0.1:8081/v1/chat/completions}
   model: ${DEV_MODEL:-MiniCPM-V-4_6-Q4_K_M.gguf}
   max_image_side: 800          # >2000px 本地推理超时，红线（config.example 同口径）

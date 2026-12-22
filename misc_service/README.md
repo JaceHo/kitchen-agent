@@ -1,6 +1,6 @@
 # misc_service/dev.sh · dev 本机模型服务（仅 dev）
 
-`misc_service/dev.sh` 是 kitchen-agent 在 Mac 本地跑 **dev 模型测试用例 / 本地运行** 的唯一生命周期入口。
+`misc_service/dev.sh` 是灶灵 ZaoLing 在 Mac 本地跑 **dev 模型测试用例 / 本地运行** 的唯一生命周期入口。
 `KITCHEN_ENV=qa/prod` 会直接返回码 2，不会碰本机模型。
 
 | 服务 | 内容 | 默认地址 | 模型目录 |
@@ -50,7 +50,7 @@ dev 模式下的测试 / 本地运行会自动拉起需要的服务，结束后�
 ## 手动子命令
 
 ```bash
-cd ~/code/kitchen-agent
+cd ~/code/zaoling
 
 # 列出服务
 ./misc_service/dev.sh list

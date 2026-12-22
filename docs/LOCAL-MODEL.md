@@ -20,7 +20,7 @@
 python3 scripts/lan_local_vlm.py serve --port 18081
 
 # 板端（同一 JM301 局域网；私网地址不会带 MAP_API_KEY）
-ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
   MAP_API_BASE=http://192.168.31.105:18081/v1 \
   MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf \
   python3 scripts/board_run.py --rounds 1 --targets stove,person \

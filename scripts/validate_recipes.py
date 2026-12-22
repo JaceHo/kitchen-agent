@@ -160,7 +160,7 @@ def check(r: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--candidates", default=str(
-        Path.home() / "cowork/scratch/kitchen-agent/candidates.jsonl"))
+        Path.home() / "cowork/scratch/zaoling/candidates.jsonl"))
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--require-coverage", action="store_true",
                     help="coverage 未达标也拒绝写入（默认仅警告：真实来源扩充下，「每样≥2道」"

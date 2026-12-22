@@ -9,11 +9,11 @@
 | 用途 | 地址 | 说明 |
 |---|---|---|
 | 手机查看 / 管理台 | **http://192.168.31.186:8770/** | 今日看板 / 场景预设 / 菜谱与食材 / 通知与硬件 / 模拟灶灵 |
-| 手机补拍上传 / 回看 | **http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>** | 补拍上传页（拍照/选图 → 上传 → 回板子点「收补图」），也看状态与历史；token 在板端 `/root/.config/kitchen-agent/photo_inbox.env`（同网段防误入口令，勿公开外传） |
+| 手机补拍上传 / 回看 | **http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>** | 补拍上传页（拍照/选图 → 上传 → 回板子点「收补图」），也看状态与历史；token 在板端 `/root/.config/zaoling/photo_inbox.env`（同网段防误入口令，勿公开外传） |
 | 板载前屏 App | launcher 里的 **灶灵 ZaoLing** | 真正的前端交互（640×480 触屏 + 语音 + 补光灯 + 屏幕） |
 
 > 一键部署（推荐，等价安装/替换/升级）：`./scripts/deploy_zaoling.sh --apply`
-> 会同时替换后端、前屏 App、systemd 管理台 `kitchen-console.service`、systemd 手机补拍 `kitchen-photo-inbox.service`，并重启 launcher 拉起新版 App；可反复执行。`scripts/deploy_qa.sh` 是同一脚本的兼容入口。
+> 会同时替换后端、前屏 App、systemd 管理台 `zaoling-console.service`、systemd 手机补拍 `zaoling-photo-inbox.service`，并重启 launcher 拉起新版 App；可反复执行。`scripts/deploy_qa.sh` 是同一脚本的兼容入口。
 
 ## 1. 启动
 
@@ -28,13 +28,13 @@ python3 scripts/console.py --lan --port 8770
 python3 scripts/console.py --lan --token "$KITCHEN_CONSOLE_TOKEN"
 
 # 板端常用（数据目录 / 菜谱路径可覆盖）
-ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 8770 \
-  --data-dir /maixapp/kitchen-agent/data'
+ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
+  --data-dir /maixapp/zaoling/data'
 ```
 
 板端正式运行由 systemd 托管（不靠手工 nohup）：
-`/etc/systemd/system/kitchen-console.service`（`--lan --port 8770 --data-dir /maixapp/kitchen-agent/data`，`Restart=always`），
-手机补拍为 `/etc/systemd/system/kitchen-photo-inbox.service`（`8765`）；
+`/etc/systemd/system/zaoling-console.service`（`--lan --port 8770 --data-dir /maixapp/zaoling/data`，`Restart=always`），
+手机补拍为 `/etc/systemd/system/zaoling-photo-inbox.service`（`8765`）；
 两者由 `./scripts/deploy_zaoling.sh --apply` 自动安装/刷新/重启并做健康检查。
 
 参数与优先级：
@@ -44,7 +44,7 @@ ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 
 | `--host` | — | `127.0.0.1` | 指定监听地址 |
 | `--lan` | — | 关 | 等价 `--host 0.0.0.0`，并打印局域网 IP URL |
 | `--port` | `KITCHEN_CONSOLE_PORT` | `8770` | 端口被占用返回 rc=2 |
-| `--data-dir` | `KITCHEN_DATA_DIR` 或 `ROOT/data` | 仓库 `data/` | 读取 `audit.jsonl` / `ui_events.jsonl` / `board_status.json` / `household.json` 等 |
+| `--data-dir` | `KITCHEN_DATA_DIR` 或 `ROOT/data` | 仓库 `data/` | 读取 `audit.jsonl` / `ui_events.jsonl` / `board_state.json` / `household.json` 等 |
 | `--recipes` | — | `kitchen/recipes.json` | 菜谱库路径 |
 | `--token` | `KITCHEN_CONSOLE_TOKEN` | 空（不校验） | 设置后所有 `/api/*` 与首页 `/` 需带 `?token=` 或 `X-Console-Token` |
 
@@ -55,11 +55,12 @@ ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 
 ### ① 今日看板
 - 今日巡检次数、风险事件（warn / danger / unknown）、确认次数、VLM 调用数、预筛跳过数与节省率（读取巡检报告/事件元数据，缺数据如实显示 0）；
 - 今日做菜道数 / 完成数、营养粗估（±30% 粗估、缺口与家庭成员标签，非医疗）；
-- 设备待机 / 休眠状态（读取 `board_status.json`，标注是否过期）；
+- 设备实时状态（读取 `board_state.json.updated_ts`、最新 `audit.jsonl`、最新 `ui_events.jsonl` 的最新鲜心跳，90s 内为在线；结合 `mode` 显示「值守中 / 离开厨房」，近期 `power_*` 事件显示「休眠省电中 / 降亮待机中 / 已唤醒」；超时显示「离线」，无心跳显示「等待板端心跳」，不再用旧上电事件误报「待机/未连接」）；
+- 页头展示官方透明底灶灵图标（内嵌 `board_app/icon.png`，同时作为 favicon）；顶部连接胶囊每 2 秒轮询 `/api/status`，显示「实时在线 · 时刻 · RTT」，请求失败显示「连接中断」；
 - 审计哈希链校验结果（`verify_audit_chain`：ok / count / broken_at / reason）；
 - 最近事件时间线；
 - 导出：`CSV`（UTF-8 BOM，Excel 直接打开不乱码）与 `HTML` 复盘报告（复用 `audit_report.build_html`）；
-- 页面每 12 秒自动刷新。
+- 页面每 12 秒自动刷新看板数据，连接状态/时钟独立高频刷新。
 
 ### ② 场景预设
 5 套家庭场景预设（真源 `kitchen/household_presets.py`）：
@@ -104,8 +105,10 @@ ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/` | 单文件内嵌 HTML 管理台 |
-| GET | `/api/dashboard` | 今日看板数据（`{date, now, patrol_rounds, risk_events, risk_by_level, ack_count, vlm_calls, prefilter, cook_started, cook_done, dishes_today, diet, device, recent_events, audit_total, chain, has_audit}`） |
+| GET | `/` | 单文件内嵌 HTML 管理台（内嵌真实品牌 logo 与 favicon） |
+| GET | `/favicon.ico` | 官方透明底灶灵 PNG 图标（`board_app/icon.png`） |
+| GET | `/api/dashboard` | 今日看板数据（`{date, now, patrol_rounds, risk_events, risk_by_level, ack_count, vlm_calls, prefilter, cook_started, cook_done, dishes_today, diet, device, recent_events, audit_total, chain, has_audit}`；`device` 为实时心跳状态） |
+| GET | `/api/status` | 实时连接状态 `{ok, now, now_time, device}`；`device.online` 为 `true/false/null`（在线/离线/等待心跳），含 `heartbeat_source`、`heartbeat_age_sec`、`fresh_window_sec` 等字段 |
 | GET | `/api/presets` | 预设列表、当前生效/备份、默认值 |
 | POST | `/api/presets/preview` | body `{preset}` → 预览将变更 |
 | POST | `/api/presets/apply` | body `{preset}` → 应用并备份 |
@@ -121,7 +124,7 @@ ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 
 ## 4. 测试与冒烟
 
 ```bash
-/opt/homebrew/bin/python3.12 -m pytest tests/test_p0_feedback_console_metrics.py -q
+/opt/homebrew/bin/python3.12 -m pytest tests/test_p0_feedback_console_metrics.py tests/test_console_realtime_status.py -q
 # 手工冒烟（另开终端）
 python3 scripts/console.py --port 8770 --data-dir data
 curl -s http://127.0.0.1:8770/api/dashboard | python3 -m json.tool | head

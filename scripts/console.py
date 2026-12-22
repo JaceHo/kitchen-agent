@@ -5,7 +5,7 @@
   python3 scripts/console.py                    # 本机 127.0.0.1:8770
   python3 scripts/console.py --lan              # 手机可访问（0.0.0.0:8770）
   python3 scripts/console.py --lan --token xxx  # 共享局域网建议带访问令牌
-  python3 scripts/console.py --data-dir /maixapp/kitchen-agent/data --lan
+  python3 scripts/console.py --data-dir /maixapp/zaoling/data --lan
 
 只读本机 data/ 下既有真源（audit.jsonl / diet_log.jsonl / ui_events.jsonl 等），
 不新增数据库，不修改审计链。
@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=int(os.environ.get("KITCHEN_CONSOLE_PORT", "8770")),
                    help="端口（默认 8770，可用 KITCHEN_CONSOLE_PORT 覆盖）")
     p.add_argument("--data-dir", default=os.environ.get("KITCHEN_DATA_DIR", str(ROOT / "data")),
-                   help="数据目录（默认仓库 data/；板端为 /maixapp/kitchen-agent/data）")
+                   help="数据目录（默认仓库 data/；板端为 /maixapp/zaoling/data）")
     p.add_argument("--recipes", default=str(ROOT / "kitchen" / "recipes.json"),
                    help="菜谱真值库路径")
     p.add_argument("--token", default=os.environ.get("KITCHEN_CONSOLE_TOKEN", ""),

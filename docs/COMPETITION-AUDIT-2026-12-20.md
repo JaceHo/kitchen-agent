@@ -62,7 +62,7 @@
 
 ### 落地状态（2026-12-20）
 
-- MAP 账号已注册/登录（控制台默认 Key 已创建），个人 API Key 仅存本机 `~/.config/kitchen-agent/map.env`（目录 700、文件 600，仓库外）；`MAP_MODEL=MiniCPM-V-4.7-1B`。
+- MAP 账号已注册/登录（控制台默认 Key 已创建），个人 API Key 仅存本机 `~/.config/zaoling/map.env`（目录 700、文件 600，仓库外）；`MAP_MODEL=MiniCPM-V-4.7-1B`。
 - `GET /v1/models` 实测返回 10 个模型：`MiniCPM-V-4.7-1B`、`MiniCPM-V-4.7-35B-A3B`、`MiniCPM-o-4.5-Realtime`、`minicpm-o5-realtime`、`MiniCPM5-15B-A2.5B`、`MiniCPM5-2B`、`MiniCPM5-1B`、`MiniCPM-OCR-1.0`、`MiniCPM-OCR-Jev`、`VoxCPM2`。
 - `KITCHEN_ENV=qa python3 scripts/verify_env.py qa`：除板端 SSH（设备在途）SKIP 外全部 PASS，包含 `/v1/models` 验权。
-- 真实视觉冒烟：`vision.analyze_image(tests/fixtures/ingredients1.jpg)` 走 `MiniCPM-V-4.7-1B` 用时约 1.5s，返回结构化 JSON（`scene=食材摆放`，`normal=true`）。使用方式：`source ~/.config/kitchen-agent/map.env && KITCHEN_ENV=qa ...`。
+- 真实视觉冒烟：`vision.analyze_image(tests/fixtures/ingredients1.jpg)` 走 `MiniCPM-V-4.7-1B` 用时约 1.5s，返回结构化 JSON（`scene=食材摆放`，`normal=true`）。使用方式：`source ~/.config/zaoling/map.env && KITCHEN_ENV=qa ...`。

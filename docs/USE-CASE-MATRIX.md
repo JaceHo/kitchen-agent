@@ -107,7 +107,7 @@
 ## 复跑方式
 
 ```bash
-cd ~/code/kitchen-agent
+cd ~/code/zaoling
 python3 -m pytest tests/test_usecase_matrix.py -q   # 43 例断言
 python3 scripts/demo_usecase_matrix.py              # 六个故事化演示
 python3 -m pytest tests/test_photo_inbox.py -q      # G 角度 7 例（常驻增量）

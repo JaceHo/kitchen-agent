@@ -1,1 +1,1 @@
-"""dev 本机模型服务控制（仅限 kitchen-agent dev 测试）。"""
+"""dev 本机模型服务控制（仅限灶灵 ZaoLing dev 测试）。"""

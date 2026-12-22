@@ -163,7 +163,7 @@ def _pending_items(root: Path) -> list[str]:
             ev_ok = False
     if not ev_ok:
         pending.append("板端 preflight 证据：板上运行 `python3 scripts/board_preflight.py "
-                       "--env-file ~/.config/kitchen-agent/map.env`，产物 hostkind=board")
+                       "--env-file ~/.config/zaoling/map.env`，产物 hostkind=board")
     lat = root / "data" / "map_latency.json"
     lat_ok = False
     if lat.exists():
@@ -385,7 +385,7 @@ def render_packet(res: dict) -> str:
             a(f"| {row.get('image')} | {'、'.join(row.get('got') or []) or '—'} | "
               f"{row.get('coverage')} | {row.get('sec')}s |")
     else:
-        a("- MAP `--live` 实测：未跑（`source ~/.config/kitchen-agent/map.env && "
+        a("- MAP `--live` 实测：未跑（`source ~/.config/zaoling/map.env && "
           "python3 scripts/review_packet.py --live`）")
     a("")
     a("## 4. 黄金路径事件样本（判定 → 动作 → 链）")
@@ -410,7 +410,7 @@ def render_packet(res: dict) -> str:
     a("./scripts/dev_setup.sh --full                    # 环境 + 全量 pytest + 黄金路径 + 口径 + 本包")
     a("python3 scripts/claims_lint.py                   # 口径守卫（F6/W5）")
     a("python3 scripts/golden_path_demo.py              # 黄金路径 + 失败路径 + 链校验（F1/F3/F4）")
-    a("python3 scripts/board_preflight.py --env-file ~/.config/kitchen-agent/map.env  # 板到 D0")
+    a("python3 scripts/board_preflight.py --env-file ~/.config/zaoling/map.env  # 板到 D0")
     a("python3 scripts/review_packet.py --live --strict # 投稿前最终闸门（PENDING 必须清零）")
     a("```")
     a("")

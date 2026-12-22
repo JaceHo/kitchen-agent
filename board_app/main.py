@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """灶灵 ZaoLing 松果CAM 应用入口（/maixapp/apps/kitchen_agent/main.py）。
 
-由系统 launcher 启动：切到已部署仓库 /maixapp/kitchen-agent，
-加载 /root/.config/kitchen-agent/map.env（个人 MAP Key，600 权限），
+由系统 launcher 启动：切到已部署仓库 /maixapp/zaoling，
+加载 /root/.config/zaoling/map.env（个人 MAP Key，600 权限），
 以 qa profile 常驻巡检（默认每 20s 一轮）。
 """
 from __future__ import annotations
@@ -11,8 +11,8 @@ import os
 import sys
 from pathlib import Path
 
-REPO = Path(os.environ.get("KITCHEN_REPO", "/maixapp/kitchen-agent"))
-ENV_FILE = Path(os.environ.get("KITCHEN_MAP_ENV", "/root/.config/kitchen-agent/map.env"))
+REPO = Path(os.environ.get("KITCHEN_REPO", "/maixapp/zaoling"))
+ENV_FILE = Path(os.environ.get("KITCHEN_MAP_ENV", "/root/.config/zaoling/map.env"))
 HANDOFF_PARAM_PREFIX = "omni_handoff:"
 DEFAULT_APPS_DIR = "/maixapp/apps"
 

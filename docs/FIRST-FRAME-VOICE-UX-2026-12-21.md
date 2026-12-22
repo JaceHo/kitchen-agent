@@ -25,7 +25,7 @@
   不改任何请求调用点/测试 monkeypatch 口径。
 - 修复后真机证据：
   - 巡检正常返回场景：`scene="厨房操作台区域"`（不再是 `判定失败（URLError）`）；
-  - TTS 缓存 `/root/.cache/kitchen-agent/tts/tts_*.wav` 正常生成，观察到 `aplay -q -D plughw:0,1 ...` 播放；
+  - TTS 缓存 `/root/.cache/zaoling/tts/tts_*.wav` 正常生成，观察到 `aplay -q -D plughw:0,1 ...` 播放；
   - 启动日志无 `CERTIFICATE_VERIFY_FAILED / URLError / 判定失败 / TTS 降级`。
 
 ### 3. 静默切页：没有口语确认、没有屏上反馈

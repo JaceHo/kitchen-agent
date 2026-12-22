@@ -192,7 +192,7 @@ def test_make_voice_sink_qa_profile_enables_cache_and_beep(tmp_path, monkeypatch
     monkeypatch.delenv("KITCHEN_VOICE_TTS", raising=False)
     sink = board.make_voice_sink(tmp_dir=str(tmp_path))
     assert isinstance(sink, board.VoiceSink)
-    assert sink.cache_dir and sink.cache_dir.endswith("kitchen-agent/tts")
+    assert sink.cache_dir and sink.cache_dir.endswith("zaoling/tts")
     assert sink.fallback_beep is True
 
     monkeypatch.setenv("KITCHEN_TTS_CACHE", "off")

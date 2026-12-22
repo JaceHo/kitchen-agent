@@ -1,5 +1,5 @@
 #!/bin/sh
-# kitchen-agent dev-only 本机模型服务统一入口。
+# ZaoLing dev-only 本机模型服务统一入口。
 #
 # 只服务 Mac 本地 dev（KITCHEN_ENV=dev）；qa/prod 一律拒绝。
 # 服务：
