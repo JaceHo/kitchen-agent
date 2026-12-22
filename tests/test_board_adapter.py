@@ -361,8 +361,9 @@ def test_deploy_app_id_and_icon_match_launcher_contract():
     app_dir = ROOT / "board_app"
     cfg = (app_dir / "app.yaml").read_text(encoding="utf-8")
     parsed = yaml.safe_load(cfg)               # 设备端 gen_app_info.py 依赖合法 YAML
-    assert parsed["id"] == "kitchen_agent" and parsed["icon"] == "icon.png"
-    assert "id: kitchen_agent" in cfg and "icon: icon.png" in cfg
+    assert parsed["id"] == "kitchen_agent" and parsed["icon"] == "icon.json"
+    assert "id: kitchen_agent" in cfg and "icon: icon.json" in cfg
+    assert "icon.json" in parsed["files"] and "icon.png" in parsed["files"]
     # 身份是「灶灵 ZaoLing」双技能厨房智能体，不是单一「厨房安全」巡检器
     assert parsed["name"] == "ZaoLing"
     assert parsed["name[zh]"] == "灶灵"
@@ -370,7 +371,12 @@ def test_deploy_app_id_and_icon_match_launcher_contract():
     icon = (app_dir / "icon.png").read_bytes()
     assert icon[:8] == b"\x89PNG\r\n\x1a\n"
     w, h, depth, ctype = struct.unpack(">IIBB", icon[16:26])
-    assert (w, h, depth, ctype) == (160, 160, 8, 6)   # RGBA，圆角外透明
+    assert (w, h, depth, ctype) == (160, 160, 8, 6)   # RGBA，透明底（不再是深色方块）
+    lottie = json.loads((app_dir / "icon.json").read_text(encoding="utf-8"))
+    assert lottie["fr"] >= 24 and lottie["w"] == lottie["h"] > 0
+    assert lottie["op"] > lottie["ip"] and lottie["layers"]
+    assert lottie.get("assets", []) == []             # rlottie 纯 shape，不依赖位图 image layer
+    assert all(layer.get("ty") == 4 for layer in lottie["layers"])
     sh = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
     assert 'APP_ID="kitchen_agent"' in sh       # 目录名必须等于 app id，launcher 才能找到图标/入口
 

@@ -37,11 +37,50 @@ def test_app_yaml_brand_and_compatibility_id():
 
 
 def test_board_icon_is_160_rgba_png():
+    from PIL import Image
+
     icon = (ROOT / "board_app" / "icon.png").read_bytes()
     assert icon[:8] == b"\x89PNG\r\n\x1a\n"
     w, h, depth, ctype = struct.unpack(">IIBB", icon[16:26])
     assert (w, h, depth, ctype) == (160, 160, 8, 6)
     assert len(icon) > 1000
+    im = Image.open(ROOT / "board_app" / "icon.png").convert("RGBA")
+    # launcher 上应直接叠在深色背景上：四角透明，不能是一块不透明深色方形底板
+    for xy in ((0, 0), (159, 0), (0, 159), (159, 159)):
+        assert im.getpixel(xy)[3] == 0, xy
+    assert im.getpixel((80, 80))[3] > 200
+    transparent = im.getchannel("A").histogram()[0]
+    assert transparent > 160 * 160 * 0.35
+
+
+def test_board_icon_lottie_is_rlottie_shape_only_and_animated():
+    import json
+
+    doc = json.loads((ROOT / "board_app" / "icon.json").read_text(encoding="utf-8"))
+    assert doc["v"].split(".")[0] == "5"
+    assert doc["fr"] >= 24 and doc["op"] > doc["ip"]
+    assert doc["w"] == doc["h"] and doc["w"] >= 256
+    assert doc.get("assets", []) == []       # rlottie 不接 image loader：禁止位图资产
+    assert all(layer.get("ty") == 4 for layer in doc["layers"])
+    names = {layer.get("nm") for layer in doc["layers"]}
+    assert {"ZaoLing mascot", "lid_dome", "lid_rim"} <= names
+    assert any(n and n.startswith("ember") for n in names)
+
+    def has_keyframes(node):
+        if isinstance(node, dict):
+            if node.get("a") == 1 and isinstance(node.get("k"), list) and node["k"]:
+                return True
+            return any(has_keyframes(v) for v in node.values())
+        if isinstance(node, list):
+            return any(has_keyframes(v) for v in node)
+        return False
+
+    assert has_keyframes(doc["layers"])
+    # 循环首尾必须闭合（3s 循环无跳帧）
+    rot = next(l for l in doc["layers"] if l["nm"] == "ZaoLing mascot")["ks"]
+    assert rot["r"]["a"] == 1 and rot["s"]["a"] == 1
+    assert rot["r"]["k"][0]["s"] == rot["r"]["k"][-1]["s"]
+    assert rot["s"]["k"][0]["s"] == rot["s"]["k"][-1]["s"]
 
 
 def test_brand_assets_exist():
