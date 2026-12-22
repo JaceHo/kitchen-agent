@@ -98,6 +98,9 @@ def _valid_claims_texts() -> dict:
         "docs/NUTRITION-MEMORY.md": (
             "参考《中国居民膳食指南（2022）》与参考摄入；所有数值是份量粗估（±30%），"
             "非医疗建议；不做治疗、诊断、处方、精确热量承诺。"),
+        "docs/HARNESS-MEMORY.md": (
+            "统一 Harness 走 observe→decide→act→verify→remember；"
+            "经验摘要 SHA-256 哈希链；营养份量粗估（±30%），非医疗建议。"),
     }
 
 

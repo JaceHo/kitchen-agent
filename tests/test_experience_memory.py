@@ -200,3 +200,141 @@ def test_memory_only_store_and_describe_storage(tmp_path):
     d = exp.describe_storage()
     assert d["log_format"] == "append_only_sha256_chain"
     assert "experience" in d["disclaimer"] or "经验" in d["disclaimer"]
+
+def test_frequent_dishes_decay_by_recency_and_view_caps(tmp_path):
+    now = _ts(2026, 12, 20, 20)
+    dm = diet_memory.DietMemory(tmp_path / "diet_log.jsonl",
+                                now_fn=lambda: now)
+    dm.log_meal("蒜蓉青菜", 1.0, ts=_ts(2026, 11, 25, 12))   # 25 天前
+    dm.log_meal("西红柿炒鸡蛋", 1.0, ts=_ts(2026, 12, 20, 12))  # 今天
+    out = tmp_path / "experience_log.jsonl"
+    exp = em.ExperienceMemory(
+        out, diet_path=tmp_path / "diet_log.jsonl",
+        audit_path=tmp_path / "audit.jsonl",
+        profile_path=tmp_path / "diet_profile.json",
+        now_fn=lambda: now)
+    sm = exp.refresh()
+    dishes = sm["frequent_dishes"]
+    assert dishes[0]["dish"] == "西红柿炒鸡蛋"  # 今天权重 1.0 > 25天前 ~0.29
+    assert dishes[0]["recency_score"] == 1.0
+    old = [d for d in dishes if d["dish"] == "蒜蓉青菜"][0]
+    assert 0 < old["recency_score"] < 0.4
+    assert sm["decay"]["frequent_half_life_days"] == 14
+    # 常做菜最多 8 条（派生视图截断，不改原始日志）
+    dm2 = diet_memory.DietMemory(tmp_path / "diet_log_many.jsonl",
+                                 now_fn=lambda: now)
+    names = [r["name"] for r in __import__("kitchen.cooking", fromlist=["x"]).load_recipes()]
+    for name in names[:10]:
+        dm2.log_meal(name, 1.0, ts=now)
+    exp2 = em.ExperienceMemory(
+        tmp_path / "experience_many.jsonl",
+        diet_path=tmp_path / "diet_log_many.jsonl",
+        profile_path=tmp_path / "diet_profile.json", now_fn=lambda: now)
+    sm2 = exp2.derive_summary()
+    assert len(sm2["frequent_dishes"]) == em.MAX_FREQUENT_DISHES == 8
+    assert len(dm2.entries()) == 10
+
+
+def test_preference_changes_90_day_window_decay_and_cap(tmp_path):
+    now = _ts(2026, 12, 20, 20)
+    audit_p = tmp_path / "audit.jsonl"
+    rows = [
+        {"ts": _ts(2026, 9, 10, 9), "kind": "select", "action": "preference",
+         "meta": {"action": "set", "tags": ["旧辣"], "ingredients": []}},
+        {"ts": _ts(2026, 11, 30, 9), "kind": "select", "action": "preference",
+         "meta": {"action": "set", "tags": ["新辣"], "ingredients": []}},
+    ]
+    for i in range(12):
+        rows.append({"ts": _ts(2026, 12, 1 + (i % 18), 9), "kind": "select",
+                     "action": "preference",
+                     "meta": {"action": "set", "tags": [f"辣{i}"],
+                              "ingredients": []}})
+    for r in rows:
+        audit_log.append_audit(audit_p, r)
+    exp = em.ExperienceMemory(
+        tmp_path / "experience_log.jsonl",
+        diet_path=tmp_path / "diet_log.jsonl", audit_path=audit_p,
+        now_fn=lambda: now)
+    sm = exp.derive_summary()
+    tags = [t for p in sm["preference_changes"] for t in p["tags"]]
+    assert "旧辣" not in tags  # 超过 90 天过滤
+    assert len(sm["preference_changes"]) == em.MAX_PREFERENCE_CHANGES == 8
+    assert any(0 < float(p.get("weight") or 0) <= 1.0
+               for p in sm["preference_changes"])
+    assert sm["preference_lookback_days"] == 90
+
+
+def test_action_memory_servings_steps_voice_counts_and_no_raw_text(tmp_path):
+    now = _ts(2026, 12, 20, 20)
+    dm = diet_memory.DietMemory(tmp_path / "diet_log.jsonl",
+                                now_fn=lambda: now)
+    dm.log_meal("西红柿炒鸡蛋", 2.0, ts=_ts(2026, 12, 19, 12))
+    dm.log_meal("西红柿炒鸡蛋", 2.0, ts=_ts(2026, 12, 20, 12))
+    dm.log_meal("蒜蓉青菜", 1.0, ts=_ts(2026, 12, 20, 18))
+    audit_p = tmp_path / "audit.jsonl"
+    secret = "原始语音文本不应入库"
+    audit_rows = [
+        {"ts": _ts(2026, 12, 19, 18), "kind": "cook", "action": "start",
+         "meta": {"dish": "西红柿炒鸡蛋", "via": "button"}},
+        {"ts": _ts(2026, 12, 19, 18), "kind": "cook", "action": "step",
+         "meta": {"dish": "西红柿炒鸡蛋", "via": "voice", "text": secret}},
+        {"ts": _ts(2026, 12, 19, 19), "kind": "cook", "action": "step",
+         "meta": {"dish": "西红柿炒鸡蛋", "via": "button"}},
+        {"ts": _ts(2026, 12, 19, 20), "kind": "cook", "action": "done",
+         "meta": {"dish": "西红柿炒鸡蛋", "via": "voice"}},
+        {"ts": _ts(2026, 12, 20, 12), "kind": "select", "action": "switch_dish",
+         "meta": {"dish": "蒜蓉青菜", "source": "voice", "text": secret}},
+        {"ts": _ts(2026, 12, 20, 18), "kind": "diet", "action": "correct",
+         "meta": {"event": "diet_corrected", "source": "voice"}},
+    ]
+    for r in audit_rows:
+        audit_log.append_audit(audit_p, r)
+    ui_p = tmp_path / "ui_events.jsonl"
+    ui_rows = [
+        {"ts": _ts(2026, 12, 19, 18), "event": "voice_select",
+         "source": "voice", "text": secret},
+        {"ts": _ts(2026, 12, 19, 19), "event": "diet_logged",
+         "source": "ambient", "text": secret},
+        {"ts": _ts(2026, 12, 19, 20), "event": "voice_empty",
+         "source": "ambient"},
+        {"ts": _ts(2026, 12, 19, 21), "event": "voice_select_rejected",
+         "source": "voice"},
+        {"ts": _ts(2026, 12, 19, 22), "event": "voice_heard",
+         "source": "ambient", "text": secret},
+    ]
+    ui_p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n"
+                            for r in ui_rows), encoding="utf-8")
+    exp = em.ExperienceMemory(
+        tmp_path / "experience_log.jsonl",
+        diet_path=tmp_path / "diet_log.jsonl", audit_path=audit_p,
+        profile_path=tmp_path / "diet_profile.json",
+        ui_events_path=ui_p, now_fn=lambda: now)
+    sm = exp.refresh()
+    a = sm["action_stats"]
+    assert a["window_days"] == 30
+    assert a["common_servings"] == {"servings": 2.0, "avg": 1.67,
+                                    "samples": 3}
+    assert a["step_advance"]["step"] == 2
+    assert a["step_advance"]["done"] == 1
+    assert a["step_advance"]["start"] == 1
+    assert a["step_advance"]["button"] == 2
+    assert a["step_advance"]["voice"] == 2
+    counts = {x["action"]: x["count"] for x in a["action_counts"]}
+    assert counts["select.switch_dish"] == 1
+    assert counts["diet.correct"] == 1
+    assert a["voice_commands"] == {
+        "success": 2, "failed": 1, "empty": 1, "total": 4,
+        "success_rate": 0.5}
+    text = exp.format_summary(sm)
+    assert "常用2人份" in text and "步骤按钮2/语音2" in text
+    assert "换菜1次" in text and "改份数1次" in text
+    assert "语音成功2/4" in text
+    # 只存聚合计数：不落原文/照片/音频
+    blob = json.dumps(exp.entries()[0], ensure_ascii=False)
+    assert secret not in blob
+    assert "photo" not in blob and "audio" not in blob
+    assert '"text"' not in blob
+    d = exp.describe_storage()
+    assert d["frequent_half_life_days"] == 14
+    assert d["preference_lookback_days"] == 90
+    assert d["ui_events_path"].endswith("ui_events.jsonl")

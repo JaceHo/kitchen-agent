@@ -22,6 +22,8 @@ import hashlib
 import json
 import os
 import time
+from collections import Counter
+from datetime import date
 from pathlib import Path
 
 from . import audit_log
@@ -29,11 +31,34 @@ from . import diet_memory
 from . import nutrition
 from . import nutrition_data as nd
 
-EXPERIENCE_VERSION = 1
+EXPERIENCE_VERSION = 2
 DEFAULT_LOG_NAME = "experience_log.jsonl"
 RETENTION_DAYS = 30
 MAX_SNAPSHOTS = 200
 MAX_READ_BYTES = 512 * 1024
+
+# 长期记忆：派生视图做时间衰减与字段上限，不改 append-only 原始日志/哈希链。
+FREQUENT_HALF_LIFE_DAYS = 14
+PREFERENCE_LOOKBACK_DAYS = 90
+PREFERENCE_HALF_LIFE_DAYS = 30
+ACTION_WINDOW_DAYS = 30
+MAX_FREQUENT_DISHES = 8
+MAX_RECURRING_GAPS = 6
+MAX_PREFERENCE_CHANGES = 8
+MAX_ACTION_COUNTS = 6
+
+# 语音动作成功/失败聚合（只计数，不保存原文/音频）。
+VOICE_SUCCESS_EVENTS = frozenset({
+    "voice_select", "voice_cook_cmd", "recipe_start", "resume_continue",
+    "resume_restart", "voice_preference", "pool_edit",
+    "diet_logged", "diet_corrected", "diet_removed", "diet_removed_last",
+    "diet_cleared", "diet_profile_updated",
+})
+VOICE_EMPTY_EVENTS = frozenset({"voice_empty"})
+VOICE_FAIL_EVENTS = frozenset({
+    "voice_unavailable", "voice_failed", "voice_select_rejected",
+    "voice_select_out_of_range",
+})
 
 
 def _safe_num(value, default: float = 0.0) -> float:
@@ -46,16 +71,32 @@ def _safe_num(value, default: float = 0.0) -> float:
     return out
 
 
-def _read_jsonl(path: Path | None) -> list[dict]:
-    """宽容读取本地 JSONL；坏行跳过（调用方另用 verify 复核链）。"""
+def _read_jsonl(path: Path | None, *, allow_tail: bool = False) -> list[dict]:
+    """宽容读取本地 JSONL；坏行跳过（调用方另用 verify 复核链）。
+
+    allow_tail=True 时，超大文件只读末尾 MAX_READ_BYTES（用于 ui_events 这类
+    只做聚合计数的追加日志），避免长期运行后整份返回空。
+    """
     if path is None:
         return []
     try:
         p = Path(path)
-        if not p.is_file() or p.stat().st_size > MAX_READ_BYTES:
+        if not p.is_file():
             return []
+        size = p.stat().st_size
+        if size > MAX_READ_BYTES and not allow_tail:
+            return []
+        if size > MAX_READ_BYTES:
+            with p.open("rb") as f:
+                f.seek(-MAX_READ_BYTES, os.SEEK_END)
+                raw = f.read()
+            lines = raw.splitlines()
+            if lines:
+                lines = lines[1:]  # 末尾截断可能留下半行，丢掉首行
+        else:
+            lines = p.read_bytes().splitlines()
         rows: list[dict] = []
-        for bline in p.read_bytes().splitlines():
+        for bline in lines:
             if not bline.strip():
                 continue
             try:
@@ -74,6 +115,28 @@ def _gap_label(key: str) -> str:
     return (nd.NUTRIENT_LABELS.get(k) or nd.GROUP_LABELS.get(k) or k or "未命名")
 
 
+def _day_age(day: str, today: str) -> int:
+    """日期差（天）；坏日期回退 0，保证同日多次派生结果稳定。"""
+    try:
+        return max(0, (date.fromisoformat(str(today))
+                       - date.fromisoformat(str(day))).days)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _decay_weight(age_days: int, half_life_days: float) -> float:
+    hl = max(1.0, float(half_life_days or 1.0))
+    return round(0.5 ** (max(0, int(age_days)) / hl), 3)
+
+
+def _fmt_num(value) -> str:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return f"{int(v)}" if abs(v - round(v)) < 1e-9 else f"{v:.1f}".rstrip("0").rstrip(".")
+
+
 class ExperienceMemory:
     """经验摘要的持久化与派生；不修改 diet/audit 源文件。"""
 
@@ -81,6 +144,7 @@ class ExperienceMemory:
                  diet_path: str | Path | None = None,
                  audit_path: str | Path | None = None,
                  profile_path: str | Path | None = None,
+                 ui_events_path: str | Path | None = None,
                  now_fn=None):
         self.log_path = Path(log_path) if log_path else None
         self.diet_path = Path(diet_path) if diet_path else None
@@ -92,6 +156,7 @@ class ExperienceMemory:
         else:
             self.profile_path = None
         self.audit_path = Path(audit_path) if audit_path else None
+        self.ui_events_path = Path(ui_events_path) if ui_events_path else None
         self._now = now_fn if callable(now_fn) else time.time
         self.last_error = ""
         self._mem_entries: list[dict] = []
@@ -225,6 +290,19 @@ class ExperienceMemory:
             "version": EXPERIENCE_VERSION,
             "generated_at": now,
             "lookback_days": RETENTION_DAYS,
+            "preference_lookback_days": PREFERENCE_LOOKBACK_DAYS,
+            "action_window_days": ACTION_WINDOW_DAYS,
+            "decay": {
+                "frequent_half_life_days": FREQUENT_HALF_LIFE_DAYS,
+                "preference_half_life_days": PREFERENCE_HALF_LIFE_DAYS,
+                "view_caps": {
+                    "frequent_dishes": MAX_FREQUENT_DISHES,
+                    "recurring_gaps": MAX_RECURRING_GAPS,
+                    "preference_changes": MAX_PREFERENCE_CHANGES,
+                    "action_counts": MAX_ACTION_COUNTS,
+                },
+                "note": "只对派生视图做衰减与截断；append-only 原始日志不重写。",
+            },
             "frequent_dishes": [],
             "recurring_gaps": [],
             "preference_changes": [],
@@ -234,8 +312,23 @@ class ExperienceMemory:
             "preferences_snapshot": None,
             "alert_stats": {"alert_rounds": 0, "ack_count": 0,
                             "confirmation_rate": None},
+            "action_stats": {
+                "window_days": ACTION_WINDOW_DAYS,
+                "common_servings": {"servings": None, "avg": None,
+                                    "samples": 0},
+                "step_advance": {
+                    "step": 0, "done": 0, "repeat": 0, "restart": 0,
+                    "resume": 0, "start": 0, "button": 0, "voice": 0,
+                },
+                "action_counts": [],
+                "voice_commands": {
+                    "success": 0, "failed": 0, "empty": 0, "total": 0,
+                    "success_rate": None,
+                },
+            },
             "today": "",
-            "sources": {"diet_entries": 0, "audit_entries": 0},
+            "sources": {"diet_entries": 0, "audit_entries": 0,
+                        "ui_events": 0},
             "notes": [],
             "disclaimer": "本地经验摘要仅作日常参考，不是医疗建议；可随时清空。",
         }
@@ -243,46 +336,74 @@ class ExperienceMemory:
     def derive_summary(self, *, preferences: dict | None = None,
                        now: float | None = None,
                        lookback_days: int = RETENTION_DAYS) -> dict:
-        """从 diet/audit 源数据派生经验摘要（不写盘）。"""
+        """从 diet/audit/ui_events 源数据派生经验摘要（不写盘）。"""
         stamp = self.now() if now is None else float(now)
         days = max(1, int(lookback_days or RETENTION_DAYS))
+        today = time.strftime("%Y-%m-%d", time.localtime(stamp))
         cutoff = time.strftime("%Y-%m-%d",
                                time.localtime(stamp - (days - 1) * 86400))
+        pref_cutoff = time.strftime(
+            "%Y-%m-%d",
+            time.localtime(stamp - (PREFERENCE_LOOKBACK_DAYS - 1) * 86400))
         summary = self._empty_summary(stamp)
         summary["lookback_days"] = days
-        summary["today"] = time.strftime("%Y-%m-%d", time.localtime(stamp))
-        summary["sources"] = {"diet_entries": 0, "audit_entries": 0}
+        summary["today"] = today
+        summary["sources"] = {"diet_entries": 0, "audit_entries": 0,
+                              "ui_events": 0}
 
-        # ---- 饮食历史：常做菜 / 反复缺口
+        # ---- 饮食历史：常做菜（按日期年龄衰减）/ 反复缺口
         diet_rows = _read_jsonl(self.diet_path)
         recent_rows = [e for e in diet_rows
                        if str(e.get("date") or "") >= cutoff]
         summary["sources"]["diet_entries"] = len(recent_rows)
         by_dish: dict[str, dict] = {}
         by_day: dict[str, list[dict]] = {}
+        servings_seen: list[float] = []
         for e in recent_rows:
+            try:
+                sv = float(e.get("servings"))
+                if sv > 0:
+                    servings_seen.append(round(sv, 2))
+            except (TypeError, ValueError):
+                pass
             name = str(e.get("dish") or "").strip()
             if not name:
                 continue
             ts = _safe_num(e.get("ts"), 0.0)
             day = str(e.get("date") or self._date_of(ts))
+            weight = _decay_weight(_day_age(day, today),
+                                   FREQUENT_HALF_LIFE_DAYS)
             item = by_dish.setdefault(name, {
                 "dish": name, "count": 0, "servings": 0.0,
-                "last_date": day, "last_ts": ts,
+                "last_date": day, "last_ts": ts, "recency_score": 0.0,
             })
             item["count"] += 1
             item["servings"] += _safe_num(e.get("servings"), 0.0)
+            item["recency_score"] = round(item["recency_score"] + weight, 3)
             if ts >= item["last_ts"] or day >= item["last_date"]:
                 item["last_ts"] = max(ts, item["last_ts"])
                 if day >= item["last_date"]:
                     item["last_date"] = day
             by_day.setdefault(day, []).append(e)
-        frequent = sorted(by_dish.values(),
-                          key=lambda x: (-int(x["count"]), -x["last_ts"]))
+        frequent = sorted(
+            by_dish.values(),
+            key=lambda x: (-round(float(x["recency_score"]), 3),
+                           -int(x["count"]), -x["last_ts"]))
         for it in frequent:
             it["servings"] = round(float(it["servings"]), 2)
+            it["recency_score"] = round(float(it["recency_score"]), 3)
             it.pop("last_ts", None)
-        summary["frequent_dishes"] = frequent[:8]
+        summary["frequent_dishes"] = frequent[:MAX_FREQUENT_DISHES]
+
+        common_servings = {"servings": None, "avg": None, "samples": 0}
+        if servings_seen:
+            counts = Counter(servings_seen)
+            common = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+            common_servings = {
+                "servings": common,
+                "avg": round(sum(servings_seen) / len(servings_seen), 2),
+                "samples": len(servings_seen),
+            }
 
         members = self._members()
         gap_counts: dict[str, int] = {}
@@ -303,38 +424,62 @@ class ExperienceMemory:
             recurring.append({"key": key, "label": _gap_label(key),
                               "days": count,
                               "last_date": max(gap_days.get(key) or [""])})
-        summary["recurring_gaps"] = recurring[:6]
+        summary["recurring_gaps"] = recurring[:MAX_RECURRING_GAPS]
 
-        # ---- 审计：偏好变化 + 提醒确认率
+        # ---- 审计：偏好变化（90天窗口+衰减）、提醒确认率、动作频次
         audit_rows = _read_jsonl(self.audit_path)
         summary["sources"]["audit_entries"] = len(audit_rows)
         pref_changes: list[dict] = []
         alert_rounds = 0
         ack_count = 0
+        action_counter: Counter = Counter()
+        step_advance = dict(summary["action_stats"]["step_advance"])
+        audit_voice_success = 0
         for e in audit_rows:
             ts = _safe_num(e.get("ts"), 0.0)
-            if ts and self._date_of(ts) < cutoff:
-                continue
+            day = self._date_of(ts) if ts else ""
+            in_window = not (ts and day < cutoff)
+            in_pref = not (ts and day < pref_cutoff)
             kind = str(e.get("kind") or "")
             action = str(e.get("action") or "")
             meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
-            if kind == "select" and action == "preference":
+            if in_pref and kind == "select" and action == "preference":
+                age = _day_age(day, today) if day else 0
                 pref_changes.append({
                     "ts": ts,
-                    "date": self._date_of(ts) if ts else "",
+                    "date": day,
+                    "age_days": age,
+                    "weight": _decay_weight(age, PREFERENCE_HALF_LIFE_DAYS),
                     "action": str(meta.get("action") or "set"),
                     "tags": [str(x) for x in (meta.get("tags") or [])][:8],
                     "ingredients": [str(x) for x in
                                     (meta.get("ingredients") or [])][:8],
                 })
-            elif kind == "patrol" and action == "round":
+            if not in_window:
+                continue
+            if kind == "patrol" and action == "round":
                 risk = str(meta.get("risk") or "unknown")
                 if risk in ("warn", "danger", "unknown"):
                     alert_rounds += 1
-            elif kind == "patrol" and action == "ack":
+                continue
+            if kind == "patrol" and action == "ack":
                 ack_count += 1
+            if kind in ("cook", "select", "diet", "pool", "patrol") \
+                    and action not in ("round", "failed"):
+                action_counter[f"{kind}.{action}"] += 1
+            if kind == "cook" and action in ("step", "done", "repeat",
+                                             "restart", "resume", "start"):
+                step_advance[action] = int(step_advance.get(action, 0)) + 1
+                via = str(meta.get("via") or meta.get("source") or "")
+                if via in ("voice", "ambient"):
+                    step_advance["voice"] = int(step_advance.get("voice", 0)) + 1
+                elif via == "button":
+                    step_advance["button"] = int(step_advance.get("button", 0)) + 1
+            via = str(meta.get("via") or meta.get("source") or "")
+            if via in ("voice", "ambient"):
+                audit_voice_success += 1
         pref_changes.sort(key=lambda x: x.get("ts") or 0)
-        summary["preference_changes"] = pref_changes[-8:]
+        summary["preference_changes"] = pref_changes[-MAX_PREFERENCE_CHANGES:]
         rate = None
         if alert_rounds > 0:
             rate = round(min(1.0, ack_count / float(alert_rounds)), 2)
@@ -342,6 +487,46 @@ class ExperienceMemory:
             "alert_rounds": alert_rounds,
             "ack_count": ack_count,
             "confirmation_rate": rate,
+        }
+
+        # ---- 动作经验（Action Memory）：只存聚合计数，不保存原文/音频
+        ui_rows = _read_jsonl(self.ui_events_path, allow_tail=True)
+        summary["sources"]["ui_events"] = len(ui_rows)
+        voice_ok = voice_failed = voice_empty = 0
+        if ui_rows:
+            for e in ui_rows:
+                ts = _safe_num(e.get("ts"), 0.0)
+                if ts and self._date_of(ts) < cutoff:
+                    continue
+                ev = str(e.get("event") or "")
+                if ev in VOICE_FAIL_EVENTS:
+                    voice_failed += 1
+                elif ev in VOICE_EMPTY_EVENTS:
+                    voice_empty += 1
+                elif ev in VOICE_SUCCESS_EVENTS:
+                    if (str(e.get("source") or "") in ("voice", "ambient")
+                            or str(e.get("via") or "") == "voice"):
+                        voice_ok += 1
+        else:
+            voice_ok = audit_voice_success
+        voice_total = voice_ok + voice_failed + voice_empty
+        voice_rate = round(min(1.0, voice_ok / float(voice_total)), 2) \
+            if voice_total else None
+        action_counts = [
+            {"action": k, "count": int(v)}
+            for k, v in sorted(action_counter.items(),
+                               key=lambda kv: (-kv[1], kv[0]))[:MAX_ACTION_COUNTS]
+        ]
+        summary["action_stats"] = {
+            "window_days": ACTION_WINDOW_DAYS,
+            "common_servings": common_servings,
+            "step_advance": step_advance,
+            "action_counts": action_counts,
+            "voice_commands": {
+                "success": int(voice_ok), "failed": int(voice_failed),
+                "empty": int(voice_empty), "total": int(voice_total),
+                "success_rate": voice_rate,
+            },
         }
 
         # ---- 偏好变化：与上一份快照里的偏好对比（没有旧快照则只记录当前）
@@ -370,7 +555,10 @@ class ExperienceMemory:
                     delta[f"removed_{field_name}"] = sorted(old - new)
                 summary["preference_delta"] = delta
         summary["notes"] = [
-            "基于本地 diet_log.jsonl / audit.jsonl 派生；不引入向量库或云端画像。",
+            "基于本地 diet_log.jsonl / audit.jsonl / ui_events.jsonl 派生；"
+            "不引入向量库或云端画像。",
+            "常做菜按 14 天半衰期加权；偏好变化 90 天窗口；只截断派生视图，不改原始日志。",
+            "动作经验仅聚合计数（份数/步骤推进/语音成功失败），不存音频或原文。",
             "份量营养为粗估（±30%），经验摘要只做日常参考。",
         ]
         return summary
@@ -468,7 +656,17 @@ class ExperienceMemory:
         alerts = summary.get("alert_stats") or {}
         delta = summary.get("preference_delta") or {}
         pref_changes = summary.get("preference_changes") or []
-        if not dishes and not gaps and not pref_changes and not alerts.get("alert_rounds"):
+        actions = summary.get("action_stats") or {}
+        common_serv = actions.get("common_servings") or {}
+        step_adv = actions.get("step_advance") or {}
+        action_counts = actions.get("action_counts") or []
+        voice = actions.get("voice_commands") or {}
+        has_actions = bool(
+            int(common_serv.get("samples") or 0) > 0
+            or int(step_adv.get("button") or 0) + int(step_adv.get("voice") or 0) > 0
+            or action_counts or int(voice.get("total") or 0) > 0)
+        if (not dishes and not gaps and not pref_changes
+                and not alerts.get("alert_rounds") and not has_actions):
             return "还没有足够的饮食记录，先记几顿再来看看。"
         parts: list[str] = []
         if dishes:
@@ -482,6 +680,25 @@ class ExperienceMemory:
                               for g in gaps[:2])
             if part:
                 parts.append(f"反复缺口 {part}")
+        # Action Memory：常用份数 / 步骤推进 / 换菜与改份数 / 语音成功计数
+        if int(common_serv.get("samples") or 0) > 0 and common_serv.get("servings") is not None:
+            parts.append(f"常用{_fmt_num(common_serv.get('servings'))}人份")
+        btn = int(step_adv.get("button") or 0)
+        vc = int(step_adv.get("voice") or 0)
+        if btn + vc > 0:
+            parts.append(f"步骤按钮{btn}/语音{vc}")
+        counts_map = {str(a.get("action")): int(a.get("count") or 0)
+                      for a in action_counts if isinstance(a, dict)}
+        sw = counts_map.get("select.switch_dish", 0)
+        if sw > 0:
+            parts.append(f"换菜{sw}次")
+        corr = counts_map.get("diet.correct", 0)
+        if corr > 0:
+            parts.append(f"改份数{corr}次")
+        v_total = int(voice.get("total") or 0)
+        if v_total > 0 and (int(voice.get("failed") or 0)
+                            + int(voice.get("empty") or 0) > 0 or v_total >= 2):
+            parts.append(f"语音成功{int(voice.get('success') or 0)}/{v_total}")
         rate = alerts.get("confirmation_rate")
         if rate is not None and alerts.get("alert_rounds"):
             parts.append(f"提醒确认 {int(alerts.get('ack_count', 0) or 0)}/"
@@ -511,7 +728,18 @@ class ExperienceMemory:
             "diet_path": str(self.diet_path) if self.diet_path else "",
             "audit_path": str(self.audit_path) if self.audit_path else "",
             "profile_path": str(self.profile_path) if self.profile_path else "",
+            "ui_events_path": str(self.ui_events_path) if self.ui_events_path else "",
             "lookback_days": RETENTION_DAYS,
+            "preference_lookback_days": PREFERENCE_LOOKBACK_DAYS,
+            "frequent_half_life_days": FREQUENT_HALF_LIFE_DAYS,
+            "preference_half_life_days": PREFERENCE_HALF_LIFE_DAYS,
+            "action_window_days": ACTION_WINDOW_DAYS,
+            "view_caps": {
+                "frequent_dishes": MAX_FREQUENT_DISHES,
+                "recurring_gaps": MAX_RECURRING_GAPS,
+                "preference_changes": MAX_PREFERENCE_CHANGES,
+                "action_counts": MAX_ACTION_COUNTS,
+            },
             "max_snapshots": MAX_SNAPSHOTS,
             "log_format": "append_only_sha256_chain",
             "disclaimer": "本地经验摘要仅作日常参考，不是医疗建议；可随时清空。",

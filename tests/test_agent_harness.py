@@ -177,3 +177,39 @@ def test_bad_observe_type_is_normalized_and_context_roundtrip():
     assert ah.SessionContext.from_any(d).ingredients == ["a"]
     assert ah.SessionContext.from_any("bad").page == "patrol"
     assert ah.SessionContext.from_any({"unknown": 1}).mode == "home"
+
+
+def test_action_schema_describe_names_and_page_available_actions():
+    h = ah.KitchenAgentHarness(observe_fn=lambda: _ctx())
+    desc = h.actions.describe(["cook_next", "start_cook", "no_such_action"])
+    assert [d["name"] for d in desc] == ["cook_next", "start_cook"]
+    assert all(d["description"] for d in desc)
+    # 菜谱页未开做：只暴露 开始做/记账/缺口推荐，不塞告警或内部动作
+    idle = _ctx(page="recipe", cook_active=False, dishes_count=2,
+                alert_active=False, risk="safe")
+    assert h.available_actions(idle) == [
+        "start_cook", "log_meal", "gap_recommend"]
+    # 做菜中：start_cook 收起，cook_next 暴露
+    cooking = _ctx(page="recipe", cook_active=True, dishes_count=2,
+                   alert_active=False, risk="safe")
+    assert h.available_actions(cooking) == [
+        "cook_next", "log_meal", "gap_recommend"]
+    assert "verify_visual" not in h.available_actions(cooking)
+    assert "remember_experience" not in h.available_actions(cooking)
+    # 巡逻页：safe 无动作；告警/unknown 才暴露确认告警
+    patrol_idle = _ctx(page="patrol", cook_active=False, dishes_count=0,
+                       dish="", alert_active=False, risk="safe")
+    assert h.available_actions(patrol_idle) == []
+    patrol_alert = _ctx(page="patrol", cook_active=False, dishes_count=0,
+                        dish="", alert_active=True, risk="danger")
+    assert h.available_actions(patrol_alert) == ["acknowledge_alert"]
+    # describe(names=...) 只返回当前可用动作 schema
+    d = h.describe(names=["cook_next", "start_cook"])
+    assert [a["name"] for a in d["actions"]] == ["cook_next", "start_cook"]
+    # 尚未 observe 时使用默认 SessionContext（patrol/unknown → 只暴露确认告警）
+    assert d["available_actions"] == ["acknowledge_alert"]
+    # 一次循环的记录里带按页面动作视图
+    res = h.run_cycle({"kind": "tick"})
+    assert res["available_actions"] == ["cook_next", "log_meal", "gap_recommend"]
+    assert "available_actions" in res["remember"]
+    assert set(res["remember"]["action_views"]) == {"patrol", "recipe", "audit"}

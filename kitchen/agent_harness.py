@@ -113,9 +113,16 @@ class ActionRegistry:
     def names(self) -> list[str]:
         return list(self._actions.keys())
 
-    def describe(self) -> list[dict]:
+    def describe(self, names=None) -> list[dict]:
+        """返回动作 schema；传 names 时按给定顺序只返回当前可用动作。"""
+        if names is None:
+            specs = list(self._actions.values())
+        else:
+            specs = [self._actions[str(n)]
+                     for n in names
+                     if str(n) in self._actions]
         return [{"name": s.name, "description": s.description,
-                 "side_effect": s.side_effect} for s in self._actions.values()]
+                 "side_effect": s.side_effect} for s in specs]
 
     def dispatch(self, name: str, payload: dict | None = None) -> dict:
         n = str(name or "").strip()
@@ -177,11 +184,20 @@ class KitchenAgentHarness:
             description="刷新 append-only 经验摘要", side_effect=True,
         )
         # 业务动作由外部绑定；未绑定时安全返回 skipped，而不是假装执行成功。
+        descriptions = {
+            "start_cook": "开始做当前选中的菜",
+            "cook_next": "推进到下一步；已完成时回到开头",
+            "log_meal": "确认开饭/记账（粗估营养，不自动记）",
+            "gap_recommend": "按今日营养缺口推荐下一顿",
+            "acknowledge_alert": "确认我在场/我在这里，降级告警",
+        }
         for name in ("start_cook", "cook_next", "log_meal",
                      "gap_recommend", "acknowledge_alert"):
             if not self.actions.has(name):
                 self.actions.register(
-                    name, self._make_unbound(name), side_effect=False)
+                    name, self._make_unbound(name),
+                    description=descriptions.get(name, ""),
+                    side_effect=False)
 
     @staticmethod
     def _make_unbound(name: str):
@@ -193,6 +209,39 @@ class KitchenAgentHarness:
     def bind(self, actions: dict[str, Callable[[dict], Any]]) -> None:
         for name, handler in (actions or {}).items():
             self.actions.register(name, handler)
+
+    # ------------------------------------------------------------ 按页面/模式裁剪动作
+    PUBLIC_ACTIONS = (
+        "start_cook", "cook_next", "log_meal", "gap_recommend",
+        "acknowledge_alert",
+    )
+
+    def available_actions(self, context=None) -> list[str]:
+        """按 SessionContext 页面/模式只暴露当前可行动作给语音/LLM 提示词。
+
+        只做确定性裁剪，不加载/卸载 handler；verify_visual/remember_experience
+        是 harness 内部动作，不作为用户可请求动作暴露。
+        """
+        ctx = (SessionContext.from_any(context) if context is not None
+               else SessionContext.from_any(self.last_context or SessionContext()))
+        page = str(ctx.page or "")
+        names: list[str] = []
+        if page == "recipe":
+            if ctx.dishes_count > 0 and not ctx.cook_active:
+                names.append("start_cook")
+            if ctx.cook_active:
+                names.append("cook_next")
+            if ctx.dishes_count > 0 or ctx.dish or ctx.pending_meal:
+                names.append("log_meal")
+            names.append("gap_recommend")
+        need_ack = bool(
+            ctx.alert_active
+            or ctx.risk in ("warn", "danger")
+            or (page == "patrol" and ctx.risk == "unknown"))
+        if need_ack and "acknowledge_alert" not in names:
+            names.append("acknowledge_alert")
+        return [n for n in names if n in self.PUBLIC_ACTIONS
+                and self.actions.has(n)]
 
     # ------------------------------------------------------------ 动作实现
     def _action_verify_visual(self, payload: dict) -> dict:
@@ -372,6 +421,16 @@ class KitchenAgentHarness:
         remembered = any(
             a.get("action") == "remember_experience" and a.get("ok")
             for a in actions)
+        action_views = {}
+        for page in ("patrol", "recipe", "audit"):
+            probe = SessionContext(
+                page=page, risk=context.risk,
+                alert_active=context.alert_active,
+                dishes_count=context.dishes_count, dish=context.dish,
+                cook_active=context.cook_active,
+                pending_meal=context.pending_meal,
+                meals_today=context.meals_today, gaps_today=context.gaps_today)
+            action_views[page] = self.available_actions(probe)
         payload = {
             "kind": kind,
             "event": dict(event or {}),
@@ -379,6 +438,8 @@ class KitchenAgentHarness:
             "actions": [a.get("action") for a in actions if a.get("ok")],
             "verify_checked": int(verification.get("checked") or 0),
             "verify_issues": len(verification.get("issues") or []),
+            "available_actions": self.available_actions(context),
+            "action_views": action_views,
         }
         if self.remember_fn is not None and (kind or decisions or actions):
             try:
@@ -409,6 +470,7 @@ class KitchenAgentHarness:
             "ts": self.now(),
             "event": dict(event or {}),
             "context": ctx.to_dict(),
+            "available_actions": self.available_actions(ctx),
             "decisions": decisions,
             "actions": actions,
             "verification": verification,
@@ -425,11 +487,13 @@ class KitchenAgentHarness:
         return cycle
 
     # ------------------------------------------------------------ 可观测
-    def describe(self) -> dict:
+    def describe(self, *, names=None) -> dict:
         return {
             "version": HARNESS_VERSION,
             "loop": ["observe", "decide", "act", "verify", "remember"],
-            "actions": self.actions.describe(),
+            "actions": self.actions.describe(names=names),
+            "available_actions": self.available_actions(),
+            "public_actions": list(self.PUBLIC_ACTIONS),
             "stats": dict(self.stats),
             "has_verifier": self.verifier is not None,
             "has_experience": self.experience is not None,

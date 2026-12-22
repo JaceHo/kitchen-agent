@@ -64,7 +64,9 @@
 
 在既有确定性模块外补了一层薄 `KitchenAgentHarness`：`SessionContext` 汇总页面/模式/风险/当前菜与步骤/食材池/家庭档案/今日粗估/偏好/经验摘要，动作注册表统一 `start_cook`、`cook_next`、`log_meal`、`gap_recommend`、`acknowledge_alert`、`verify_visual`、`remember_experience`，每轮走 `observe → decide → act → verify → remember`，不推翻原有状态机与菜谱逻辑。四类记忆各司其职：factual（忌口/家庭档案）、working（SessionContext/CookSession）、episodic（`diet_log.jsonl` + append-only `experience_log.jsonl`，SHA-256 哈希链/0600/可删可清）、procedural（`recipes.json`）。
 
-按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。细节与 dev 验证（全量 1635 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
+按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。
+
+长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（菜谱页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。细节与 dev 验证（全量 1639 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
 
 ## 模型分工（dev / qa / prod）
 

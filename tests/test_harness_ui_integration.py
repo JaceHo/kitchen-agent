@@ -54,15 +54,28 @@ def test_harness_ready_and_experience_memory_voice_lifecycle(tmp_path):
     )
     assert _wait_for(lambda: any("已清空饮食经验摘要" in s for s in spoken)), spoken
     ev = _events(tmp_path)
-    assert any(e["event"] == "harness_ready"
-               and set(["start_cook", "cook_next", "log_meal", "gap_recommend",
-                        "acknowledge_alert"]) <= set(e.get("actions") or [])
-               for e in ev)
+    ready = [e for e in ev if e["event"] == "harness_ready"]
+    assert any(
+        set(["start_cook", "cook_next", "log_meal", "gap_recommend",
+             "acknowledge_alert"]) <= set(e.get("actions") or [])
+        and set(["start_cook", "cook_next", "log_meal", "gap_recommend",
+                 "acknowledge_alert"]) == set(e.get("public_actions") or [])
+        and isinstance(e.get("available_actions"), list)
+        for e in ready)
     assert any(e["event"] == "experience_loaded" for e in ev)
     assert any(e["event"] == "diet_logged" for e in ev)
     assert any(e["event"] == "experience_query" for e in ev)
     assert any(e["event"] == "experience_cleared" for e in ev)
-    assert any("最常做" in s and "西红柿炒鸡蛋" in s for s in spoken), spoken
+    # 真实 UI 主循环里 harness_cycle 也带按页面裁剪的动作视图
+    cycles = [e for e in ev if e["event"] == "harness_cycle"]
+    assert cycles and all("available_actions" in e for e in cycles)
+    assert any(set(e.get("action_views") or {}) == {"patrol", "recipe", "audit"}
+               for e in cycles if e.get("kind") == "diet_changed")
+    # 经验查询回复里包含 Action Memory 聚合（常用份数），但不含原始语音原文
+    exp_reply = [s for s in spoken if "最常做" in s and "西红柿炒鸡蛋" in s]
+    assert exp_reply, spoken
+    assert any("常用2人份" in s for s in exp_reply), exp_reply
+    assert all("记一下这顿 西红柿炒鸡蛋" not in s for s in exp_reply)
     # 清空经验摘要后：经验文件/摘要为空，饮食记录仍在且链可复核
     exp = experience_memory.ExperienceMemory(
         tmp_path / experience_memory.DEFAULT_LOG_NAME,

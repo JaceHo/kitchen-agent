@@ -1896,7 +1896,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                            experience_memory.DEFAULT_LOG_NAME)) if log_path else None))
     experience_store = experience_memory.ExperienceMemory(
         experience_file, diet_path=diet_file,
-        audit_path=(str(audit.path) if audit is not None else None))
+        audit_path=(str(audit.path) if audit is not None else None),
+        ui_events_path=ui_log)
     diet_ctrl = diet_dialogue.DietDialogue(diet_store, experience=experience_store)
     ui.experience_summary = None
     try:
@@ -2262,6 +2263,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 title, summary, action = event, "", "update"
             _record_audit("diet", action, title=title, summary=summary,
                           meta={"event": event, "intent": intent,
+                                "source": source,
                                 "meals_today": int((ui.diet_summary or {}).get("meals", 0) or 0)})
         # 屏上反馈：菜谱页走 recipe_status，其它页走 notice/status，确保不只是“听得到”。
         if ui.page == "recipe":
@@ -4089,7 +4091,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             remembered=bool(payload.get("remembered")),
             actions=list(payload.get("actions") or []),
             verify_checked=int(payload.get("verify_checked") or 0),
-            verify_issues=int(payload.get("verify_issues") or 0))
+            verify_issues=int(payload.get("verify_issues") or 0),
+            available_actions=list(payload.get("available_actions") or []),
+            action_views=dict(payload.get("action_views") or {}))
         return {"logged": True}
 
     harness = None
@@ -4114,7 +4118,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             actions=[a["name"] for a in harness.actions.describe()],
             has_verifier=bool(visual_verifier is not None),
             has_experience=True,
-            visual_async=bool(visual_verify_async))
+            visual_async=bool(visual_verify_async),
+            public_actions=list(harness.PUBLIC_ACTIONS),
+            available_actions=list(harness.available_actions()))
 
     def _harness_cycle(kind: str, **payload) -> dict | None:
         if harness is None:

@@ -17,6 +17,7 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 
 - **SessionContext**：页面/模式/当前风险/告警确认态/当前菜与步骤/食材池/待确认记账/家庭档案/今日粗估/忌口偏好/经验摘要。支持 `to_dict()` / `from_any()`，便于事件回放与测试。
 - **动作注册表**：`start_cook`、`cook_next`、`log_meal`、`gap_recommend`、`acknowledge_alert`、`verify_visual`、`remember_experience`。统一 `dispatch(name, payload)` 返回 `{ok, action, result, error}`；未绑定动作返回 `skipped/executed=false/reason=unbound_action`，未知动作返回 `unknown_action`。
+- **按页面/模式裁剪动作**：`ActionRegistry.describe(names=[...])` 只返回当前动作 schema；`KitchenAgentHarness.available_actions(context)` 做确定性裁剪——菜谱页未开做暴露 `start_cook/log_meal/gap_recommend`，做菜中收起 `start_cook` 并暴露 `cook_next`，巡逻页只有告警/`warn`/`danger`/`unknown` 才暴露 `acknowledge_alert`；`verify_visual/remember_experience` 作为内部动作不暴露给语音/LLM 提示词。`harness_ready` / `harness_cycle` 事件记录 `public_actions`、`available_actions` 与 `action_views`，这是「按需加载工具 schema」在确定性边缘 Agent 上的轻量落点，不引入动态加载框架。
 - **单轮循环**：`observe → decide → act → 重新 observe → verify → remember`。`decide` 仅在事件属于 `step_change | user_done | risk_change` 时产生 `verify_visual`；仅在饮食/偏好/档案/告警/风险变化事件产生 `remember_experience`。
 - **诚实语义**：`verify` 对未检查（`checked=False`）、`skipped/error/pending` 或 `scheduled/no_frame` 不宣称已确认；`mismatch/unknown/action_failed` 以 `issues` 暴露，不静默吞掉。
 - **边界**：Harness 不负责重写业务逻辑；板端 UI 把按钮、语音、巡检、饮食/偏好变化映射为事件，业务动作仍调用原 `cook_next()`、`diet_ctrl.handle()`、`acknowledge()`，失败才走原有 fallback。
@@ -32,13 +33,20 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 
 ### ExperientialMemory（`kitchen/experience_memory.py`）
 
-- 从 `diet_log.jsonl` 派生：近 30 天常做菜（次数/份数/最近日期）、近 7 天反复出现的营养缺口。
-- 从 `audit.jsonl` 派生：最近忌口偏好变化、巡检告警与确认统计（`confirmation_rate`，无告警轮次返回 `None`，不编造 0%）。
+- 从 `diet_log.jsonl` 派生：近 30 天常做菜（次数/份数/最近日期/`recency_score`）、近 7 天反复出现的营养缺口。
+- 从 `audit.jsonl` 派生：偏好变化（**90 天窗口 + 30 天半衰期 `weight`**）、巡检告警与确认统计（`confirmation_rate`，无告警轮次返回 `None`，不编造 0%）。
+- **时间衰减 + 轻量剪枝（只剪派生视图）**：常做菜按 **14 天半衰期** 计算 `recency_score`（按日期年龄，同日多次派生结果稳定）并优先按近期加权排序；派生字段设置上限（常做菜 8、缺口 6、偏好变化 8、动作频次 6）。append-only 经验日志与 SHA-256 哈希链**不重写**，仍支持 `remove_last/clear` 显式清理。
+- **Action Memory（动作经验）**：从 `audit.jsonl` + `ui_events.jsonl`（大文件按末尾 512KB 滚动读取）派生紧凑 `action_stats`：
+  - `common_servings`：常用份数/均值/样本数（来自已确认饮食记录）；
+  - `step_advance`：步骤推进/完成/重做/续做次数及按钮/语音来源计数；
+  - `action_counts`：`select.switch_dish`（换菜）、`diet.correct`（改份数）等 Top 6 动作频次；
+  - `voice_commands`：语音动作成功/失败/空识别计数与成功率。
+  只存聚合计数，**不存音频、原文或照片**；对齐移动端 Profile（家庭档案/偏好）/ Experience（饮食历史/经验快照）/ Action（动作经验）三类轻量记忆。
 - 对比上一快照生成偏好增量（新增/移除避免项），避免把旧偏好当当前偏好。
 - **只追加**：仅在摘要变化时向 `experience_log.jsonl` 追加 `experience_snapshot`；复用 `audit_log.append_audit` 的 SHA-256 哈希链，文件权限 `0600`。
 - **可解释/可删除**：`remove_last()` 删除最近快照；`clear()` 只清经验摘要，不动饮食日志/审计/档案；`latest(strict=True)` 遇到坏链拒读而非使用旧摘要；`refresh()` 遇坏链抛 `experience_chain_broken`。
 - **隐私**：只存菜名、份数、缺口键与聚合统计；不存照片、音频或自由文本原文。
-- **语音控制**：`我的饮食习惯 / 常吃什么 / 最近口味变化 / 提醒确认率 / 清空经验记录` 等由 `diet_dialogue` 路由；窄经验口令优先于宽「菜谱模式」切页，避免「常吃什么」被吞。
+- **语音控制**：`我的饮食习惯 / 常吃什么 / 最近口味变化 / 提醒确认率 / 清空经验记录` 等由 `diet_dialogue` 路由；窄经验口令优先于宽「菜谱模式」切页，避免「常吃什么」被吞；经验回复会在有数据时补充「常用2人份 / 步骤按钮x/语音y / 换菜n次 / 语音成功x/y」等紧凑口径。
 
 ## 4. 按需视觉步骤验证（`kitchen/visual_verify.py` + `board_ui.py`）
 
@@ -68,10 +76,11 @@ python3 scripts/claims_lint.py
 
 2026-12-22 dev 结果：
 
-- 新增模块单测：`test_agent_harness.py` 10 passed；`test_experience_memory.py` 7 passed；`test_visual_verify.py` 8 passed。
-- 新 UI 集成：`test_harness_ui_integration.py` 6 passed（含：语音记账 → 经验查询 → 经验清空生命周期；步骤切换/完成触发视觉复核而非每轮；无帧诚实跳过；风险变化只触发一次复核；异步验证不阻塞预览刷新；巡逻页「常吃什么」不被切页吞掉）。
-- 全量回归：`1635 passed, 35 skipped`（改动前基线 `1604 passed, 35 skipped`）。
+- 新增模块单测：`test_agent_harness.py` 11 passed；`test_experience_memory.py` 10 passed；`test_visual_verify.py` 8 passed。
+- 新 UI 集成：`test_harness_ui_integration.py` 6 passed（含：语音记账 → 经验查询 → 经验清空生命周期与回复中的 Action Memory 口径；步骤切换/完成触发视觉复核而非每轮；无帧诚实跳过；风险变化只触发一次复核；异步验证不阻塞预览刷新；巡逻页「常吃什么」不被切页吞掉；`harness_cycle` 携带按页面动作视图）。
+- 全量回归：`1639 passed, 35 skipped`（本轮增量：时间衰减/90 天偏好/视图截断 3 例 + 按页面动作视图 1 例；改动前基线 `1604 passed, 35 skipped`）。
 - `scripts/claims_lint.py`：PASS（14 个对外口径文件已扫描，含本文档）。
+- 评测边界：本轮时间为 dev fake 硬件/Mock/确定性数据；时间衰减采用日期差权重（非学习参数）；动作记忆为本地聚合计数，不是用户画像或医疗判断。
 
 ### 板端部署冒烟（2026-12-22）
 
