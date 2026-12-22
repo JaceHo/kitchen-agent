@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import json
@@ -40,6 +41,26 @@ from kitchen import state as state_mod  # noqa: E402
 DEFAULT_PORT = 8770
 DEFAULT_HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
+HEARTBEAT_FRESH_SEC = 90.0     # board_state / audit / ui_events 任一心跳在该窗口内 → 板端在线
+LOGO_PATH = ROOT / "board_app" / "icon.png"
+
+
+def _logo_bytes() -> bytes:
+    """官方透明底 ZaoLing 图标（board_app/icon.png），用作管理台 logo 与 favicon。"""
+    try:
+        return LOGO_PATH.read_bytes()
+    except OSError:
+        return b""
+
+
+def _logo_data_uri() -> str:
+    data = _logo_bytes()
+    if data:
+        return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+           "<rect width='64' height='64' rx='14' fill='#ffb56b'/>"
+           "<text x='32' y='44' text-anchor='middle' font-size='34' font-weight='700' fill='#0b2423'>灶</text></svg>")
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜", "diet": "饮食"}
 RISK_LABELS = {"safe": "安全", "warn": "留意", "danger": "危险", "unknown": "待判定"}
@@ -451,37 +472,107 @@ class ConsoleApp:
         return _read_jsonl(self.diet_log_path())
 
     def _device_status(self, now: float) -> dict:
+        """板端实时状态：以真实心跳（board_state / audit / ui_events 最新时间）判在线，
+        不把「没有上电事件」误报成「待机/未连接」。"""
+        state_obj = _read_json(self.data_dir / "board_state.json") or {}
         events = _read_jsonl(self.ui_events_path(), limit=80)
         power = None
         for e in reversed(events):
             if str(e.get("event") or "").startswith("power_"):
                 power = e
                 break
-        stale = True
-        if power is not None:
-            try:
-                stale = (now - float(power.get("ts") or 0)) > 300
-            except (TypeError, ValueError):
-                stale = True
+        try:
+            power_ts = float((power or {}).get("ts") or 0) or None
+        except (TypeError, ValueError):
+            power_ts = None
+        power_age = None if power_ts is None else max(0.0, now - power_ts)
+        power_fresh = power_age is not None and power_age <= 300.0
         ev = str((power or {}).get("event") or "")
-        if ev == "power_sleep":
-            state, label = "sleep", "休眠省电中"
-        elif ev == "power_dim":
-            state, label = "dim", "降亮待机中"
-        elif ev == "power_wake":
-            state, label = "active", "已唤醒"
+
+        # 实时心跳候选：board_state.updated_ts / 最新 audit / 最新 ui_event（任一最新者）
+        hb: list[tuple[float, str]] = []
+        try:
+            bs_ts = float(state_obj.get("updated_ts") or 0)
+        except (TypeError, ValueError):
+            bs_ts = 0.0
+        if bs_ts > 0:
+            hb.append((bs_ts, "board_state"))
+        audit_ts = 0.0
+        for e in reversed(_read_jsonl(self.audit_path(), limit=5)):
+            try:
+                t = float(e.get("ts") or 0)
+            except (TypeError, ValueError):
+                t = 0.0
+            if t > 0:
+                audit_ts = t
+                break
+        if audit_ts > 0:
+            hb.append((audit_ts, "audit.jsonl"))
+        ui_ts = 0.0
+        for e in reversed(events):
+            try:
+                t = float(e.get("ts") or 0)
+            except (TypeError, ValueError):
+                t = 0.0
+            if t > 0:
+                ui_ts = t
+                break
+        if ui_ts > 0:
+            hb.append((ui_ts, "ui_events.jsonl"))
+        heartbeat_ts, heartbeat_source = max(hb, key=lambda x: x[0]) if hb else (None, None)
+        hb_age = None if heartbeat_ts is None else max(0.0, now - heartbeat_ts)
+
+        mode = str(state_obj.get("mode") or "").strip().lower()
+        mode_labels = {"home": "值守中", "away": "离开厨房"}
+        if heartbeat_ts is None:
+            online = None
+            state = "waiting"
+            mode_label = "等待心跳"
+            label = "等待板端心跳"
+        elif hb_age is not None and hb_age <= HEARTBEAT_FRESH_SEC:
+            online = True
+            state = "online"
+            if power_fresh and ev == "power_sleep":
+                mode_label = "休眠省电中"
+            elif power_fresh and ev == "power_dim":
+                mode_label = "降亮待机中"
+            elif mode in mode_labels:
+                mode_label = mode_labels[mode]
+            elif power_fresh and ev == "power_wake":
+                mode_label = "已唤醒"
+            else:
+                mode_label = "运行中"
+            label = f"在线 · {mode_label}"
         else:
-            state, label = "standby", "待机/未连接"
-        if stale and state != "standby":
-            label = f"{label}（最近状态，{(_fmt_time(power.get('ts')))}）"
+            online = False
+            state = "offline"
+            mode_label = "心跳超时"
+            label = "离线"
+        sources = {}
+        for ts, src in hb:
+            sources[src] = {"ts": ts, "time": _fmt_time(ts), "age_sec": round(max(0.0, now - ts), 1)}
         return {
             "state": state,
             "label": label,
-            "ts": (power or {}).get("ts"),
-            "time": _fmt_time((power or {}).get("ts")),
+            "online": online,
+            "realtime": True,
+            "mode": mode or None,
+            "mode_label": mode_label,
+            "heartbeat_ts": heartbeat_ts,
+            "heartbeat_time": _fmt_time(heartbeat_ts) if heartbeat_ts else "-",
+            "heartbeat_age_sec": round(hb_age, 1) if hb_age is not None else None,
+            "heartbeat_source": heartbeat_source,
+            "heartbeat_sources": sources,
+            "fresh_window_sec": HEARTBEAT_FRESH_SEC,
+            "stove_hot": state_obj.get("stove_hot"),
+            "person_present": state_obj.get("person_present"),
+            "last_risk": state_obj.get("last_risk"),
+            "ts": power_ts,
+            "time": _fmt_time(power_ts),
             "backlight": (power or {}).get("backlight"),
             "latest_event": ev or None,
-            "stale": stale,
+            "power_fresh": power_fresh,
+            "stale": not bool(online),
         }
 
     def _diet_summary(self, now: float) -> dict:
@@ -848,6 +939,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>灶灵 ZaoLing · 管理台</title>
+<link rel="icon" id="favicon" type="image/png">
 <style>
 :root{
   --bg:#071c1b; --bg2:#0a2523; --panel:#0e302d; --panel2:#123a36;
@@ -864,7 +956,8 @@ button{font-family:inherit}
 .wrap{max-width:1080px;margin:0 auto;padding:18px 14px 48px}
 .top{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
 .brand{display:flex;gap:12px;align-items:center;min-width:0}
-.logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(145deg,var(--orange2),#e56f2f);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#0b2423;box-shadow:0 6px 18px rgba(242,154,74,.32);flex:0 0 auto}
+.logo{width:50px;height:50px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;filter:drop-shadow(0 6px 14px rgba(242,154,74,.24))}
+.logo img{width:50px;height:50px;display:block;object-fit:contain}
 .brand h1{font-size:20px;line-height:1.2;margin:0;letter-spacing:.3px}
 .brand h1 span{font-size:12px;font-weight:600;color:var(--orange2);border:1px solid rgba(242,154,74,.42);padding:2px 7px;border-radius:99px;vertical-align:2px;margin-left:4px}
 .brand p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
@@ -967,7 +1060,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 <div class="wrap">
   <header class="top">
     <div class="brand">
-      <div class="logo" aria-hidden="true">灶</div>
+      <div class="logo"><img id="brandLogo" src="__ZAOLING_LOGO_DATA_URI__" alt="灶灵 ZaoLing"></div>
       <div>
         <h1>灶灵 ZaoLing <span>管理台</span></h1>
         <p>灶台边的 AI 值班员 · 离开厨房也盯着灶台</p>
@@ -1084,7 +1177,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 </div>
 <div class="toast" id="toast"></div>
 <script>
-const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null};
+const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
 function token(){ return new URLSearchParams(location.search).get('token') || ''; }
 function apiUrl(path){
   const u = new URL(path, location.origin);
@@ -1122,8 +1215,8 @@ document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
 document.getElementById('btnCsv').href = apiUrl('/api/export.csv');
 document.getElementById('btnHtml').href = apiUrl('/api/export.html');
 
-function metric(k, v, unit, sub, cls){
-  return '<div class="card metric ' + (cls || '') + '"><div class="k">' + esc(k) + '</div>' +
+function metric(k, v, unit, sub, cls, id){
+  return '<div class="card metric ' + (cls || '') + '"' + (id ? ' id="' + esc(id) + '"' : '') + '><div class="k">' + esc(k) + '</div>' +
     '<div class="v">' + esc(v) + (unit ? '<small>' + esc(unit) + '</small>' : '') + '</div>' +
     '<div class="sub">' + esc(sub || '') + '</div></div>';
 }
@@ -1132,14 +1225,57 @@ function riskChip(risk){
   const [lbl, cls] = map[risk] || [risk || '—','muted'];
   return '<span class="chip ' + cls + '">' + esc(lbl) + '</span>';
 }
+function fmtClock(ms){
+  const d = ms ? new Date(ms) : new Date();
+  return d.toTimeString().slice(0, 8);
+}
+function renderConnectionPill(){
+  const pill = document.getElementById('statusPill');
+  if(!pill) return;
+  if(typeof navigator !== 'undefined' && navigator.onLine === false){
+    pill.className = 'pill bad';
+    pill.innerHTML = '<i></i><span>本机网络离线</span>';
+    pill.title = '浏览器报告当前离线，恢复后会自动重连';
+    return;
+  }
+  if(!S.link.ok){
+    pill.className = 'pill ' + (S.link.err ? 'bad' : '');
+    pill.innerHTML = '<i></i><span>' + (S.link.err ? '连接中断 · 重试中…' : '连接中…') + '</span>';
+    pill.title = S.link.err ? '无法连接板端管理台 API，正在自动重试' : '正在连接板端管理台 API';
+    return;
+  }
+  const age = Math.max(0, Math.round((Date.now() - S.link.syncedAt) / 1000));
+  const stale = age > 15;
+  pill.className = 'pill ' + (stale ? 'warn' : 'live');
+  pill.innerHTML = '<i></i><span>' + (stale ? '同步延迟 ' + age + 's' : '实时在线') + ' · ' + fmtClock() + ' · ' + S.link.rtt + 'ms</span>';
+  pill.title = '管理台 API 实时连接：最近同步 ' + fmtClock(S.link.syncedAt) + '，往返 ' + S.link.rtt + 'ms（每 2 秒自动刷新）';
+}
+function deviceCardHtml(st){
+  st = st || {};
+  const online = st.online === true;
+  const waiting = st.online == null;
+  const cls = online ? 'teal' : waiting ? 'amber' : 'red';
+  const val = online ? '在线' : waiting ? '等待心跳' : '离线';
+  let sub;
+  if(online){
+    const mode = String(st.label || '在线').replace(/^在线\s*·\s*/, '') || '运行中';
+    const age = st.heartbeat_age_sec;
+    const ageTxt = age == null ? '' : (age < 1 ? ' · 心跳 刚刚' : ' · 心跳 ' + Math.round(age) + ' 秒前');
+    sub = mode + ageTxt;
+  } else if(waiting){
+    sub = '尚无实时心跳（board_state / audit）';
+  } else {
+    sub = '最后心跳 ' + (st.heartbeat_time || '—') + (st.heartbeat_age_sec != null ? '（' + Math.round(st.heartbeat_age_sec) + ' 秒前）' : '');
+  }
+  return metric('设备状态', val, '', sub, cls, 'deviceMetric');
+}
 async function loadDashboard(){
+  const t0 = performance.now();
   try{
     const d = await api('/api/dashboard'); S.dashboard = d;
+    S.link = {ok:true, rtt:Math.max(0, Math.round(performance.now() - t0)), syncedAt:Date.now(), err:false};
+    renderConnectionPill();
     document.getElementById('dashDate').textContent = d.date || '';
-    const pill = document.getElementById('statusPill');
-    const st = d.device || {};
-    pill.className = 'pill ' + (st.state === 'sleep' || st.state === 'dim' ? 'sleep' : '');
-    pill.innerHTML = '<i></i><span>' + esc(st.label || '待机中') + '</span>';
     const pf = d.prefilter || {};
     const diet = d.diet || {};
     document.getElementById('metrics').innerHTML =
@@ -1148,7 +1284,7 @@ async function loadDashboard(){
       metric('VLM 调用', d.vlm_calls, '次', '预筛跳过 ' + (pf.skipped || 0) + ' 次 · 省 ' + (pf.skip_pct || 0) + '%', 'blue') +
       metric('今日做菜', d.cook_started, '道', '完成 ' + d.cook_done + ' 道' + (d.dishes_today.length ? ' · ' + d.dishes_today.join('、') : ''), 'orange') +
       metric('营养粗估', (diet.meals || 0) + ' 餐', (diet.kcal || 0) + ' 千卡', (diet.gap_labels && diet.gap_labels.length ? '缺口：' + diet.gap_labels.join('、') : '按已记录餐次统计 · ±30%粗估'), '') +
-      metric('设备状态', st.state === 'sleep' ? '休眠' : st.state === 'dim' ? '降亮' : st.state === 'active' ? '唤醒' : '待机', '', (st.time && st.time !== '-' ? '最近：' + st.time : '尚无上电事件'), st.state === 'sleep' ? 'blue' : 'teal');
+      deviceCardHtml(d.device);
     const chainOk = d.chain && d.chain.ok;
     document.getElementById('chainBar').innerHTML =
       '<div class="row spread"><div><b class="' + (chainOk ? 'chain-ok' : 'chain-bad') + '">' +
@@ -1165,8 +1301,30 @@ async function loadDashboard(){
       '<div class="et" title="' + esc(e.hash) + '">#' + esc(e.hash) + '</div></div>'
     ).join('') : '<div class="empty">今日暂无事件记录</div>';
   }catch(err){
-    document.getElementById('statusPill').innerHTML = '<i></i><span>连接失败</span>';
+    S.link = {ok:false, rtt:null, syncedAt:S.link.syncedAt || 0, err:true};
+    renderConnectionPill();
     document.getElementById('metrics').innerHTML = '<div class="empty" style="grid-column:1/-1">读取失败：' + esc(err.message) + '</div>';
+  }
+}
+let _statusBusy = false;
+async function refreshStatus(){
+  if(_statusBusy) return;
+  _statusBusy = true;
+  const t0 = performance.now();
+  try{
+    const st = await api('/api/status');
+    if(!st || !st.ok) throw new Error('status not ok');
+    S.status = st;
+    if(S.dashboard && st.device) S.dashboard.device = st.device;
+    S.link = {ok:true, rtt:Math.max(0, Math.round(performance.now() - t0)), syncedAt:Date.now(), err:false};
+    renderConnectionPill();
+    const dm = document.getElementById('deviceMetric');
+    if(dm && st.device) dm.outerHTML = deviceCardHtml(st.device);
+  }catch(err){
+    S.link = {ok:false, rtt:null, syncedAt:S.link.syncedAt || 0, err:true};
+    renderConnectionPill();
+  }finally{
+    _statusBusy = false;
   }
 }
 
@@ -1260,8 +1418,9 @@ async function loadNotify(){
     const st = n.device || {}, wake = n.wake_preview || {};
     const wakeTxt = Object.keys(wake).length ? Object.entries(wake).map(([k,v]) => k + ' ' + v + 'ms').join(' · ') : '见板端测试数据';
     document.getElementById('hardwareInfo').innerHTML =
-      '<dl class="kv"><dt>屏幕状态</dt><dd>' + esc(st.label || '未知') + '</dd>' +
-      '<dt>最近上电事件</dt><dd>' + esc(st.time || '—') + '</dd>' +
+      '<dl class="kv"><dt>设备状态</dt><dd>' + esc(st.label || '未知') + '</dd>' +
+      '<dt>实时心跳</dt><dd>' + esc(st.heartbeat_time && st.heartbeat_time !== '-' ? st.heartbeat_time + (st.heartbeat_age_sec != null ? '（' + Math.round(st.heartbeat_age_sec) + ' 秒前）' : '') : '尚无实时心跳') + (st.heartbeat_source ? ' · ' + esc(st.heartbeat_source) : '') + '</dd>' +
+      '<dt>最近上电事件</dt><dd>' + esc(st.time && st.time !== '-' ? st.time : '无') + '</dd>' +
       '<dt>背光</dt><dd>' + esc(st.backlight == null ? '—' : st.backlight) + '</dd>' +
       '<dt>唤醒预览</dt><dd>' + esc(wakeTxt) + '</dd>' +
       '<dt>安全阈值</dt><dd>灶热 ' + esc(n.safety.stove_hot_threshold) + ' · 在家 ' + esc(n.safety.person_grace_sec) + 's · 离开厨房 ' + esc(n.safety.away_return_grace_sec) + 's · 确认 ' + esc(n.safety.ack_sec) + 's（' + esc(n.safety.source) + '）</dd>' +
@@ -1315,12 +1474,20 @@ async function simSend(action, payload){
   }catch(err){ toast('模拟失败：' + err.message); }
 }
 
+const _fav = document.getElementById('favicon');
+const _logoImg = document.getElementById('brandLogo');
+if(_fav && _logoImg) _fav.href = _logoImg.src;
+window.addEventListener('offline', () => { S.link.err = true; renderConnectionPill(); });
+window.addEventListener('online', () => { refreshStatus(); });
 loadDashboard();
+refreshStatus();
+setInterval(refreshStatus, 2000);
+setInterval(renderConnectionPill, 1000);
 setInterval(() => { if(S.tab === 'dashboard') loadDashboard(); }, 12000);
 </script>
 </body>
 </html>
-"""
+""".replace("__ZAOLING_LOGO_DATA_URI__", _logo_data_uri())
 
 
 # ---------------------------------------------------------------------------
@@ -1412,6 +1579,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send(200, PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif path == "/api/dashboard":
                 self._json(200, self.app.dashboard())
+            elif path == "/api/status":
+                now = _now(self.app.now_fn)
+                self._json(200, {
+                    "ok": True,
+                    "now": now,
+                    "now_time": _fmt_time(now),
+                    "device": self.app._device_status(now),
+                })
             elif path == "/api/presets":
                 self._json(200, self.app.presets_payload())
             elif path == "/api/recipes":
@@ -1431,7 +1606,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._send(200, body, "text/html; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.html"'})
             elif path == "/favicon.ico":
-                self._send(204, b"", "image/x-icon")
+                logo = _logo_bytes()
+                if logo:
+                    self._send(200, logo, "image/png")
+                else:
+                    self._send(204, b"", "image/x-icon")
             else:
                 self._err(404, "未找到")
         except Exception as e:  # noqa: BLE001 — 不让单个坏请求打崩管理台
