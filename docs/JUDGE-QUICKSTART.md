@@ -45,7 +45,8 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 | 预筛降本 | `data/board_prefilter_bench.json`：真实厨房静态 4轮×3 目标 → 12→5（58.3%）；`kitchen_real_prefilter_stove_view.json`：12→3（75.0%） |
 | 断网失败路径 | `data/board_offline_failure.json`：真实厨房 URLError → risk=unknown + `screen_alert+manual_confirm` + local_yolo 补字段 + chain ok |
 | 闲时省电 | `data/board_power_test.json`：背光 49.47→24.21→0→49.47，触摸/语音唤醒预览恢复 156/267ms，CPU 忙占比 32.94%→20.03%（无功率计，不写瓦数）；`tests/test_power_sleep.py` |
-| 全量测试 | `pytest tests/ -q`（当前收集 1221 例） |
+| 饮食记忆/营养粗估 | `docs/NUTRITION-MEMORY.md`、`docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md`；`pytest tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py -q`（内核 140 passed/2 skipped + UI 集成 14 passed；粗估±30%，非医疗建议） |
+| 全量测试 | `pytest tests/ -q`（当前收集 1595 例；dev 全量 1560 passed / 35 skipped） |
 | 口径守卫 | `scripts/claims_lint.py` + `docs/REVIEW-PACKET.md` |
 | 演示脚本 | `docs/DEMO-SCRIPT.md`（唯一 3 分钟版；手机远程确认标为规划中） |
 

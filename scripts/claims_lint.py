@@ -36,6 +36,7 @@ CLAIM_FILES = [
     "docs/LOCAL-MODEL.md",
     "docs/JUDGE-QUICKSTART.md",
     "docs/MODEL-CONTRIBUTION.md",
+    "docs/NUTRITION-MEMORY.md",
 ]
 
 # 禁词：与链路事实矛盾，或无法复算的绝对化承诺
@@ -53,6 +54,16 @@ BANNED = [
     (r"待填", "禁用「待填」占位：未测项写「未测」+原因，或给出实测数字"),
     (r"手机上点[「“]我在这里[」”]|手机一键我在这里",
      "把规划中的手机远程确认写成已实现：当前仅设备旁语音/触屏确认，手机确认必须标规划中"),
+    # 营养/饮食记忆边界（NUTRITION-MEMORY）：只做粗估与日常参考，不做医疗/精确承诺
+    (r"治疗|治愈|根治|疗效", "营养记忆不做疾病治疗/疗效承诺（非医疗建议，特殊人群遵医嘱）", True),
+    (r"诊断", "营养记忆不做营养缺乏/疾病诊断（非医疗建议）", True),
+    (r"处方", "营养记忆不开营养/减重处方（非医疗建议）", True),
+    (r"保证.{0,6}(?:满足|达到|达标|均衡)|保证满足每日营养",
+     "营养估算无克重/检测，不得承诺保证满足每日营养", True),
+    (r"精确(?:热量|营养|克数|到克)|精准(?:热量|营养)",
+     "营养数值是份量粗估（±30%），不得写成精确/精准承诺", True),
+    (r"替代(?:医生|药物)|代替(?:医生|药物)|停药",
+     "营养记忆不能替代医生/药物或建议停药", True),
 ]
 
 # 「菜谱规模」数字句：必须等于 kitchen/recipes.json 的真实条数（W2 可复算）
@@ -75,6 +86,7 @@ REQUIRED = {
     "docs/LOCAL-MODEL.md": ["MiniCPM-V", "8.48s", "局域网"],
     "docs/JUDGE-QUICKSTART.md": ["claims_lint", "LOCAL-MODEL.md"],
     "docs/MODEL-CONTRIBUTION.md": ["本地模型", "MAP"],
+    "docs/NUTRITION-MEMORY.md": ["粗估", "非医疗", "中国居民膳食指南", "参考摄入"],
 }
 
 
@@ -87,8 +99,12 @@ def lint_texts(texts: dict[str, str]) -> dict:
             negatable = len(rule) > 2 and rule[2]
             for m in re.finditer(pattern, text):
                 if negatable:
-                    prefix = text[max(0, m.start() - 10):m.start()]
-                    if any(ch in prefix for ch in ("不", "非", "无", "禁")):
+                    # 同一句（到上一个句末/换行）里出现否定词即视为否定语境，
+                    # 避免把「不做：…治疗、…诊断、…精确热量」这样的边界声明误报。
+                    cut = max(text.rfind(ch, 0, m.start())
+                              for ch in ("\n", "。", "！", "？", "；", ";"))
+                    prefix = text[cut + 1:m.start()]
+                    if any(ch in prefix for ch in ("不", "非", "无", "禁", "勿")):
                         continue
                 line = text.count("\n", 0, m.start()) + 1
                 violations.append({"file": rel, "line": line,

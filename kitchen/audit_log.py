@@ -17,11 +17,12 @@ import threading
 import time
 from pathlib import Path
 
-KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜"}
+KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜", "diet": "饮食"}
 FILTER_KINDS = {
     "all": None,
     "patrol": frozenset({"patrol"}),
     "recipe": frozenset({"pool", "select", "cook"}),
+    "diet": frozenset({"diet"}),
 }
 VALID_PHOTO_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 

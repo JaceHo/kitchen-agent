@@ -60,6 +60,7 @@ WARN = (255, 190, 60)
 DANGER = (235, 84, 92)
 GREY = (55, 66, 78)
 ORANGE = (255, 150, 90)
+PURPLE = (186, 145, 255)
 
 AUDIT_FILTERS = ("all", "patrol", "recipe", "diet")
 AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱", "diet": "饮食"}
@@ -67,7 +68,7 @@ POOL_PAGE_SIZE = 8
 AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜",
                      "cook": "做菜", "diet": "饮食"}
 AUDIT_KIND_COLORS = {"patrol": BLUE, "pool": ACCENT, "select": WARN,
-                     "cook": ORANGE, "diet": ACCENT}
+                     "cook": ORANGE, "diet": PURPLE}
 
 RISK_TEXT = {
     "safe": ("安全", ACCENT),
@@ -196,6 +197,9 @@ class KitchenUI:
         self._aux_light = None
         self._aux_light_probed = False
         self._aux_light_was_on = False
+        # 营养记忆：今日汇总（由 run_ui_loop 注入；None 表示未加载）
+        self.diet_summary: dict | None = None
+        self.diet_updated_at: float = 0.0
 
     # ------------------------------------------------------------ 初始化
     def _modules(self):
@@ -864,6 +868,14 @@ class KitchenUI:
         c.draw_rect(x + 16, y + 18, 8, 8, self._color(image, ACCENT), thickness=-1)
         c.draw_string(x + 30, y + 12, label, self._color(image, ACCENT), scale=0.58)
 
+    def _draw_diet_strip(self, c, image, x: int, y: int, w: int, text: str):
+        """菜谱页左图底部上一行「今日粗估」：只展示已记录餐次，不遮主画面。"""
+        if not text:
+            return
+        c.draw_rect(x + 8, y, w, 24, self._color(image, BG), thickness=-1)
+        # CRO：2.4" 屏上 0.50 过小，提升到 0.58 与实时徽标同级可读；30 字约 275px < 352
+        c.draw_string(x + 16, y + 3, text[:34], self._color(image, ACCENT), scale=0.58)
+
     @staticmethod
     def _timer_label(view: dict | None) -> str:
         """把 CookSession.timer_view() 转成边端窄栏一行计时文案。"""
@@ -970,7 +982,7 @@ class KitchenUI:
         """复盘回看：左侧实拍证据主图 + 右侧 4 行带缩略图时间线 + 底部翻页/筛选。
 
         交互：顶栏「记录」进入；点右侧任一行跳选；底部「更早 / 较新」逐条翻，
-        「筛选」循环 全部→巡检→菜谱；照片缺失/哈希链断裂都如实显示，不伪造。
+        「筛选」循环 全部→巡检→菜谱→饮食；照片缺失/哈希链断裂都如实显示，不伪造。
         """
         self._draw_topbar(c, image, "复盘回看")
         top = 58
@@ -985,9 +997,12 @@ class KitchenUI:
         # 左侧：选中事件的证据照片（4:3，368×276 主视图）
         if sel:
             photo = self.audit_photo_file(sel)
+            kind_for_ph = str(sel.get("kind") or "")
+            placeholder = ("饮食记录不含照片（纯文本记忆）"
+                           if kind_for_ph == "diet" else "该事件没有照片证据")
             self._draw_preview(c, image, px, py, pw, ph,
                                str(photo) if photo else None,
-                               "该事件没有照片证据")
+                               placeholder)
             kind = str(sel.get("kind") or "")
             label = AUDIT_KIND_LABELS.get(kind, kind or "事件")
             meta = sel.get("meta") if isinstance(sel.get("meta"), dict) else {}
@@ -1022,8 +1037,11 @@ class KitchenUI:
         c.draw_string(right_x + right_w - 8 - cw, top + 11, chain_txt,
                       self._color(image, ACCENT if chain_ok else DANGER), scale=0.48)
         if not items:
+            empty_txt = ("还没有饮食记录。\n做完菜说「开饭」\n或「记一下这顿」，\n这里会出现饮食事件。"
+                         if self.audit_filter == "diet" else
+                         "完成一次巡检或做菜后，这里会留下带照片的事件。")
             self._draw_text(c, image, right_x + 12, top + 52,
-                            "完成一次巡检或做菜后，这里会留下带照片的事件。",
+                            empty_txt,
                             MUTED, scale=0.62, max_chars=13, max_lines=4, line_h=28)
         else:
             rows = self.audit_row_rects()
@@ -1051,6 +1069,10 @@ class KitchenUI:
                     except Exception:  # noqa: BLE001 — 缩略图坏不崩 UI
                         pass
                 kind = str(entry.get("kind") or "")
+                if thumb is None and kind == "diet":
+                    # 饮食事件没有照片：用文字徽标保持时间线可扫读，不伪装成照片
+                    c.draw_string(tx + 10, ty + 10, "食",
+                                  self._color(image, PURPLE), scale=0.90)
                 klabel = AUDIT_KIND_LABELS.get(kind, kind or "事件")
                 kcolor = AUDIT_KIND_COLORS.get(kind, BLUE)
                 ets = time.strftime("%H:%M:%S",
@@ -1498,6 +1520,10 @@ class KitchenUI:
         elif self.live_error:
             c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
                           self._color(image, MUTED), scale=0.54)
+        if isinstance(self.diet_summary, dict) and self.diet_summary.get("meals"):
+            txt = nutrition.format_summary(self.diet_summary, compact=True)
+            self._draw_diet_strip(c, image, px, py + ph - 58,
+                                  pw - 16, txt)
         # 画面底部叠一行当前食材/来源（不另占文字栏）
         if self.ingredients:
             ing_txt = "食材：" + "、".join(self.ingredients)
@@ -1594,7 +1620,7 @@ class KitchenUI:
                 c.draw_string(right_x + 12, top + 12, "还没看到食材",
                               self._color(image, ACCENT), scale=0.84)
                 self._draw_text(c, image, right_x + 12, top + 52,
-                                "把食材放到镜头下，自动识别。\n识别后先由你核对，\n再点「确认看推荐」。",
+                                "把食材放到镜头下，自动识别。\n识别后先由你核对，\n再点「确认看推荐」。\n做完说「开饭」记饮食。",
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
                 if self.camera_message:
@@ -1737,7 +1763,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 idle_dim_sec: float = 0.0,
                 idle_sleep_sec: float = 0.0,
                 idle_sleep_audio: bool = False,
-                eco_preview_fn: Callable[[bool], None] | None = None) -> dict:
+                eco_preview_fn: Callable[[bool], None] | None = None,
+                diet_path: str | None = None) -> dict:
     """前台交互主循环（巡检页 + 菜谱页；统一食材池 + 用户确认 + 按压反馈）。
 
     菜谱页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -1823,6 +1850,33 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                          + len((_loaded_resume.get("preferences") or {}).get("ingredients") or [])))
     elif resume_file and os.path.isfile(resume_file):
         _append_ui_event(ui_log, "resume_load_failed", source="startup")
+    # 饮食记忆：与 events/audit 同目录的 diet_log.jsonl + diet_profile.json；
+    # 只加载汇总用于 UI，不自动记任何餐（只有用户明确「开饭/记一下」才入账）。
+    diet_file = (str(diet_path) if diet_path
+                 else (str(Path(log_path).with_name(diet_memory.DEFAULT_LOG_NAME))
+                       if log_path else None))
+    diet_store = diet_memory.DietMemory(diet_file)
+    diet_ctrl = diet_dialogue.DietDialogue(diet_store)
+    diet_day = {"date": diet_store.today()}
+    try:
+        _diet_health = diet_store.verify()
+        _diet_ok = bool(_diet_health.get("ok"))
+        ui.diet_summary = diet_store.summary() if _diet_ok else None
+        ui.diet_updated_at = time.time()
+        _append_ui_event(
+            ui_log, "diet_loaded",
+            chain_ok=_diet_ok,
+            entries=int((_diet_health or {}).get("count", 0) or 0),
+            meals_today=int((ui.diet_summary or {}).get("meals", 0) or 0),
+            members=len((ui.diet_summary or {}).get("members", []) or []),
+            has_file=bool(diet_file and os.path.isfile(diet_file)))
+        if not _diet_ok:
+            _append_ui_event(ui_log, "diet_load_failed", source="startup",
+                             reason=str(_diet_health.get("reason", "chain") or "chain")[:80])
+    except Exception:  # noqa: BLE001 — 饮食记忆坏文件不阻断主 UI
+        ui.diet_summary = None
+        _append_ui_event(ui_log, "diet_load_failed", source="startup",
+                         reason="exception")
     # 菜谱语音输出（two-way）：走 build_sinks 注入的 voice_callout；单独线程串行播报，
     # 不阻塞主循环（否则 TTS 合成/播放会冻结实时预览和触摸响应）。
     _voice_sink = (sinks or {}).get("voice_callout")
@@ -2015,7 +2069,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return None
         tmp: Path | None = None
         target = photo
-        if target is None:
+        if target is None and kind != "diet":
+            # 饮食记录是纯文本记忆：不自动附实时照片，避免把厨房画面存进饮食历史。
             target = _audit_live_photo(include_patrol=(kind == "patrol"))
             if target is None and recipe_photo:
                 tmp = _audit_snapshot_photo()
@@ -2038,6 +2093,141 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         except Exception:  # noqa: BLE001
             pass
         return rec
+
+    def _should_diet_preempt_mode(text: str) -> bool:
+        """「还能吃什么」在有今日饮食记录时优先回答营养缺口；没记录时仍走原菜谱模式。"""
+        try:
+            if diet_dialogue.classify_diet_intent(text) != "diet_gap":
+                return False
+            if classify_mode_command(text) != "recipe":
+                return False
+            return bool(isinstance(ui.diet_summary, dict)
+                        and int(ui.diet_summary.get("meals", 0) or 0) > 0)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _refresh_diet_view() -> None:
+        """重算今日饮食汇总；失败时隐藏条带而不是展示旧数字。"""
+        try:
+            ui.diet_summary = diet_store.summary()
+            ui.diet_updated_at = time.time()
+        except Exception:  # noqa: BLE001
+            ui.diet_summary = None
+
+    def _handle_diet_voice(text: str, source: str = "voice", *,
+                           manual: bool = False) -> str | None:
+        """营养/饮食口令统一入口（全页面可用）：查询/记账/缺口推荐/透明控制。
+
+        返回 intent 字符串表示已处理；返回 None 表示不是饮食口令，交回原流程。
+        只有用户明确确认（开饭/记一下这顿）才记账；推荐态与做菜中不默认入账。
+        """
+        try:
+            # 哈希链坏掉时拒读旧记录、拒绝继续写入（只允许「清空饮食记录」重开干净账本）
+            _health = diet_store.verify()
+            if not _health.get("ok"):
+                _intent = diet_dialogue.classify_diet_intent(text)
+                if _intent != "diet_clear":
+                    msg = ("饮食记录校验没通过，先不读旧记录也不继续写入；"
+                           "可以说「清空饮食记录」重来。")
+                    ui_path = ui.page
+                    if ui_path == "recipe":
+                        ui.recipe_status = msg
+                    else:
+                        ui.set_status(msg)
+                        ui.set_notice("饮食记录校验未通过", seconds=5.0)
+                    _append_ui_event(ui_log, "diet_error", source=source,
+                                     manual=bool(manual), intent="diet_corrupt",
+                                     reason=str(_health.get("reason") or "chain")[:40],
+                                     text=str(text or "")[:60])
+                    _speak(msg, "recipe" if ui.page == "recipe" else None)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "diet_corrupt"
+            cur_dish = ""
+            cooking_done = False
+            if ui.cook is not None and ui.dishes:
+                idx = min(max(0, ui.dish_idx), len(ui.dishes) - 1)
+                item = ui.dishes[idx]
+                if isinstance(item, dict):
+                    cur_dish = str(item.get("name", "") or "")
+                cooking_done = bool(getattr(ui.cook, "done", False))
+            ings = list(ui.pool.active_names()) if getattr(ui, "pool", None) else []
+            prefs = (ui.preferences.filters()
+                     if getattr(ui, "preferences", None) else {})
+            res = diet_ctrl.handle(
+                text, current_dish=cur_dish, cooking_done=cooking_done,
+                ingredients=ings, preferences=prefs)
+        except Exception as e:  # noqa: BLE001
+            _append_ui_event(ui_log, "diet_error", source=source,
+                             reason=type(e).__name__)
+            return None
+        intent = str(res.get("intent") or "none")
+        if intent == "none":
+            return None
+        event = str(res.get("event") or intent)
+        reply = str(res.get("reply") or "")
+        changed = bool(res.get("changed"))
+        sm = None
+        if changed:
+            _refresh_diet_view()
+            sm = ui.diet_summary
+        else:
+            sm = res.get("summary") if isinstance(res.get("summary"), dict) else ui.diet_summary
+        _append_ui_event(
+            ui_log, event, source=source, manual=bool(manual),
+            text=str(text or "")[:60], intent=intent, changed=changed,
+            meals_today=int((ui.diet_summary or {}).get("meals", 0) or 0))
+        # 只对“改变了记忆”的动作写审计哈希链；查询不堆审计，只进 ui_events。
+        if changed:
+            rec = res.get("log") if isinstance(res.get("log"), dict) else None
+            labels = "、".join((sm or {}).get("profile_labels") or [])
+            if event == "diet_logged":
+                total = (rec or {}).get("nutrition", {}).get("totals", {}) or {}
+                title = f"记下这顿 · {rec.get('dish', '')}"
+                summary = (f"{(rec or {}).get('servings', 2):g}人份 · 粗估约"
+                           f"{int(round(float(total.get('kcal', 0) or 0)))}千卡（±30%）")
+                action = "log"
+            elif event == "diet_corrected":
+                total = (rec or {}).get("nutrition", {}).get("totals", {}) or {}
+                title = f"改份数 · {(rec or {}).get('dish', '')}"
+                summary = (f"改为{(rec or {}).get('servings', 2):g}人份 · 粗估约"
+                           f"{int(round(float(total.get('kcal', 0) or 0)))}千卡（±30%）")
+                action = "correct"
+            elif event == "diet_cleared":
+                title = "清空饮食记录"
+                summary = f"清除{int(res.get('count', 0) or 0)}顿；家庭营养档案保留"
+                action = "clear"
+            elif event == "diet_remove":
+                title = "删除上一顿饮食记录"
+                summary = "删除一条饮食记录（哈希链重串）"
+                action = "remove"
+            elif event == "diet_profile_updated":
+                title = "更新营养档案"
+                summary = f"当前按{len((sm or {}).get('members') or [])}人：{labels}"
+                action = "profile"
+            else:
+                title, summary, action = event, "", "update"
+            _record_audit("diet", action, title=title, summary=summary,
+                          meta={"event": event, "intent": intent,
+                                "meals_today": int((ui.diet_summary or {}).get("meals", 0) or 0)})
+        # 屏上反馈：菜谱页走 recipe_status，其它页走 notice/status，确保不只是“听得到”。
+        if ui.page == "recipe":
+            ui.recipe_status = reply[:80]
+        else:
+            ui.set_status(reply[:80])
+            ui.set_notice(reply[:34], seconds=5.0)
+        if changed:
+            notice = {"diet_logged": "已记下这顿 · 今日营养已更新",
+                      "diet_cleared": "饮食记录已清空",
+                      "diet_corrected": "份数已更新"}.get(event, "饮食记忆已更新")
+            ui.set_notice(notice, seconds=4.0)
+        _speak(reply, "recipe" if ui.page == "recipe" else None)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        _activity("diet")
+        return intent
 
     def _flush_voice_queue() -> None:
         """丢弃常驻语音队列里的旧文本（进入/退出实时问答边界，避免旧口令延迟生效）。"""
@@ -2814,6 +3004,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "recap"
+        # 家庭饮食记忆：营养查询/开饭记账/缺口推荐/份数纠正/清空；高优先于续做与偏好，
+        # 但排在“停/复述”之后；非饮食口令返回 None，继续走原菜谱流程。
+        _diet_intent = _handle_diet_voice(text, source, manual=manual)
+        if _diet_intent is not None:
+            return _diet_intent
         # SOTA 第六轮：跨重启续做 / 进度查询 / 从头开始 / 丢弃续做提议。
         # 先于偏好与 cook 处理：既不让「继续做」被当未知/忌口，也不改旧「继续=下一步」。
         cooking_now = ui.cook is not None and bool(ui.cook_step)
@@ -3392,12 +3587,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _handle_manual_text(raw, source: str) -> str:
         text = raw.get("text", "") if isinstance(raw, dict) else str(raw or "")
         text = str(text or "").strip()
-        target = classify_mode_command(text)
+        target = (None if _should_diet_preempt_mode(text)
+                  else classify_mode_command(text))
         if target:
             _apply_voice_mode(text, target, source)
             return "mode"
         if ui.page == "recipe":
             return _handle_recipe_voice(text, source, manual=True)
+        # 巡检页常驻 only-output；但用户明确点的饮食口令（今天营养怎么样/记一下这顿）
+        # 是窄意图查询，提供即时回答，不打开巡检页闲聊。
+        _diet_intent = _handle_diet_voice(text, source, manual=True)
+        if _diet_intent is not None:
+            return _diet_intent
         # 巡检页 only-output：除模式切换外，手动语音不执行任何操作、不播报
         if text:
             ui.set_status(f"没听出模式：{text[:12]}——说「巡检/菜谱/今天吃什么」")
@@ -3423,9 +3624,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             text = str(raw or "").strip()
             if not text or not text.strip("。.，,！!？? "):
                 continue
-            target = classify_mode_command(text)
+            target = (None if _should_diet_preempt_mode(text)
+                      else classify_mode_command(text))
             if target:
                 _apply_voice_mode(text, target, "ambient")
+                continue
+            # 饮食口令（查询/记账/缺口/清空/档案）是窄意图命令，任何页面都明确响应；
+            # 其它闲聊仍遵守巡检页 only-output，只记 voice_heard 不执行/不播报。
+            _diet_intent = _handle_diet_voice(text, "ambient", manual=False)
+            if _diet_intent is not None:
                 continue
             if ui.page == "recipe" and not ui.voice_state:
                 # 菜谱页：常驻监听可继续口述食材/做菜口令（输入输出双向）
@@ -3452,12 +3659,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.voice_state = "listening"
         ui.recipe_busy = True
         if ui.page == "patrol":
-            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天吃什么 / 结束菜谱模式"
+            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天营养怎么样 / 结束菜谱模式"
             ui.set_status("正在听模式口令…")
             ui.recipe_status = "正在听…"
         else:
-            ui.voice_prompt = "请说：还有西红柿、鸡蛋；也可说「巡检」"
-            ui.recipe_status = "请说：还有…（例：还有西红柿、鸡蛋）"
+            ui.voice_prompt = "请说：还有西红柿、鸡蛋；开饭 / 今天营养怎么样"
+            ui.recipe_status = "请说：还有…或「开饭」记这顿"
         ui.render()
         if snapshot_path:
             ui.snapshot(snapshot_path)
@@ -3494,6 +3701,17 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     while not need_exit() and (rounds == 0 or done < rounds):
         _persist_continuity()
+        try:
+            _today = diet_store.today()
+            if _today != diet_day["date"]:
+                # 跨零点：今日营养条切到新的一天（不删旧记录，30 天滚动保留）
+                diet_day["date"] = _today
+                _refresh_diet_view()
+                _append_ui_event(ui_log, "diet_day_rollover", date=_today,
+                                 meals_today=int((ui.diet_summary or {}).get("meals", 0) or 0))
+                ui.render()
+        except Exception:  # noqa: BLE001
+            pass
         if exit_armed_until and time.time() > exit_armed_until:
             exit_armed_until = 0.0
             if ui.exit_confirm:

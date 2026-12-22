@@ -95,6 +95,9 @@ def _valid_claims_texts() -> dict:
         "docs/LOCAL-MODEL.md": "局域网本地 MiniCPM-V 实测 8.48s。",
         "docs/JUDGE-QUICKSTART.md": "运行 claims_lint；细节见 LOCAL-MODEL.md。",
         "docs/MODEL-CONTRIBUTION.md": "本地模型与 MAP 分工；本地模型贡献有证据。",
+        "docs/NUTRITION-MEMORY.md": (
+            "参考《中国居民膳食指南（2022）》与参考摄入；所有数值是份量粗估（±30%），"
+            "非医疗建议；不做治疗、诊断、处方、精确热量承诺。"),
     }
 
 
@@ -144,6 +147,19 @@ def test_c2_claims_lint_accepts_negated_continuous_recording():
     assert res["ok"] is True, res["violations"]
     texts["docs/PITCH.md"] += "\n我们做 7×24 连续录像。"
     assert claims.lint_texts(texts)["ok"] is False
+
+
+def test_c2_claims_lint_blocks_medical_and_exact_nutrition_claims():
+    texts = _valid_claims_texts()
+    texts["docs/NUTRITION-MEMORY.md"] += "\n本系统可以治疗慢病并保证满足每日营养，精确热量到克。"
+    res = claims.lint_texts(texts)
+    assert res["ok"] is False
+    matches = " ".join(v["match"] for v in res["violations"] if v["kind"] == "banned")
+    assert "治疗" in matches and "保证满足" in matches and "精确热量" in matches
+    # 同一句里的否定边界声明（不做…）不误报
+    texts = _valid_claims_texts()
+    res = claims.lint_texts(texts)
+    assert res["ok"] is True, res["violations"]
 
 
 # ---------- C3 board_preflight ----------

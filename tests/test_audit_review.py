@@ -65,7 +65,7 @@ def test_audit_log_chain_archives_photos_and_detects_tamper(tmp_path):
     vp = audit_mod.verify_photos(tmp_path / "audit.jsonl")
     assert vp["ok"] and vp["total"] == 3 and vp["ok_count"] == 3
     assert audit_mod.summarize(log.entries())["counts"] == {
-        "patrol": 1, "pool": 1, "select": 0, "cook": 1}
+        "patrol": 1, "pool": 1, "select": 0, "cook": 1, "diet": 0}
     assert [e["kind"] for e in log.entries(newest_first=True)] == ["cook", "pool", "patrol"]
     assert len(log.entries(kind="recipe")) == 2
 
@@ -179,6 +179,10 @@ def test_audit_page_layout_tabs_and_interactions(tmp_path):
     assert any("巡检 · 危险" in t for t in texts)
     assert ui.audit_cycle_filter() == "recipe"
     assert len(ui.audit_filtered()) == 3
+    # 新增「饮食」筛选：有独立过滤但样本里没有饮食记录；再循环回全部
+    assert ui.audit_cycle_filter() == "diet"
+    assert ui.audit_filtered() == []
+    ui.render()  # 空筛选不崩
     assert ui.audit_cycle_filter() == "all"
     assert len(ui.audit_filtered()) == 4
     # 筛选后只显示筛选内按钮，无语音/问AI按钮

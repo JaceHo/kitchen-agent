@@ -54,6 +54,12 @@
 
 真机实测（`data/board_power_test.json`，`scripts/board_power_bench.py`）：背光 `49.47 → 24.21 → 0 → 49.47` 硬件回读；触摸/语音唤醒后预览帧恢复 **156ms / 267ms**；预览约 `4.66fps → 1.06fps`；脚本负载下 CPU 忙占比均值 `32.94% → 20.03%`。**无功率计，不写瓦数**；设计与诚实边界见 `docs/POWER-SLEEP.md`。
 
+## 家庭饮食记忆与营养粗估（第四类持久记忆，dev 已验证）
+
+在忌口偏好（`PreferenceMemory` + `resume.json`）与做菜进度（`CookSession` 续做）之后，补上**长期饮食历史 + 家庭营养参考**：做菜完成或用户明确说「开饭 / 记一下这顿」才记账 → 对照《中国居民膳食指南（2022）》食物组与《中国居民膳食营养素参考摄入量（2023 版）》关键营养素 → 按缺口推荐下一顿（遵守忌口/避开最近吃过/优先现有食材）。支持「今天营养怎么样 / 今天吃了什么 / 还能吃什么 / 改成1人份 / 删除上一顿 / 清空饮食记录 / 营养档案 / 加一个老人」。
+
+**边界**：菜谱无克重，按 2 人份 + 食材类别默认克重**粗估 ±30%**，非医疗建议；不做医疗诊断、处方、精确热量承诺、云端健康档案。存储 `diet_log.jsonl`（0600、SHA-256 哈希链、30 天滚动、不存照片/音频）+ `diet_profile.json`，坏链拒读且只允许显式清空恢复。细节与 CRO 审计见 `docs/NUTRITION-MEMORY.md`、`docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md`。
+
 ## 模型分工（dev / qa / prod）
 
 | 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
@@ -78,6 +84,10 @@
 | `kitchen/board_ui.py` | 松果CAM 640×480 触屏 UI（相机优先主视图 + 窄栏 + 语音/Omni/食材池） |
 | `kitchen/local_omni.py` | dev 本机 MiniCPM-o 4.5 适配（音频/帧替身/服务懒加载） |
 | `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + 盘点 + `CookSession` + 口语指令 |
+| `kitchen/nutrition_data.py` / `nutrition.py` | 82/82 食材成分、2 人份粗估 ±30%、膳食指南/DRIs 参考、家庭目标、缺口推荐 |
+| `kitchen/diet_memory.py` / `diet_dialogue.py` | `diet_log.jsonl`（哈希链/0600/30 天）+ `diet_profile.json` 与营养口令控制 |
+| `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
+| `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
 | `kitchen/recipes.json` | 本地菜谱库（158 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
 | `kitchen/camera.py` | 采集抽象层：统一压缩至 max_side≤800（红线，哈希缓存幂等） |
 | `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |
@@ -95,7 +105,9 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 当前收集 1221 例（含真模型 e2e，需 :8081）
+pytest tests/ -q                                      # 当前收集 1595 例（dev 全量 1560 passed / 35 skipped；含真模型 e2e 用例，需 :8081）
+pytest tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py -q  # 饮食记忆内核 + UI 集成
+python3 scripts/diet_memory_demo.py                   # 饮食记忆 dev 演示（无模型/无硬件依赖）
 ./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
 python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md
