@@ -120,6 +120,9 @@ def test_unified_admin_and_independent_phone_capture_page(tmp_path):
             assert needle in html, needle
         assert 'id="recentEvents"' in html and "event-thumb" in html and "evThumb" in html
         assert "做菜实拍复核" in html and "evi-grid" in html
+        assert "烹饪（食材池/选菜/做菜）" in html and "菜谱（食材池/选菜/做菜）" not in html
+        assert "AbortController" in html and "请求超时，请稍后重试" in html and "连接中断，正在自动重试…" in html
+        assert "downloadReport" in html and "导出中…" in html and "zaoling_daily.md" in html
         assert 'data-tab="capture"' not in html and 'id="tab-capture"' not in html
         assert 'id="pantryPanel"' in html and 'id="tab-recipes"' in html
         recipes_part = html[html.index('id="tab-recipes"'):html.index('id="tab-notify"')]
@@ -553,7 +556,7 @@ def test_deploy_zaoling_unifies_site_and_retires_photo_inbox_service():
     assert "/api/photo/health" in text and "/capture" in text
     assert "systemctl disable '${PHOTO_SERVICE}'" in text
     assert "mv /etc/systemd/system/${PHOTO_SERVICE}" in text
-    assert "systemctl enable --now '${CONSOLE_SERVICE}'" in text
+    assert "systemctl enable '${CONSOLE_SERVICE}'" in text
     assert "systemctl restart '${CONSOLE_SERVICE}'" in text
     # 不再生成/启动 8765 第二服务
     assert "run_photo_inbox.sh <<'SH'" not in text

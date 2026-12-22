@@ -198,7 +198,7 @@ UNIT
   done
   sleep 1
   systemctl daemon-reload
-  systemctl enable --now '${CONSOLE_SERVICE}'
+  systemctl enable '${CONSOLE_SERVICE}' >/dev/null 2>&1 || true
   systemctl restart '${CONSOLE_SERVICE}'
   echo SERVICES_RESTARTED=${CONSOLE_SERVICE}"
 
@@ -217,9 +217,19 @@ for _ in range(20):
         with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/capture', timeout=4) as r:
             page = r.read().decode('utf-8')
         assert '拍照入本' in page and '/api/photo/upload' in page
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/report/daily.md', timeout=8) as r:
+            md = r.read().decode('utf-8')
+        assert '家庭日报' in md and '巡检' in md
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.csv', timeout=8) as r:
+            csv_text = r.read().decode('utf-8-sig')
+        assert csv_text.startswith('record_type,')
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.html?limit=1', timeout=12) as r:
+            report_html = r.read().decode('utf-8')
+        assert '灶灵 ZaoLing' in report_html and '<html' in report_html
         print('CONSOLE_OK patrol_rounds=%s chain_ok=%s' % (d.get('patrol_rounds'), (d.get('chain') or {}).get('ok')))
         print('PHOTO_INBOX_OK unified_port=%s waiting=%s' % (${CONSOLE_PORT}, h.get('waiting', 0)))
         print('CAPTURE_PAGE_OK')
+        print('REPORTS_OK daily_csv_html')
         break
     except Exception:
         time.sleep(0.5)

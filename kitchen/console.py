@@ -2176,14 +2176,53 @@ function toast(msg){
   const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('show');
   clearTimeout(window.__toastT); window.__toastT = setTimeout(()=>el.classList.remove('show'), 2600);
 }
-async function api(path, opts){
+async function api(path, opts, timeoutMs){
+  const method = String((opts && opts.method) || 'GET').toUpperCase();
   const headers = Object.assign({'Accept':'application/json'}, (opts && opts.headers) || {});
   const t = token(); if(t) headers['X-Console-Token'] = t;
-  const r = await fetch(apiUrl(path), Object.assign({}, opts || {}, {headers}));
-  const ct = r.headers.get('content-type') || '';
-  const data = ct.includes('application/json') ? await r.json() : await r.text();
-  if(!r.ok){ throw new Error((data && data.error) || ('HTTP ' + r.status)); }
-  return data;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let lastErr = null;
+  for(let attempt = 0; attempt < 3; attempt++){
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
+    let r;
+    try{
+      r = await fetch(apiUrl(path), Object.assign({}, opts || {}, {headers, signal: ctrl.signal}));
+    }catch(err){
+      clearTimeout(timer);
+      lastErr = (err && err.name === 'AbortError') ? new Error('请求超时，请稍后重试') : new Error('连接中断，正在自动重试…');
+      if(method === 'GET' && attempt < 2){ await wait(attempt === 0 ? 500 : 1200); continue; }
+      throw lastErr;
+    }
+    clearTimeout(timer);
+    const ct = r.headers.get('content-type') || '';
+    const data = ct.includes('application/json') ? await r.json().catch(() => null) : await r.text();
+    if(r.ok) return data;
+    if(method === 'GET' && [502,503,504].includes(r.status) && attempt < 2){
+      await wait(attempt === 0 ? 500 : 1200); continue;
+    }
+    throw new Error((data && data.error) || ('HTTP ' + r.status));
+  }
+  throw lastErr || new Error('请求失败');
+}
+async function downloadReport(path, filename, el){
+  const old = el ? el.textContent : '';
+  if(el){ el.textContent = '导出中…'; el.setAttribute('aria-busy', 'true'); }
+  try{
+    const data = await api(path, undefined, 30000);
+    const text = typeof data === 'string' ? data : JSON.stringify(data);
+    const ctype = path.includes('daily') ? 'text/markdown;charset=utf-8'
+      : (path.includes('.csv') ? 'text/csv;charset=utf-8' : 'text/html;charset=utf-8');
+    const url = URL.createObjectURL(new Blob([text], {type: ctype}));
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('已开始下载 ' + filename);
+  }catch(err){
+    toast('导出失败：' + err.message + '（已自动重试，请稍后再点一次）');
+  }finally{
+    if(el){ el.textContent = old; el.removeAttribute('aria-busy'); }
+  }
 }
 function setTab(name, opts){
   const allowed = ['dashboard','audit','recipes','presets','notify','sim'];
@@ -2218,6 +2257,14 @@ document.getElementById('btnHtml').href = apiUrl('/api/export.html');
 document.getElementById('btnAuditHtml').href = apiUrl('/api/export.html');
 document.getElementById('btnAuditDaily').href = apiUrl('/api/report/daily.md');
 document.getElementById('btnAuditCsv').href = apiUrl('/api/export.csv');
+[['btnAuditHtml', '/api/export.html', 'zaoling_review.html'],
+ ['btnAuditDaily', '/api/report/daily.md', 'zaoling_daily.md'],
+ ['btnAuditCsv', '/api/export.csv', 'zaoling_review.csv'],
+ ['btnCsv', '/api/export.csv', 'zaoling_review.csv'],
+ ['btnHtml', '/api/export.html', 'zaoling_review.html']].forEach(([id, path, fname]) => {
+  const el = document.getElementById(id);
+  if(el) el.addEventListener('click', ev => { ev.preventDefault(); downloadReport(path, fname, el); });
+});
 document.getElementById('btnAuditRefresh').addEventListener('click', () => loadAudit(false));
 document.getElementById('btnAuditMore').addEventListener('click', () => loadAudit(true));
 document.getElementById('auditOnlyPhoto').addEventListener('change', e => {
@@ -2529,7 +2576,7 @@ function renderAuditFilters(d){
   const kinds = [
     ['all', '全部', d.total],
     ['patrol', '巡检', kc.patrol || 0],
-    ['recipe', '菜谱（食材池/选菜/做菜）', (kc.pool || 0) + (kc.select || 0) + (kc.cook || 0)],
+    ['recipe', '烹饪（食材池/选菜/做菜）', (kc.pool || 0) + (kc.select || 0) + (kc.cook || 0)],
     ['diet', '饮食', kc.diet || 0],
   ];
   document.getElementById('auditKindFilters').innerHTML = kinds.map(([k, label, n]) =>
