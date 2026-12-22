@@ -16,8 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from kitchen.cooking import (COMMON_INGREDIENTS, PANTRY, coverage_stats,  # noqa: E402
-                             load_recipes, _norm)
+from kitchen.cooking import (COMMON_INGREDIENTS, EXTRA_RECIPE_INGREDIENTS,  # noqa: E402
+                             PANTRY, coverage_stats, load_recipes, _norm)
 
 from kitchen.cooking import RECIPE_TAGS, TAG_ALIASES  # 单一真源（P1）
 
@@ -41,6 +41,16 @@ def check(r: dict) -> str:
     for n in needs:
         if _norm(n) not in pool:
             return f"bad_needs:{n}"
+    raw_extra = r.get("extra_needs")
+    if raw_extra is not None:
+        if not isinstance(raw_extra, (list, tuple)):
+            return "bad_extra_needs"
+        extra_pool = {_norm(x) for x in EXTRA_RECIPE_INGREDIENTS}
+        for n in raw_extra:
+            if not isinstance(n, str) or not n.strip():
+                return "bad_extra_needs"
+            if _norm(n) not in extra_pool:
+                return f"bad_extra_needs:{n}"
     raw_steps = r.get("steps")
     if raw_steps is None:
         steps = []

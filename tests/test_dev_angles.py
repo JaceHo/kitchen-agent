@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from kitchen.cooking import (COMMON_INGREDIENTS, CookSession, coverage_stats,
                              inventory_from_photos, inventory_questions,
                              load_recipes, merge_inventory, recommend,
-                             recommend_or_tell)
+                             recommend_or_tell, recipe_needs)
 from kitchen.events import Event, append_event, verify_chain
 from kitchen.perception import fuse, to_state_inputs
 from kitchen.state import KitchenState, risk_level, update_state
@@ -33,7 +33,7 @@ def test_g1_library_is_product_truth():
     rs = load_recipes()
     assert len(rs) == 158
     for r in rs:
-        assert r["name"] and r["needs"] and 3 <= len(r["steps"]) <= 8
+        assert r["name"] and recipe_needs(r) and 3 <= len(r["steps"]) <= 8
         assert r["mins"] > 0 and r.get("tags")
     s = coverage_stats(rs)
     assert s["ratio"] >= 0.95 and s["pass"] is True

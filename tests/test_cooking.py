@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kitchen.cooking import (CookSession, _jaccard, inventory_from_photos,
                             inventory_questions, load_recipes, merge_inventory,
-                            parse_json_loose, recommend)
+                            parse_json_loose, recommend, recipe_needs)
 
 
 def test_parse_loose_fixes_broken_json():
@@ -133,7 +133,7 @@ def test_recipes_snapshot_wellformed():
     rs = load_recipes()
     assert len(rs) >= 48
     for r in rs:
-        assert r["name"] and 1 <= len(r["needs"]) <= 6, r["name"]
+        assert r["name"] and 1 <= len(recipe_needs(r)) <= 6, r["name"]
         assert 3 <= len(r["steps"]) <= 8, r["name"]
         assert all(len(s) >= 2 for s in r["steps"]), r["name"]  # 步骤非空泛（防漂移）
         assert isinstance(r.get("mins", 0), int), r["name"]

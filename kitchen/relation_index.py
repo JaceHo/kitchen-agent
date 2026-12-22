@@ -119,7 +119,7 @@ class RelationIndex:
             needs_orig = []
             needs_norm = []
             seen = set()
-            for raw in _as_names(row.get("needs")):
+            for raw in cooking.recipe_needs(row):
                 n = _norm_ingredient(raw)
                 if not n or n in seen:
                     continue

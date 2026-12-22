@@ -955,6 +955,23 @@ def test_edge_cro_recipe_rail_shows_decision_info_and_no_redundant_hint(tmp_path
     assert "食材：西红柿" in texts
 
 
+def test_edge_cro_recipe_rail_shows_used_ingredients(tmp_path):
+    """2026-12-22：推荐卡必须显式写「用上：胡萝卜、洋葱」，别让用户问食材去哪了。"""
+    ui, _ = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.add_ingredients(["胡萝卜", "洋葱"], "camera")
+    ui.set_recipe(["胡萝卜", "洋葱"], [{
+        "name": "冬瓜烧山药", "mins": 20,
+        "needs": ["冬瓜", "山药", "胡萝卜", "洋葱"],
+        "used": ["胡萝卜", "洋葱"], "missing": ["冬瓜", "山药"],
+        "steps": ["切", "炒"],
+    }], "")
+    ui.render()
+    texts = [t[2] for t in ui._canvas.texts]
+    assert any("用上：" in t and "胡萝卜" in t and "洋葱" in t for t in texts), texts
+    assert "缺 2 样" in texts and "需要" in texts
+
+
 def test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail(tmp_path):
     """库内 158 道菜全部步骤在实时窄栏/无实时整宽下都不截断；最长 76 字步骤真渲染完整。"""
     import json

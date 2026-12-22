@@ -247,12 +247,29 @@ def known_ingredients(recipes: list[dict] | None = None) -> set[str]:
     for r in (recipes if recipes is not None else load_recipes()):
         if not isinstance(r, dict):
             continue
-        for x in r.get("needs", []) or []:
+        for x in recipe_needs(r):
             n = _norm(x)
             if n:
                 names.add(n)
     names.update({"葱", "小葱", "香菜", "辣椒", "蒜", "姜"})
     return names
+
+
+def recipe_needs(r: dict) -> list[str]:
+    """菜谱完整主料 = 常见池 needs + 池外补充 extra_needs（去重、保序）。
+
+    needs 保持 ⊆ COMMON_INGREDIENTS 的旧契约（营养估算/关系索引/覆盖率口径
+    都按 82 样常见食材算）；鱿鱼/鸡爪/粉丝等池外主料放 extra_needs，推荐、
+    缺料、UI 一起读这里，避免再出现「辣炒鱿鱼只需要洋葱」的假满分。
+    """
+    out: list[str] = []
+    for x in list(r.get("needs") or []) + list(r.get("extra_needs") or []):
+        if x is None:
+            continue
+        sx = str(x).strip()
+        if sx and sx not in out:
+            out.append(sx)
+    return out
 
 
 def _recommend_avoid_ingredients(avoid_ingredients) -> list[str]:
@@ -297,7 +314,7 @@ def recommend(
             avoid.add(TAG_ALIASES.get(label, label))
     avoid_ings = _recommend_avoid_ingredients(avoid_ingredients)
     available = _as_items(available)         # 单值不拆字；脏容器按空库存
-    have = {_norm(x) for x in available}
+    have = {_match_norm(x) for x in available}
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
@@ -309,23 +326,30 @@ def recommend(
             hay = " ".join(p.lower() for p in hay_parts)
             if any(t in hay for t in avoid_ings):
                 continue
-        needs = [_norm(x) for x in r["needs"]]
+        all_needs = recipe_needs(r)
+        needs = [_match_norm(x) for x in all_needs]
+        if not needs:
+            continue
         hit = [x for x in needs if x in have]
-        missing = [x for x in r["needs"] if _norm(x) not in have]
-        score = len(hit) / len(needs) if needs else 0.0
+        missing = [orig for orig in all_needs if _match_norm(orig) not in have]
+        score = len(hit) / len(needs)
         if not (score == 1.0 or (score >= 0.5 and missing)):
             continue
         union = have | set(needs)
-        matched = [orig for orig in r["needs"] if _norm(orig) in have]
+        matched = [orig for orig in all_needs if _match_norm(orig) in have]
         scored.append({
             "name": r["name"], "score": round(score, 2), "used": matched,
             "jacc": round(len(hit) / len(union), 3) if union else 0.0,
             "missing": missing, "mins": r.get("mins", 15),
             "tags": r.get("tags", []), "steps": r.get("steps", []),
-            "timers": r.get("timers", []), "needs_raw": needs,
+            "timers": r.get("timers", []), "needs": list(all_needs),
+            "needs_raw": needs,
         })
-    # 排序：命中率 → Jaccard（防「needs 短的菜满分占便宜」，探针 P1-修）→ 时长
-    scored.sort(key=lambda s: (-s["score"], -s["jacc"], s["mins"]))
+    # 排序：先用上用户更多现有食材 → 命中率 → 缺料更少 → Jaccard → 时长。
+    # 旧序只看命中率：只用到 1 样洋葱的菜（needs 被漏写得更短）会和同时用上
+    # 胡萝卜+洋葱的菜同分甚至反超，2026-12-22 用户实测「胡萝卜、洋葱在哪」。
+    scored.sort(key=lambda s: (-len(s["used"]), -s["score"],
+                               len(s["missing"]), -s["jacc"], s["mins"]))
     out = []
     for s in scored:
         if all(_jaccard(s["needs_raw"], o["needs_raw"]) <= max_sim for o in out):
@@ -338,7 +362,7 @@ def recommend(
     return out
 
 def _jaccard(a: list[str], b: list[str]) -> float:
-    A, B = {_norm(x) for x in a}, {_norm(x) for x in b}
+    A, B = {_match_norm(x) for x in a}, {_match_norm(x) for x in b}
     if not A or not B:
         return 0.0
     return len(A & B) / len(A | B)
@@ -359,7 +383,20 @@ INGREDIENT_ALIASES = {
 "carrot": "胡萝卜", "carrots": "胡萝卜",
 "onion": "洋葱", "beef": "牛肉", "chicken": "鸡肉",
 "shrimp": "虾", "tofu": "豆腐", "rice": "米饭",
+    # 常见别名：同一食材的菜场/口语叫法，避免「青椒/尖椒」「鸡爪/凤爪」互相漏配
+    "凤爪": "鸡爪", "鸡脯肉": "鸡胸肉",
+    "花蛤": "蛤蜊", "梅花肉": "前腿肉", "卷心菜": "包菜",
+    "菜心": "青菜", "鱼": "鲫鱼",
 }
+
+# 常见食材池之外、菜谱正文/菜名里真实出现的主料（不进覆盖率分母，但可进 needs 与识别白名单）。
+# 背景：旧 needs 只认 COMMON_INGREDIENTS，导致「辣炒鱿鱼」丢了鱿鱼、「泡椒凤爪」丢了鸡爪，
+# 短 needs 反而拿满分排到第一，用户只看到洋葱、看不到自己的胡萝卜/主料（2026-12-22）。
+EXTRA_RECIPE_INGREDIENTS = [
+    "鱿鱼", "鸡爪", "粉丝", "粉条", "腐乳", "虾皮", "海米", "雪梨", "枇杷",
+    "苦菊", "四季豆", "芦笋", "咸蛋黄", "蒜苗", "菜心", "鸡尖", "皮蛋",
+    "面粉", "肉馅", "柠檬", "香椿", "酒酿", "鱼",
+]
 
 
 def _norm(s: str) -> str:
@@ -368,6 +405,16 @@ def _norm(s: str) -> str:
         return ""
     n = str(s).strip().lower()
     return INGREDIENT_ALIASES.get(n, n)
+
+
+# 只用于「库存 vs 菜谱」匹配的等价词（不改写全局 _norm，避免把常见食材池
+# 的 82 样口径折叠成 81 样、破坏覆盖率读数）。
+_MATCH_EQUIV = {"尖椒": "青椒"}
+
+
+def _match_norm(s: str) -> str:
+    n = _norm(s)
+    return _MATCH_EQUIV.get(n, n)
 
 
 # ── 决策时序：先盘点，后推荐，再拿菜 ─────────────────────────────
@@ -421,6 +468,7 @@ def _ingredient_whitelist() -> set[str]:
     纳入，否则 _norm 归一前的合法叫法会被误杀。
     """
     wl = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
+    wl |= {_norm(x) for x in EXTRA_RECIPE_INGREDIENTS}
     wl |= {_norm(x) for x in PANTRY}
     wl |= {_norm(k) for k in INGREDIENT_ALIASES}   # 别名原词归一后已是标准名
     return wl
@@ -481,12 +529,14 @@ def _priority_pool(seen: list[str]) -> list[str]:
     # 佐料（PANTRY）默认家里有，绝不进问句/提示（探针 N5：装满常见食材后
     # 问句曾漏出「家里还有小葱吗？」）
     pantry_norm = {_norm(x) for x in PANTRY}
+    common_norm = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
     cooccur: dict[str, int] = {}
     for r in load_recipes():
         needs = [_norm(x) for x in r["needs"]]
         if any(n in seen_norm for n in needs):
             for n in needs:
-                if n not in seen_norm and n not in pantry_norm:
+                if (n not in seen_norm and n not in pantry_norm
+                        and n in common_norm):
                     cooccur[n] = cooccur.get(n, 0) + 1
     front = [n for n, _ in sorted(cooccur.items(), key=lambda kv: -kv[1])]
     front_norm = set(front)
@@ -1778,6 +1828,12 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes,
                      avoid_ingredients=avoid_ingredients)
     if hits:
+        # 多食材库存：只要存在「同时用上 ≥2 样现有食材」的菜，就不拿只用到
+        # 1 样的弱相关菜凑数（例如只有胡萝卜+洋葱时，不推只用到洋葱的辣炒年糕）。
+        if len({_match_norm(x) for x in avail if _match_norm(x)}) == 2:
+            strong = [h for h in hits if len(h.get("used") or []) >= 2]
+            if len(strong) >= 2:
+                hits = strong[:top_k]
         return {"dishes": hits, "message": ""}
     blocked = []
     for label in _as_items(avoid_tags):

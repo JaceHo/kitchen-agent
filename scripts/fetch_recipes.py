@@ -34,12 +34,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from kitchen.cooking import COMMON_INGREDIENTS, _norm  # noqa: E402
+from kitchen.cooking import (COMMON_INGREDIENTS, EXTRA_RECIPE_INGREDIENTS,  # noqa: E402
+                             _norm)
 
-POOL = [x for g in COMMON_INGREDIENTS.values() for x in g]
+POOL = [x for g in COMMON_INGREDIENTS.values() for x in g] + list(EXTRA_RECIPE_INGREDIENTS)
 
 # 别名归一（显式、可审计）：文本里的叫法 → 池内标准名
-ALIAS = {"白苦瓜": "苦瓜"}
+ALIAS = {"白苦瓜": "苦瓜", "凤爪": "鸡爪", "尖椒": "青椒",
+         "鸡脯肉": "鸡胸肉", "花蛤": "蛤蜊", "梅花肉": "前腿肉",
+         "卷心菜": "包菜"}
 POOL_NORM = {_norm(x) for x in POOL}
 
 API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -138,24 +141,45 @@ def structure(name: str, text: str) -> dict | None:
         return None
     # ① needs：本地关键词命中，绝不让模型经手（防虚构食材）
     blob = name + text
+    # 先抠掉易误命中的调味/加工词（玉米油≠玉米、牛肉粉≠牛肉、爆香干辣椒≠香干）
+    scan = re.sub(r"(玉米油|玉米面|玉米淀粉|牛肉粉|花生油|番茄酱|水淀粉|"
+                  r"爆香干辣椒|小粉)", " ", blob)
     needs, seen = [], set()
     from kitchen.cooking import SINGLE_CHAR_DISHES
+    tmp = scan
     for p in sorted(POOL, key=len, reverse=True):          # 长名优先，防「鸡」类短串误中
         if _norm(p) in seen:
             continue
-        hit = (p in blob or any(alias in blob for alias, std in ALIAS.items()
-                                if std == p))
-        if (hit and len(p) == 1
-                and not any(d in name for d in SINGLE_CHAR_DISHES.get(p, ()))):
-            continue                                       # 单字名需真实搭配（探针 P5）
+        hit = (p in tmp or any(alias in tmp for alias, std in ALIAS.items()
+                               if std == p))
+        if hit and len(p) == 1:
+            if p == "虾":
+                ok = any(d in name for d in SINGLE_CHAR_DISHES.get(p, ()))
+            elif p == "鱼":
+                ok = ("鱼" in name and "鱼香" not in name)
+            else:
+                ok = False
+            if not ok:
+                continue                                   # 单字名需真实搭配（探针 P5）
         if hit:
             seen.add(_norm(p))
             needs.append(p)
-    needs = needs[:5]
+            tmp = tmp.replace(p, " ")                      # 消费长名，防「鸡胸肉→鸡肉」
     if not needs:
         return None                                            # 池外菜：拒收（宁缺勿编）
     # 子串去重：「胡萝卜」命中后「萝卜」不再算（防短名误中长名）
     needs = [a for a in needs if not any(a != b and a in b for b in needs)]
+    # 菜名里的主料优先保留，再补步骤里的配料；needs 只放 COMMON 池（保持
+    # 82 样覆盖率与营养估算口径），池外真实主料进 extra_needs（2026-12-22）。
+    needs.sort(key=lambda a: (0 if a in name else 1, -len(a)))
+    common_norm = {_norm(x) for g in COMMON_INGREDIENTS.values() for x in g}
+    extra_norm = {_norm(x) for x in EXTRA_RECIPE_INGREDIENTS}
+    pool_needs = [x for x in needs
+                  if _norm(x) in common_norm or _norm(x) not in extra_norm][:6]
+    extra_needs = [x for x in needs if _norm(x) in extra_norm
+                   and _norm(x) not in common_norm][:3]
+    if not pool_needs and not extra_needs:
+        return None
 
     # ② steps/mins/tags：模型只做文本改写
     prompt = PROMPT.format(name=name, text=text)
@@ -197,10 +221,13 @@ def structure(name: str, text: str) -> dict | None:
             m = re.search(r"(\d+)\s*分钟", s)
             if m:
                 timers.append({"at": i, "sec": int(m.group(1)) * 60})
-        return {"name": raw_name.strip(), "needs": needs,
-                "steps": steps, "mins": min(max(mins, 3), 180),
-                "tags": tags, "timers": timers,
-                "_src": "cookery1.csv"}
+        out = {"name": raw_name.strip(), "needs": pool_needs,
+               "steps": steps, "mins": min(max(mins, 3), 180),
+               "tags": tags, "timers": timers,
+               "_src": "cookery1.csv"}
+        if extra_needs:
+            out["extra_needs"] = extra_needs
+        return out
     return None
 
 

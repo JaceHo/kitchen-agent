@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 from kitchen.actions import ACTIONS, run, tier_of  # noqa: E402
 from kitchen.camera import frame_max_side, prepare_frame  # noqa: E402
 from kitchen.cooking import (COMMON_INGREDIENTS, CookSession, coverage_stats,  # noqa: E402
-                             load_recipes, parse_command)
+                             load_recipes, parse_command, recipe_needs)
 from kitchen.events import Event, append_event, verify_chain  # noqa: E402
 from kitchen.perception import fuse, to_state_inputs  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
@@ -368,7 +368,7 @@ def test_F_recipe_data_audit_all_timer_hooks_valid():
     timed = 0
     for r in recipes:
         assert r.get("name"), r
-        assert r.get("needs"), f"{r.get('name')} 无 needs"
+        assert recipe_needs(r), f"{r.get('name')} 无 needs"
         assert r.get("steps"), f"{r.get('name')} 无 steps"
         assert isinstance(r.get("mins"), (int, float)) and r["mins"] > 0, r["name"]
         n = len(r["steps"])

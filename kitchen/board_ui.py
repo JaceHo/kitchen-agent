@@ -1568,6 +1568,12 @@ class KitchenUI:
             c.draw_rect(right_x + 12, y + 2, right_w - 24, 1,
                         self._color(image, CARD_LIGHT), thickness=-1)
             y += 9
+            used = cur.get("used") or []
+            if used:
+                used_txt = "用上：" + "、".join(map(str, used))
+                y = self._draw_text(c, image, right_x + 12, y, used_txt, ACCENT,
+                                    scale=0.58, max_chars=16, max_lines=1, line_h=21)
+                y += 1
             if missing:
                 c.draw_string(right_x + 12, y, f"缺 {len(missing)} 样",
                               self._color(image, WARN), scale=0.62)
@@ -1585,7 +1591,8 @@ class KitchenUI:
                               self._color(image, MUTED), scale=0.56)
                 y += 22
                 need_txt = "、".join(map(str, needs))
-                avail = max(24, content_bottom - y - 6)
+                reserve = 2 if self.recipe_message else 24
+                avail = max(24, content_bottom - y - reserve)
                 sc, mc, lh, ml = fit_reading_layout(
                     need_txt, right_w - 24, avail, scales=(0.64, 0.60, 0.56, 0.52))
                 self._draw_text(c, image, right_x + 12, y, need_txt, FG,

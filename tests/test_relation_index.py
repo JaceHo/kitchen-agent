@@ -28,7 +28,9 @@ def test_index_covers_all_158_recipes_and_perf_budget():
     assert idx.recipe_count == 158
     desc = idx.describe()
     assert desc["recipe_count"] == 158
-    assert desc["ingredient_count"] == 82
+    all_ings = {cooking.normalize_ingredient(x) for r in recipes
+                for x in cooking.recipe_needs(r)}
+    assert desc["ingredient_count"] == len(all_ings)
     assert desc["uses_network"] is False
     assert desc["uses_vector_db"] is False
     assert desc["scoring"]["requires_shared_ingredient"] is True
@@ -42,7 +44,13 @@ def test_index_covers_all_158_recipes_and_perf_budget():
         times_ms.append((time.perf_counter() - q0) * 1000.0)
     assert max(times_ms) < 5.0, max(times_ms)
 
-    # 每道有相似候选的菜：top-1 至少共享 1 样食材；且同输入结果完全一致
+    # 每道有相似候选的菜：top-1 至少共享 1 样食材；且同输入结果完全一致。
+    # 2026-12-22 修 needs 后，纯池外独有食材的菜（如冰糖雪梨：雪梨/枇杷）诚实无相似，
+    # 不再靠脏数据强行凑 158/158。
+    by_name = {r["name"]: set(cooking.normalize_ingredient(x)
+                              for x in cooking.recipe_needs(r)) for r in recipes}
+    shareable = {name for name, ings in by_name.items()
+                 if any(other != name and ings & o for other, o in by_name.items())}
     coverage = 0
     for row in recipes:
         first = idx.similar(row["name"], limit=3)
@@ -52,8 +60,12 @@ def test_index_covers_all_158_recipes_and_perf_budget():
             coverage += 1
             assert first[0]["dish"] != row["name"]
             assert first[0]["shared_ingredients"], (row["name"], first[0])
-            assert set(first[0]["shared_ingredients"]) <= set(row["needs"])
-    assert coverage == 158
+            assert {cooking.normalize_ingredient(x)
+                    for x in first[0]["shared_ingredients"]} <= {
+                        cooking.normalize_ingredient(x)
+                        for x in cooking.recipe_needs(row)}
+    assert coverage == len(shareable)
+    assert coverage >= 157, coverage
 
 
 def test_similar_scoring_filters_and_tiebreak_shape():
