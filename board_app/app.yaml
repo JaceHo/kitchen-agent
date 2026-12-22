@@ -1,7 +1,7 @@
 id: kitchen_agent
 name: ZaoLing
 name[zh]: 灶灵
-version: 0.2.4
+version: 0.2.5
 icon: icon.json
 author: Jace / ZaoLing
 desc: "ZaoLing - dual-skill kitchen agent: Stove Sentinel for safety and Kitchen Private Chef for cooking (MiniCPM-V + MAP)"

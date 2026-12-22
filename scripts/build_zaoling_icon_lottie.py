@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the ZaoLing launcher Lottie icon (transparent, shape-only for rlottie).
 
-Idempotent: reads the base mascot/lid/ember shapes from board_app/icon.json,
-then replaces the animation layers/timing with the livelier 72-frame loop.
+Idempotent: reads the base mascot/lid shapes from board_app/icon.json,
+then replaces the animation layers/timing with a slim, agile 72-frame loop.
 Run from repo root:
 
     python3 scripts/build_zaoling_icon_lottie.py            # rewrite board_app/icon.json
@@ -90,22 +90,19 @@ def main():
     lid_rim = copy.deepcopy(by_name['lid_rim'])
     lid_dome = copy.deepcopy(by_name['lid_dome'])
     ember_tpl_shapes = clone_ember_template(by_name['ember 2'])
-    for grp in ember_tpl_shapes:
-        for it in grp.get('it', []):
-            if it.get('ty') == 'el':
-                it['s'] = static([22, 25])
-            elif it.get('ty') == 'st':
-                it['w'] = static(5)
     doc['fr'] = 30; doc['ip'] = 0; doc['op'] = N; doc['w'] = 512; doc['h'] = 512
 
     # ---- mascot root: squash-stretch hop + flame sway + settle ----
     mascot['ind'] = 1
+    # Slim agile motion: never widen (scaleX <= 100) and never squash shorter than
+    # the resting aspect ratio (scaleX/scaleY <= 1.0). Energy comes from upward
+    # stretch + hop + lean + lid pop — no chubby squash frames.
     mascot['ks'] = {
         "o": static(100),
-        "r": anim([(0,-1.4),(6,-2.6),(13,2.4),(19,1.0),(26,-2.0),(33,1.3),(40,-0.6),(48,1.0),(56,-1.2),(64,0.4),(N,-1.4)], dim=1, scalar=True),
-        "p": anim([(0,(256,448,0)),(6,(256,452,0)),(13,(256,427,0)),(19,(256,419,0)),(26,(256,453,0)),(33,(256,438,0)),(40,(256,449,0)),(48,(256,447,0)),(56,(256,450,0)),(64,(256,446,0)),(N,(256,448,0))], dim=3),
+        "r": anim([(0,-1.0),(6,-2.0),(13,1.6),(19,0.7),(26,-1.2),(33,0.9),(40,-0.35),(48,0.55),(56,-0.65),(64,0.25),(N,-1.0)], dim=1, scalar=True),
+        "p": anim([(0,(256,448,0)),(6,(256,450,0)),(13,(258,424,0)),(19,(257,417,0)),(26,(254,451,0)),(33,(257,436,0)),(40,(256,448.5,0)),(48,(255,446.5,0)),(56,(256.5,449,0)),(64,(256,447,0)),(N,(256,448,0))], dim=3),
         "a": static([256,448,0]),
-        "s": anim([(0,(100,100,100)),(6,(103.5,95.5,100)),(13,(96,107,100)),(19,(99,103.5,100)),(26,(104.5,94.5,100)),(33,(98,104,100)),(40,(101.5,99.5,100)),(48,(100,100.5,100)),(56,(101.5,98.5,100)),(64,(99.5,101,100)),(N,(100,100,100))], dim=3),
+        "s": anim([(0,(100,100,100)),(6,(98.6,100.8,100)),(13,(96.5,107,100)),(19,(97.6,104.2,100)),(26,(98.2,100.8,100)),(33,(97.6,102.6,100)),(40,(99,101,100)),(48,(98.8,101.8,100)),(56,(99.4,100.5,100)),(64,(99,101.2,100)),(N,(100,100,100))], dim=3),
     }
 
     # ---- eyes: curious look + excited widen + blink on landing + quick blink ----
@@ -134,13 +131,13 @@ def main():
             "a": static([256,228,0]),
             "s": anim(keys_s, dim=3),
         }
-    dome_p = [(0,(256,228,0)),(7,(256,230,0)),(15,(256,207,0)),(21,(256,201,0)),(29,(256,232,0)),(36,(256,219,0)),(44,(256,228.5,0)),(52,(256,225.5,0)),(60,(256,228.5,0)),(N,(256,228,0))]
-    dome_r = [(0,0),(7,-1.5),(15,5.5),(21,-4.0),(29,2.4),(36,-2.0),(44,1.0),(52,-0.7),(60,0.3),(N,0)]
-    dome_s = [(0,(100,100,100)),(7,(98,96,100)),(15,(97,104,100)),(21,(102,103,100)),(29,(104,95,100)),(36,(98,104,100)),(44,(101,99,100)),(52,(100,101,100)),(N,(100,100,100))]
+    dome_p = [(0,(256,228,0)),(7,(256,229.5,0)),(15,(256,211,0)),(21,(256,206,0)),(29,(256,231,0)),(36,(256,221,0)),(44,(256,228.5,0)),(52,(256,226,0)),(60,(256,228.5,0)),(70,(256,228,0)),(N,(256,228,0))]
+    dome_r = [(0,0),(7,-1.2),(15,4.4),(21,-3.0),(29,1.8),(36,-1.5),(44,0.8),(52,-0.5),(60,0.2),(70,0),(N,0)]
+    dome_s = [(0,(100,100,100)),(7,(99,98,100)),(15,(98,103,100)),(21,(101,103,100)),(29,(102,98,100)),(36,(99,103,100)),(44,(100.5,99.5,100)),(52,(100,100.6,100)),(60,(100,99.6,100)),(70,(100,100,100)),(N,(100,100,100))]
     lid_anim(lid_dome, dome_p, dome_r, dome_s)
-    rim_p = [(0,(256,228,0)),(9,(256,230,0)),(17,(256,209,0)),(23,(256,204,0)),(31,(256,231,0)),(38,(256,222,0)),(46,(256,228.5,0)),(54,(256,226.5,0)),(N,(256,228,0))]
-    rim_r = [(0,0),(9,-1.0),(17,6.8),(23,-2.6),(31,1.8),(38,-1.5),(46,0.7),(54,-0.4),(N,0)]
-    rim_s = [(0,(100,100,100)),(9,(99,96,100)),(17,(98,103,100)),(23,(102,103,100)),(31,(104,95,100)),(38,(98,104,100)),(46,(101,99,100)),(54,(100,101,100)),(N,(100,100,100))]
+    rim_p = [(0,(256,228,0)),(9,(256,229.5,0)),(17,(256,212.5,0)),(23,(256,208,0)),(31,(256,230.5,0)),(38,(256,223,0)),(46,(256,228.5,0)),(54,(256,226.8,0)),(62,(256,228.2,0)),(70,(256,228,0)),(N,(256,228,0))]
+    rim_r = [(0,0),(9,-0.8),(17,5.4),(23,-2.0),(31,1.4),(38,-1.1),(46,0.6),(54,-0.35),(62,0.15),(70,0),(N,0)]
+    rim_s = [(0,(100,100,100)),(9,(99,98,100)),(17,(98.5,102,100)),(23,(101,102,100)),(31,(102,98,100)),(38,(99,102,100)),(46,(100.5,99.5,100)),(54,(100,100.5,100)),(62,(100,99.7,100)),(70,(100,100,100)),(N,(100,100,100))]
     lid_anim(lid_rim, rim_p, rim_r, rim_s)
 
     # ---- new layers ----
@@ -148,7 +145,7 @@ def main():
     top_layers = []
 
     # sparkles (top)
-    for i,(p, phase, outer) in enumerate([((408,104), (10, 34), 28), ((104,128), (36, 60), 22)]):
+    for i,(p, phase, outer) in enumerate([((408,104), (10, 34), 24), ((104,128), (36, 60), 18)]):
         t0,t1 = phase
         layer = shape_layer(next_ind, f"sparkle {i+1}", [star_group(f"sparkle{i+1}", outer=outer, inner=outer*0.27, color=CREAM)], ks={
             "o": anim([(0,0),(t0,0),(t0+4,100),(t1-4,100),(t1,0),(N,0)], dim=1, scalar=True),
@@ -160,34 +157,7 @@ def main():
         top_layers.append(layer); next_ind += 1
 
     # embers: 5 staggered, bigger arcs, seamless loop
-    ember_specs = [
-        ((3, 25), [(3,(196,235,0)),(14,(162,168,0)),(25,(124,96,0))], 125),
-        ((14, 37), [(14,(318,232,0)),(26,(354,166,0)),(37,(394,94,0))], 120),
-        ((27, 50), [(27,(258,168,0)),(39,(274,112,0)),(50,(298,48,0))], 115),
-        ((41, 63), [(41,(148,320,0)),(52,(112,262,0)),(63,(74,196,0))], 110),
-        ((53, 69), [(53,(370,310,0)),(61,(408,252,0)),(69,(448,188,0))], 108),
-    ]
-    for i,(phase, ps, smax) in enumerate(ember_specs):
-        t0,t1 = phase
-        layer = copy.deepcopy(shape_layer(next_ind, f"ember {i+1}", ember_tpl_shapes))
-        t1 = min(t1, N - 4)
-        op_keys = [(0,0)]
-        if t0 > 0: op_keys.append((t0,0))
-        op_keys += [(t0+5,100),(max(t0+6,t1-5),85),(t1,0),(N,0)]
-        pos_keys = [(0,ps[0][1])] + ps + [(N,ps[0][1])]
-        s_keys = [(0,(0,0,100)),(t0,(0,0,100)),(t0+5,(smax,smax,100)),(t1,(smax*0.42,smax*0.42,100)),(N,(0,0,100))]
-        layer['ks'] = {
-            "o": anim(op_keys, dim=1, scalar=True),
-            "r": static(0),
-            "p": anim(pos_keys, dim=3),
-            "a": static([0,0,0]),
-            "s": anim(s_keys, dim=3),
-        }
-        # fix r loop closure when t1<N handled static 0 (shape symmetric enough no spin needed)
-        layer['ks']['r'] = static(0)
-        top_layers.append(layer); next_ind += 1
-
-    # z-order (top first): sparkles + embers -> lid rim -> lid dome -> mascot
+    # z-order (top first): sparkles -> lid rim -> lid dome -> mascot
     doc['layers'] = top_layers + [lid_rim, lid_dome, mascot]
     OUT.write_text(json.dumps(doc, ensure_ascii=False, separators=(',',':')), encoding='utf-8')
     print('wrote', OUT, OUT.stat().st_size)
