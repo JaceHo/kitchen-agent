@@ -1,6 +1,6 @@
 # 灶灵统一家庭站（ZaoLing Console + 手机补拍）
 
-> 一个页面、一个端口、一套鉴权：`/` 是管理台，`/capture` 是同一站点的手机补拍视图；手机和电脑打开同一个局域网地址即可。
+> 一个端口、一套鉴权：`/` 是电脑管理台，`/capture` 是独立的手机补拍页（不在管理台页内，但同品牌、同上传界面语言、同源 API、同 `--token`）；手机和电脑打开同一个局域网地址即可。
 > 代码真源：`kitchen/console.py`（后端 + 内嵌页面）、`kitchen/photo_inbox.py`（补拍收件箱逻辑，已嵌入统一站）、`scripts/console.py`（CLI 启动器）。
 > HTML/CSS/JS 全部内嵌、无 CDN/框架/外链资源；HTTP 只用 Python 标准库，补拍验图沿用板端已有的 Pillow（`kitchen/photo_inbox.py` 原有依赖）；板端（Linux/maixcam2）与 Mac dev 同一套代码。
 
@@ -9,10 +9,10 @@
 | 用途 | 地址 | 说明 |
 |---|---|---|
 | 统一入口（电脑管理台） | **http://192.168.31.186:8770/** | 今日看板 / 菜谱与食材（含家里的食材本与拍照入本管理） / 场景预设 / 通知与硬件 / 模拟灶灵 |
-| 手机补拍直达（同站点） | **http://192.168.31.186:8770/capture** | 同一个页面直接落到「菜谱与食材 → 家里的食材本」并聚焦拍照入本（拍照/选图 → 上传 → 回灶灵屏幕点「收补图」）；不再需要 8765 第二端口或单独 token |
+| 手机补拍独立页（同站点同服务） | **http://192.168.31.186:8770/capture** | 独立手机页（不含管理台 Tab/看板；拍照/选图 → 上传 → 回灶灵屏幕点「收补图」→ 照片详情/删除）；与管理台同品牌、同上传界面、同源 `/api/photo/*` 与同一 `--token`；不再需要 8765 第二端口或单独 token |
 | 板载前屏 App | launcher 里的 **灶灵 ZaoLing** | 真正的前端交互（640×480 触屏 + 语音 + 补光灯 + 屏幕） |
 
-- 手机与电脑共用同一入口：在管理台页头点「📷 手机补拍」，或在「菜谱与食材 → 家里的食材本」里复制手机上传链接发到手机；两者同端口、同 `--token`、同品牌视觉。
+- 手机与电脑共用同一服务地址但页面独立：管理台页头**不再放手机补拍按钮**；在「菜谱与食材 → 家里的食材本」里复制/点击 `http://<lan>:8770/capture` 链接，手机打开的是独立手机补拍页（同端口、同 `--token`、同品牌与上传界面；管理台内保留 PC 导入与食材本管理）。
 - 板端**只运行一个** systemd 服务 `zaoling-console.service`（端口 8770，同时承载管理台与 `/capture` 补拍、`/api/photo/*` API）；原 8765 独立 `zaoling-photo-inbox.service` 已退役，部署脚本会停用并把 unit 归档到 `/root/.config/zaoling/attic/`，历史照片目录 `/maixapp/zaoling/data/photo_inbox` 原样复用。
 
 > 一键部署（推荐，等价安装/替换/升级）：`./scripts/deploy_zaoling.sh --apply`
@@ -56,8 +56,8 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 
 ## 2. 五个 Tab（统一站 IA）
 
-顶部固定 5 个任务入口（≤6 个，首屏可见）：**今日看板 / 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵**；页头常驻「📷 手机补拍」主 CTA 与实时状态胶囊。
-**拍照入本不再单独占 Tab**，而是收进「菜谱与食材」里的「家里的食材本」管理区；`/capture` 与 `/` 返回同一份单文件页面，按路径自动选中「菜谱与食材」并滚动聚焦到家里的食材本（切换其他 Tab 时 URL 归一为 `/`，有 token 时保留 token）。
+顶部固定 5 个任务入口（≤6 个，首屏可见）：**今日看板 / 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵**；页头只保留实时状态胶囊，不放手机补拍按钮。
+**拍照入本不再单独占 Tab**，而是收进「菜谱与食材」里的「家里的食材本」管理区；`/capture` 返回独立的手机补拍页 `CAPTURE_PHONE_HTML`（同品牌、同上传界面语言、同源 API、同 `--token`，不含管理台导航与看板）。
 
 ### ① 今日看板
 - 今日巡检次数、风险事件（warn / danger / unknown）、确认次数、VLM 调用数、预筛跳过数与节省率（读取巡检报告/事件元数据，缺数据如实显示 0）；
@@ -76,9 +76,9 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 - 常见食材池 chips（82 个），数据缺失时回退 `data/metrics.json`；
 - **家里的食材本（原「拍照入本」Tab 已并入本页）**：与板端 App 同一套深青 + 暖橙视觉；页内提供「复制手机上传链接」（有 `--token` 自动带同一 token）和「刷新」。
   - **PC 本地管理食材本**：输入食材（支持逗号一次加多个，番茄→西红柿等别名自动归一、去重），点常见食材池 chips 快速加入；每个食材可「详情」查看来源/加入时间、编辑备注（如「还剩 2 个」）或「×」移除；数据落 `data_dir/pantry.json`（原子写，管理台独立真源）；
-  - **PC 本地导入照片**：桌面直接选图上传（手机端同一入口调用相机 `capture="environment"`），大图自动压缩（>2.5MB 压到 ≤1600px JPEG），上传进度/中文错误提示/重复图提示；三步流程 `拍一张 → 传给灶灵 → 回屏收下`；
+  - **PC 本地导入照片**：管理台「拍照入本 · 电脑端导入」直接选图上传；手机请打开独立补拍页 `/capture`（调用相机 `capture="environment"`），同一套三步流程 `拍一张 → 传给灶灵 → 回屏收下`、大图自动压缩（>2.5MB 压到 ≤1600px JPEG）、上传进度/中文错误提示/重复图提示；
   - **照片管理**：待收 / 已并入列表每行可「详情」（大图 + 文件名 + 大小 + 时间 + SHA-256 + 状态）、查看大图、删除（`POST /api/photo/delete`，仅删收件箱文件并写 `upload_deleted` 留痕事件，不改写 `consumed.jsonl`）；
-  - 状态区显示待收数量、已并入数量、最近 30 张历史与技术计数折叠区（请求/收到/重复/拒绝/合并）；`/capture` 深链直接落到本区域并聚焦；
+  - 管理台状态区显示待收数量、已并入数量、可复制/点击的 `/capture` 链接、「复制手机上传链接」与「刷新」；独立手机补拍页同样展示待收/已并入、最近 30 张历史、照片详情/删除与技术计数折叠区；
   - 接口全部同源：`POST /api/photo/upload?name=...`、`GET /api/photo/status`、`GET /api/photo/history`、`GET /api/photo/detail?name=`、`POST /api/photo/delete`、`GET /api/photo/photo/<name>`、`GET /api/photo/health`（兼容 `POST /upload` 别名）及 `/api/pantry*`；收件箱仍复用 `kitchen/photo_inbox.py` 的验图/去重/幂等消费逻辑。
 
 ### ③ 场景预设
@@ -119,7 +119,7 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 单文件内嵌 HTML 统一站（管理台视图；内嵌真实品牌 logo 与 favicon） |
-| GET | `/capture` | 同一份 HTML 的统一站视图，自动选中「菜谱与食材」并聚焦「家里的食材本」（手机补拍直达） |
+| GET | `/capture` | 独立的手机补拍页（`CAPTURE_PHONE_HTML`：同品牌/上传界面/同源 API/同 `--token`，不含管理台导航与看板） |
 | GET | `/favicon.ico` | 官方透明底灶灵 PNG 图标（`board_app/icon.png`） |
 | GET | `/api/photo/status` | 补拍收件箱状态（待收 / 已并入 / 请求 / 收到 / 重复 / 拒绝 / `waiting_rows`） |
 | GET | `/api/photo/history` | 最近 30 张已并入食材本的照片（只读；管理台已删除的按 `upload_deleted` 事件过滤） |

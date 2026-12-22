@@ -77,3 +77,8 @@
 - **管理能力**：PC 本地可直接维护食材本（手动输入/逗号多值/别名归一/去重、常见食材池点选、详情改备注、移除）并选择本地图片上传；手机同一链接拍照上传；照片待收/历史支持详情（大小/时间/SHA-256/状态）、大图、删除；手机端 760px 以下拍照入本列排到最前。
 - **新增数据/接口**：`data_dir/pantry.json`（原子写）+ `/api/pantry`、`/api/pantry/items`、`/api/pantry/update`、`/api/pantry/remove`；`/api/photo/detail`、`/api/photo/delete`（删除写 `upload_deleted` 留痕事件，不改写 `consumed.jsonl`，历史自动过滤）。
 - **验证**：全量 pytest **1810 passed, 53 skipped**；`claims_lint.py` PASS；板端 `--apply` 部署后 `/`、`/capture`、`/api/pantry`、`/api/photo/health`、`/api/dashboard` 均 200；页面 5 个 Tab 且 `pantryPanel` 位于 `tab-recipes` 内；390×844 `/capture` 聚焦管理区、拍照列在食材清单之前、无横向溢出（bodyW=390）。
+
+## 2026-12-23 二次迭代：手机补拍独立成页、管理台去掉页头按钮
+
+- 管理台 `/` 页头移除「📷 手机补拍」按钮；「菜谱与食材 → 家里的食材本」保留状态行、可点击/可复制的 `/capture` 链接、「复制手机上传链接」「刷新」、PC 食材本管理与本机选图导入。
+- `/capture` 改为独立手机补拍页（`CAPTURE_PHONE_HTML`）：仅保留品牌页头、家里的食材本状态、三步引导、拍照/选图上传、待收/历史照片（详情/大图/删除）与技术计数；不再渲染管理台 Tab/看板/菜谱/食材本管理。与管理台同品牌、同上传界面语言、同源 `/api/photo/*`、同 `--token`。

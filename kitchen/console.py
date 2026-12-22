@@ -3,8 +3,8 @@
 
 一个端口（默认 8770）、一个入口、一套鉴权与品牌：
   今日看板 · 菜谱与食材（内含「家里的食材本」与拍照入本） · 场景预设 · 通知与硬件 · 模拟灶灵
-  `/` 是管理台；`/capture` 是同一页面直达「菜谱与食材 → 家里的食材本」的补拍视图
-  （同一站点、同一 `--token`，拍照入本不再单独占一个 Tab）。
+  `/` 是管理台；`/capture` 是独立的手机补拍页（与管理台同一品牌/上传界面/同源 API/同一 `--token`，
+  但不含管理台导航与看板；拍照入本不单独占 Tab，管理台只在「菜谱与食材 → 家里的食材本」保留入口与状态）。
 
 设计纪律：
 - HTTP 只用标准库（http.server / json / csv / mimetypes），不新增 Flask/前端构建依赖；
@@ -1324,7 +1324,6 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     </div>
     <div class="top-actions">
       <div id="statusPill" class="pill"><i></i><span>连接中…</span></div>
-      <a class="btn sm primary quick-capture" id="quickCapture" href="/capture" aria-label="打开手机补拍页">📷 手机补拍</a>
     </div>
   </header>
 
@@ -1376,8 +1375,8 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
           <button type="button" class="btn sm ghost" onclick="refreshPantryPanel()">刷新</button>
         </div>
       </div>
-      <div class="share-row"><code id="captureLink" aria-label="手机补拍链接">/capture</code></div>
-      <p class="tip">同一个地址，不用另开端口或口令。手机打开上面的链接就能拍；在电脑上也可以直接在右侧「拍照入本」选图上传。照片只在家里局域网流转。</p>
+      <div class="share-row"><a id="captureLink" href="/capture" target="_blank" rel="noopener" aria-label="手机补拍链接">/capture</a></div>
+      <p class="tip">手机补拍是独立页面（与管理员同一套品牌/上传界面，不在管理台里）：复制上面的链接在手机打开，或电脑上直接打开；本页右侧也可选图导入。照片只在家里局域网流转。</p>
       <div class="pantry-grid">
         <div class="pantry-col">
           <h3>食材本 · 现有食材 <small id="pantryMeta"></small></h3>
@@ -1393,7 +1392,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
           </div>
         </div>
         <div class="pantry-col pantry-col-capture">
-          <h3>拍照入本 <small>电脑本地导入 / 手机链接上传</small></h3>
+          <h3>拍照入本 · 电脑端导入 <small>手机请打开上方独立补拍页</small></h3>
           <ol class="steps" aria-label="补拍步骤">
             <li id="s1" class="on"><b>1</b>准备照片</li>
             <li id="s2"><b>2</b>传给灶灵</li>
@@ -1519,9 +1518,6 @@ function captureUrl(){ return location.origin + '/capture' + tokenQuery(); }
 function tabUrl(name){
   return '/' + tokenQuery();
 }
-function isCapturePath(){
-  try{ return (location.pathname.replace(/\/+$/, '') || '/') === '/capture'; }catch(e){ return false; }
-}
 function esc(v){
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -1557,17 +1553,8 @@ function setTab(name, opts){
   else if(name === 'sim') loadSim();
 }
 function initialTab(){
-  const p = location.pathname.replace(/\/+$/, '') || '/';
-  if(p === '/capture') return 'recipes';
   const q = new URLSearchParams(location.search).get('tab');
   return ['dashboard','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
-}
-function focusPantry(scroll){
-  const el = document.getElementById('pantryPanel'); if(!el) return;
-  const go = () => { try{ el.scrollIntoView({behavior:'auto', block:'start'}); }catch(e){ try{ el.scrollIntoView(); }catch(e2){} } };
-  if(scroll){ go(); setTimeout(go, 120); setTimeout(go, 500); setTimeout(go, 1100); }
-  el.classList.add('pantry-highlight');
-  setTimeout(() => { try{ el.classList.remove('pantry-highlight'); }catch(e){} }, 1800);
 }
 function refreshPantryPanel(){
   loadRecipes(); loadPantry(); loadPhotoStatus(); loadPhotoHistory(); toast('已刷新食材本');
@@ -2257,22 +2244,501 @@ document.addEventListener('keydown', e => { if(e.key === 'Escape') closeView(); 
 const _fav = document.getElementById('favicon');
 const _logoImg = document.getElementById('brandLogo');
 if(_fav && _logoImg) _fav.href = _logoImg.src;
-const _capLink = document.getElementById('captureLink'); if(_capLink) _capLink.textContent = captureUrl();
-const _quickCap = document.getElementById('quickCapture'); if(_quickCap) _quickCap.href = captureUrl();
-if(_quickCap) _quickCap.addEventListener('click', e => {
-  if(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
-  e.preventDefault(); setTab('recipes'); focusPantry(true);
-  try{ history.replaceState(null, '', captureUrl()); }catch(err){}
-});
+const _capLink = document.getElementById('captureLink');
+if(_capLink){ _capLink.textContent = captureUrl(); _capLink.href = captureUrl(); }
 window.addEventListener('offline', () => { S.link.err = true; renderConnectionPill(); });
 window.addEventListener('online', () => { refreshStatus(); });
 setTab(initialTab(), {noUrl:true});
-if(isCapturePath()) setTimeout(() => focusPantry(true), 80);
 refreshStatus();
 setInterval(refreshStatus, 2000);
 setInterval(renderConnectionPill, 1000);
 setInterval(() => { if(S.tab === 'dashboard') loadDashboard(); }, 12000);
 setInterval(() => { if(S.tab === 'recipes'){ loadPhotoStatus(); loadPhotoHistory(); } }, 6000);
+</script>
+</body>
+</html>
+""".replace("__ZAOLING_LOGO_DATA_URI__", _logo_data_uri())
+
+# ---------------------------------------------------------------------------
+# 手机补拍独立页（/capture）——不在管理台里，只保留上传与照片记录；
+# 与管理台共用同一品牌、同一套上传 UI 语言与同一 /api/photo/* 接口。
+# ---------------------------------------------------------------------------
+CAPTURE_PHONE_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>灶灵 ZaoLing · 手机补拍</title>
+<link rel="icon" id="favicon" type="image/png">
+<style>
+:root{
+  --bg:#071c1b; --bg2:#0a2523; --panel:#0e302d; --panel2:#123a36;
+  --line:#1d4d48; --line2:#28635c; --text:#eef8f5; --muted:#9cbcb6;
+  --orange:#f29a4a; --orange2:#ffb56b; --teal:#35c2a8; --red:#ee5c64;
+  --shadow:0 10px 30px rgba(0,0,0,.28); --radius:16px;
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;line-height:1.5}
+body{background:radial-gradient(900px 520px at 85% -10%,#123b37 0%,var(--bg) 58%) fixed}
+button{font-family:inherit}
+.wrap{max-width:600px;margin:0 auto;padding:16px 14px 44px}
+.top{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.brand{display:flex;gap:12px;align-items:center;min-width:0}
+.logo{width:50px;height:50px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;filter:drop-shadow(0 6px 14px rgba(242,154,74,.24))}
+.logo img{width:50px;height:50px;display:block;object-fit:contain}
+.brand h1{font-size:20px;line-height:1.2;margin:0;letter-spacing:.3px}
+.brand h1 span{font-size:12px;font-weight:600;color:var(--orange2);border:1px solid rgba(242,154,74,.42);padding:2px 7px;border-radius:99px;vertical-align:2px;margin-left:4px}
+.brand p{margin:4px 0 0;color:var(--muted);font-size:12.5px}
+.card{background:linear-gradient(160deg,rgba(18,58,54,.94),rgba(14,48,45,.94));border:1px solid var(--line);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
+.phone-section{margin-top:16px}
+.phone-section h3{font-size:13.5px;margin:0 0 8px;color:#dff4ef;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.phone-section h3 small{font-weight:500;color:var(--muted);font-size:11.5px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.spread{justify-content:space-between}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:9px 14px;border-radius:11px;border:1px solid var(--line2);background:var(--panel2);color:var(--text);font-weight:650;font-size:13.5px;cursor:pointer;text-decoration:none}
+.btn.primary{background:linear-gradient(135deg,var(--orange),#dd772f);border-color:transparent;color:#0b2423}
+.btn.ghost{background:transparent;color:var(--muted)}
+.btn.danger{background:rgba(238,92,100,.13);border-color:rgba(238,92,100,.5);color:#ff9aa0}
+.btn.sm{min-height:34px;padding:6px 10px;font-size:12.5px;border-radius:9px}
+.btn:disabled{opacity:.42;cursor:not-allowed;filter:none}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:99px;background:rgba(53,194,168,.12);border:1px solid rgba(53,194,168,.3);font-size:11.5px;color:#9ee9db;white-space:nowrap}
+.chip.orange{background:rgba(242,154,74,.13);border-color:rgba(242,154,74,.34);color:var(--orange2)}
+.hd-row h2{font-size:16px;margin:0;display:flex;align-items:center;gap:7px;color:#dff4ef}
+.hd-row h2 small{font-size:12px;color:var(--muted);font-weight:500}
+.status-main{font-size:16px;font-weight:700;margin:6px 0 4px}
+.status-sub{font-size:13px;color:var(--muted);margin:0}
+.steps{display:flex;gap:8px;list-style:none;padding:0;margin:12px 0 0;font-size:12.5px;color:var(--muted)}
+.steps li{flex:1;background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:11px;padding:8px 6px;text-align:center;line-height:1.35;min-height:46px;display:flex;align-items:center;justify-content:center;gap:5px}
+.steps li b{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:50%;background:var(--line2);color:#fff;font-size:11px;flex:0 0 auto}
+.steps li.on{background:rgba(242,154,74,.14);border-color:rgba(242,154,74,.55);color:#fff;font-weight:700}
+.steps li.on b{background:var(--orange);color:#0b2423}
+.steps li.done{background:rgba(53,194,168,.12);border-color:rgba(53,194,168,.42);color:#9ee9db}
+.steps li.done b{background:var(--teal);color:#04211e}
+.tip{font-size:12.5px;color:var(--muted);margin:9px 2px 0;line-height:1.55}
+#f{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.shot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;min-height:138px;border:2px dashed var(--line2);border-radius:14px;background:rgba(7,28,27,.45);color:var(--text);cursor:pointer;text-align:center;padding:16px;user-select:none;transition:.15s;margin-top:12px}
+.shot:hover,.shot:active{border-color:var(--orange);background:rgba(242,154,74,.07)}
+.shot svg{width:38px;height:38px;stroke:var(--orange2);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.shot .t{font-size:18px;font-weight:750}
+.shot .s{font-size:12.5px;color:var(--muted)}
+#prevWrap{display:none;gap:12px;align-items:center;margin-top:12px;background:rgba(7,28,27,.55);border:1px solid var(--line);border-radius:12px;padding:9px}
+#prev{width:88px;height:88px;object-fit:cover;border-radius:10px;background:#0a2523;flex:0 0 auto}
+.fmeta{flex:1;min-width:0;font-size:12px;color:var(--muted);word-break:break-all}
+.fmeta b{display:block;color:var(--text);font-size:13px;margin-bottom:2px}
+.mini{background:var(--panel2);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--text);min-height:44px;cursor:pointer}
+.cap-upload{width:100%;min-height:54px;font-size:16px;margin-top:12px;border-radius:13px}
+#msg{font-size:14px;margin-top:10px;min-height:22px;line-height:1.45;font-weight:600}
+#msg.ok{color:#7fe8d6} #msg.err{color:#ff9aa0}
+#done{display:none;margin-top:12px;background:rgba(53,194,168,.09);border:1px solid rgba(53,194,168,.42);border-radius:12px;padding:12px}
+#done .hd{font-size:16px;font-weight:750;color:#9ee9db;margin-bottom:4px}
+#done p{margin:0 0 10px;font-size:13px;color:var(--muted)}
+#again{width:100%;min-height:46px;border:1px solid rgba(53,194,168,.45);background:rgba(14,48,45,.8);color:#dff4ef;border-radius:10px;font-size:14px;font-weight:650;cursor:pointer}
+.wait-cap{font-size:12px;color:var(--muted);margin:0 0 7px}
+#waitWrap{margin-top:12px}
+#waitRows{display:flex;flex-direction:column;gap:8px;padding:2px 0}
+#hist{display:flex;flex-direction:column;gap:8px}
+.hist-row{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;background:rgba(7,28,27,.5);border:1px solid var(--line)}
+.hist-row img,.hist-ph{width:64px;height:64px;border-radius:9px;object-fit:cover;background:#0a2523;flex:0 0 auto}
+.hist-row img{cursor:zoom-in}
+.hist-ph{display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)}
+.hist-body{min-width:0;flex:1}
+.hist-name{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-meta{font-size:12px;color:var(--muted);margin-top:2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.hist-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.hist-actions .btn{min-height:34px;padding:4px 9px;font-size:12px}
+.cap-empty{font-size:13px;color:var(--muted);margin:0;padding:10px 0;text-align:center}
+.photo-detail{margin-top:10px;padding:10px;border:1px solid var(--line2);border-radius:11px;background:rgba(7,28,27,.55);font-size:12.5px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+.photo-detail b{color:var(--text)}
+.photo-detail img{max-width:100%;max-height:180px;border-radius:9px;display:block;margin-bottom:6px;cursor:zoom-in}
+.photo-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
+.photo-actions .btn{min-height:36px;padding:5px 9px}
+#viewer{position:fixed;inset:0;background:rgba(3,12,11,.92);display:none;align-items:center;justify-content:center;padding:20px;z-index:50}
+#viewer img{max-width:100%;max-height:80vh;border-radius:12px}
+#viewer button{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;min-width:48px;min-height:48px;border:0;border-radius:50%;background:var(--orange);color:#0b2423;font-size:18px;font-weight:800;cursor:pointer}
+details{margin-top:14px;font-size:12px;color:var(--muted)}
+summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,18px);background:#123a36;border:1px solid var(--orange);color:#fff;padding:11px 16px;border-radius:12px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:20;max-width:90vw;box-shadow:var(--shadow)}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+footer{margin-top:18px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align:center}
+@media (max-width:420px){.wrap{padding:12px 10px 36px}.card{padding:12px}.steps{font-size:11.5px;gap:6px}.steps li{padding:7px 4px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="logo"><img id="brandLogo" src="__ZAOLING_LOGO_DATA_URI__" alt="灶灵 ZaoLing"></div>
+      <div>
+        <h1>灶灵 ZaoLing <span>手机补拍</span></h1>
+        <p>拍冰箱 / 橱柜，传回灶灵记进食材本</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="card phone-card" aria-label="拍照入本 · 手机补拍上传">
+    <div class="hd-row">
+      <h2>家里的食材本 <small id="stBadge"></small></h2>
+      <p class="status-main" id="st">读取中…</p>
+      <p class="status-sub" id="ev">正在读取上传状态…</p>
+    </div>
+    <ol class="steps" aria-label="补拍步骤">
+      <li id="s1" class="on"><b>1</b>拍一张</li>
+      <li id="s2"><b>2</b>传给灶灵</li>
+      <li id="s3"><b>3</b>回屏收下</li>
+    </ol>
+    <p class="tip">拍冰箱或橱柜里面：开门拍整层，避开反光和手指。传好后回到灶灵屏幕点「收补图」，我就把照片记进今天的食材本。</p>
+    <input id="f" type="file" accept="image/*" capture="environment" onchange="pick(this)">
+    <label for="f" class="shot" id="shot">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.2-1.6h6.6L16.5 6h2A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.3"/></svg>
+      <span class="t" id="shotTitle">拍照 / 选择照片</span>
+      <span class="s">拍冰箱 / 橱柜，传给灶灵</span>
+    </label>
+    <div id="prevWrap">
+      <img id="prev" alt="待上传照片预览">
+      <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
+      <button type="button" class="mini" onclick="resetShot()">重选</button>
+    </div>
+    <button id="b" class="btn primary cap-upload" onclick="up()" disabled>上传照片</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+    <div id="done" role="status">
+      <div class="hd">✓ 收到啦，谢谢你</div>
+      <p>回到灶灵屏幕点「收补图」，我就把照片记进今天的食材本。</p>
+      <button type="button" id="again" onclick="resetShot()">再选一张（冰箱 / 橱柜）</button>
+    </div>
+    <div id="waitWrap" style="display:none">
+      <p class="wait-cap">这些已经收到啦，等灶灵点「收补图」就记进食材本（可看详情 / 删除）：</p>
+      <div id="waitRows"></div>
+    </div>
+    <div id="photoDetail" class="photo-detail" hidden></div>
+  </main>
+
+  <section class="phone-section" aria-label="照片记录">
+    <h3>已经记进食材本的照片 <small>最近 30 张 · 可查看详情 / 删除</small></h3>
+    <div id="hist"><p class="cap-empty">加载中…</p></div>
+    <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
+  </section>
+  <footer>灶灵 ZaoLing · 手机补拍独立页 · 与管理台同一套鉴权、品牌与上传界面</footer>
+</div>
+<div id="viewer" onclick="if(event.target===this)closeView()">
+  <button type="button" aria-label="关闭大图" onclick="closeView()">✕</button>
+  <img id="viewerImg" alt="照片大图">
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script>
+const S = {photoinbox:null, photoDetail:null};
+function token(){ return new URLSearchParams(location.search).get('token') || ''; }
+function apiUrl(path){
+  const u = new URL(path, location.origin);
+  const t = token(); if(t) u.searchParams.set('token', t);
+  return u.toString();
+}
+function esc(v){
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg){
+  const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(window.__toastT); window.__toastT = setTimeout(()=>el.classList.remove('show'), 2600);
+}
+let photoChosen=null, photoPreviewUrl=null, photoPickSeq=0;
+const PHOTO_MAX_EDGE=1600, PHOTO_COMPRESS_OVER=2500000, PHOTO_LIMIT=12000000;
+function capEl(id){ return document.getElementById(id); }
+function photoHeaders(){
+  const h = {}; const t = token(); if(t) h['X-Console-Token'] = t; return h;
+}
+function photoFetch(path, opts){
+  const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const to = ctl ? setTimeout(() => { try{ ctl.abort(); }catch(e){} }, 6000) : null;
+  const init = Object.assign({}, opts || {}, {headers: Object.assign({}, (opts && opts.headers) || {}, photoHeaders())});
+  if(ctl) init.signal = ctl.signal;
+  return fetch(apiUrl(path), init).finally(() => { if(to) clearTimeout(to); });
+}
+function capShow(t,c){ const m=capEl('msg'); if(!m) return; m.textContent=t; m.className=c||''; }
+function fmtSize(n){
+  if(!n) return '';
+  if(n<1024) return n+' B';
+  if(n<1048576) return Math.round(n/1024)+' KB';
+  return (n/1048576).toFixed(1)+' MB';
+}
+function fmtPhotoTime(ts){
+  if(!ts) return '时间未知';
+  const d = new Date(ts*1000); if(isNaN(d.getTime())) return '时间未知';
+  const hm = ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+  if(d.toDateString()===new Date().toDateString()) return '今天 '+hm;
+  return (d.getMonth()+1)+'月'+d.getDate()+'日 '+hm;
+}
+function photoCompress(file){
+  return new Promise((resolve,reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try{
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if(!w || !h){ reject(new Error('empty')); return; }
+        const sc = Math.min(1, PHOTO_MAX_EDGE / Math.max(w,h));
+        const cw = Math.max(1, Math.round(w*sc)), ch = Math.max(1, Math.round(h*sc));
+        const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+        const ctx = cv.getContext('2d'); if(!ctx){ reject(new Error('no ctx')); return; }
+        ctx.fillStyle = '#fff'; ctx.fillRect(0,0,cw,ch);
+        ctx.drawImage(img,0,0,cw,ch);
+        cv.toBlob(blob => {
+          if(!blob){ reject(new Error('no blob')); return; }
+          const nm = String(file.name || 'photo').replace(/[.][^.]+$/,'') + '.jpg';
+          resolve(new File([blob], nm, {type:'image/jpeg', lastModified:Date.now()}));
+        }, 'image/jpeg', 0.82);
+      }catch(e){ reject(e); }
+    };
+    img.onerror = () => reject(new Error('decode'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function preparePhotoShot(f, seq){
+  let use = f;
+  try{
+    if(f.size > PHOTO_COMPRESS_OVER){
+      const small = await photoCompress(f);
+      if(small && small.size < f.size && small.size <= PHOTO_LIMIT) use = small;
+    }
+  }catch(e){}
+  if(seq !== photoPickSeq || !photoChosen) return;
+  if(use !== f){
+    photoChosen = use;
+    if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} }
+    photoPreviewUrl = URL.createObjectURL(use);
+    capEl('prev').src = photoPreviewUrl;
+    capEl('fname').textContent = use.name;
+    capEl('fsize').textContent = '已优化 ' + fmtSize(use.size) + '（原 ' + fmtSize(f.size) + '）· 待上传';
+  }
+  if(use.size > PHOTO_LIMIT){
+    capEl('b').disabled = true;
+    capShow('这张照片超过 12MB，自动压缩未成功，请重拍或换小点的图','err'); return;
+  }
+  capEl('b').disabled = false;
+  capShow(use !== f ? ('已压缩到 ' + fmtSize(use.size) + '，点「上传照片」') : '已选好照片，点「上传照片」','');
+}
+function setPhotoStep(n){
+  ['s1','s2','s3'].forEach((id,i) => {
+    const el = capEl(id); if(!el) return;
+    el.className = (i+1 < n) ? 'done' : ((i+1 === n) ? 'on' : '');
+  });
+}
+function pick(input){
+  const f = input.files && input.files[0]; if(!f) return;
+  const seq = ++photoPickSeq;
+  photoChosen = f;
+  if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} }
+  photoPreviewUrl = URL.createObjectURL(f);
+  capEl('prev').src = photoPreviewUrl;
+  capEl('fname').textContent = f.name || '照片';
+  capEl('fsize').textContent = (f.type || '图片') + ' · ' + fmtSize(f.size) + ' · 处理中…';
+  capEl('prevWrap').style.display = 'flex';
+  capEl('done').style.display = 'none';
+  capEl('shot').style.display = 'none';
+  capEl('b').style.display = 'block';
+  capEl('b').disabled = true;
+  capEl('b').textContent = '上传照片';
+  setPhotoStep(2);
+  capShow(f.size > PHOTO_COMPRESS_OVER ? '正在压缩大图，稍等…' : '正在检查照片…','');
+  preparePhotoShot(f, seq);
+}
+function resetShot(){
+  const inp = capEl('f'); try{ inp.value = ''; }catch(e){}
+  photoPickSeq++; photoChosen = null;
+  if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} photoPreviewUrl = null; }
+  capEl('prevWrap').style.display = 'none';
+  try{ capEl('prev').removeAttribute('src'); }catch(e){}
+  capEl('shot').style.display = 'flex';
+  capEl('b').style.display = 'block';
+  capEl('b').disabled = true;
+  capEl('b').textContent = '上传照片';
+  capEl('done').style.display = 'none';
+  setPhotoStep(1); capShow('','');
+  const p = document.querySelector('.phone-card'); if(p){ try{ p.scrollIntoView({block:'start'}); }catch(e){} }
+}
+function imgSrcFor(photo){ return apiUrl('/api/photo/photo/' + encodeURIComponent(photo)); }
+function openView(src){ capEl('viewerImg').src = src; capEl('viewer').style.display = 'flex'; }
+function closeView(){ capEl('viewer').style.display = 'none'; try{ capEl('viewerImg').removeAttribute('src'); }catch(e){} }
+function hidePhotoDetail(){
+  S.photoDetail = null; const b = capEl('photoDetail'); if(b){ b.hidden = true; b.innerHTML = ''; }
+}
+function renderPending(rows){
+  const wrap = capEl('waitWrap'), box = capEl('waitRows'); if(!wrap || !box) return;
+  box.innerHTML = '';
+  (rows || []).forEach(x => {
+    if(!x || !(x.photo || x.name)) return;
+    box.appendChild(makePhotoRow(x, '待收'));
+  });
+  wrap.style.display = box.children.length ? 'block' : 'none';
+}
+function makePhotoRow(x, status){
+  const row = document.createElement('div'); row.className = 'hist-row';
+  const shows = x.photo || '';
+  if(shows){
+    const img = document.createElement('img'); img.loading = 'lazy'; img.alt = status === '待收' ? '等灶灵收下的照片' : '已并入照片';
+    img.src = imgSrcFor(shows);
+    img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
+    row.appendChild(img);
+  }else{
+    const ph = document.createElement('div'); ph.className = 'hist-ph'; ph.textContent = '无缩略图';
+    row.appendChild(ph);
+  }
+  const body = document.createElement('div'); body.className = 'hist-body';
+  const nm = String(x.name || x.photo || '照片').replace(/^[0-9a-f]{16}_/i,'');
+  const name = document.createElement('div'); name.className = 'hist-name'; name.textContent = nm;
+  body.appendChild(name);
+  const meta = document.createElement('div'); meta.className = 'hist-meta';
+  const when = document.createElement('span'); when.textContent = fmtPhotoTime(x.ts); meta.appendChild(when);
+  if(x.bytes) { const sz = document.createElement('span'); sz.textContent = fmtSize(x.bytes); meta.appendChild(sz); }
+  const pill = document.createElement('span'); pill.className = 'chip ' + (status === '待收' ? 'orange' : ''); pill.textContent = status;
+  meta.appendChild(pill); body.appendChild(meta);
+  const actions = document.createElement('div'); actions.className = 'hist-actions';
+  const actual = x.name || x.photo;
+  const bd = document.createElement('button'); bd.type='button'; bd.className='btn sm ghost'; bd.textContent='详情';
+  bd.onclick = () => showPhotoDetail(actual); actions.appendChild(bd);
+  if(shows){
+    const bv = document.createElement('button'); bv.type='button'; bv.className='btn sm ghost'; bv.textContent='大图';
+    bv.onclick = () => openView(imgSrcFor(shows)); actions.appendChild(bv);
+  }
+  const br = document.createElement('button'); br.type='button'; br.className='btn sm danger'; br.textContent='删除';
+  br.onclick = () => deletePhoto(actual); actions.appendChild(br);
+  body.appendChild(actions);
+  row.appendChild(body);
+  return row;
+}
+function loadPhotoStatus(){
+  photoFetch('/api/photo/status')
+    .then(r => { if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => {
+      S.photoinbox = j;
+      const waiting = Number((j.waiting !== undefined ? j.waiting : j.pending) || 0);
+      const pending = waiting, merged = Number(j.merged || j.consumed || 0);
+      const req = Number(j.upload_requests || 0), rec = Number(j.received || 0);
+      const dup = Number(j.duplicates || 0), rej = Number(j.rejected || 0);
+      const st = capEl('st'), ev = capEl('ev'), badge = capEl('stBadge');
+      if(pending > 0){
+        st.textContent = '已收到 ' + pending + ' 张，等灶灵点「收补图」';
+        ev.textContent = '回到灶灵屏幕点「收补图」，我就把这些照片记进食材本。';
+        badge.textContent = '待收 ' + pending + ' 张';
+        renderPending(j.waiting_rows || []);
+      }else if(merged > 0){
+        st.textContent = '已记进食材本 ' + merged + ' 张';
+        ev.textContent = '灶灵已经记下这些食材啦，下一顿缺什么再拍给我。';
+        badge.textContent = '已同步';
+        renderPending([]);
+      }else{
+        st.textContent = '食材本里还没有新照片';
+        ev.textContent = '拍一张冰箱或橱柜里面的照片，传回来再回灶灵屏幕点「收补图」。';
+        badge.textContent = '';
+        renderPending([]);
+      }
+      if(rej > 0) ev.textContent += ' 有 ' + rej + ' 张没认出来，展开下面的技术计数看原因。';
+      capEl('raw').textContent = '请求 ' + req + ' · 收到 ' + rec + ' · 重复 ' + dup + ' · 拒绝 ' + rej + ' · 合并 ' + merged;
+    })
+    .catch(() => {
+      capEl('st').textContent = '暂时没读到状态，不影响你传照片';
+      capEl('ev').textContent = '传好后回灶灵屏幕点「收补图」就行。';
+      capEl('stBadge').textContent = '';
+      renderPending([]);
+    });
+}
+function loadPhotoHistory(){
+  photoFetch('/api/photo/history')
+    .then(r => { if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => {
+      const h = capEl('hist'); h.innerHTML = '';
+      const rows = Array.isArray(j.rows) ? j.rows : [];
+      if(!rows.length){
+        const p = document.createElement('p'); p.className = 'cap-empty';
+        p.textContent = '食材本里还没有照片'; h.appendChild(p); return;
+      }
+      rows.forEach(x => h.appendChild(makePhotoRow(x, '已并入')));
+    })
+    .catch(() => {
+      const h = capEl('hist'); h.innerHTML = '';
+      const p = document.createElement('p'); p.className = 'cap-empty';
+      p.textContent = '历史读取失败，不影响上传'; h.appendChild(p);
+    });
+}
+async function showPhotoDetail(name){
+  try{
+    const r = await photoFetch('/api/photo/detail?name=' + encodeURIComponent(name));
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    S.photoDetail = d.name || name;
+    const box = capEl('photoDetail'); if(!box) return;
+    box.hidden = false; box.innerHTML = '';
+    const img = document.createElement('img'); img.alt = '照片详情大图';
+    img.src = imgSrcFor(d.name || name); img.onclick = () => openView(img.src);
+    box.appendChild(img);
+    const info = document.createElement('div');
+    info.innerHTML = '<b>' + esc(d.name || name) + '</b><br>状态：' + (d.merged ? '已并入食材本' : '待收（等灶灵点「收补图」）') +
+      ' · 大小：' + esc(fmtSize(d.bytes || 0)) + '<br>时间：' + esc(fmtPhotoTime(d.ts)) +
+      '<br>SHA-256：<code style="word-break:break-all">' + esc(d.sha256 || '') + '</code>';
+    box.appendChild(info);
+    const actions = document.createElement('div'); actions.className = 'photo-actions';
+    const bv = document.createElement('button'); bv.type='button'; bv.className='btn sm primary'; bv.textContent='查看大图';
+    bv.onclick = () => openView(img.src); actions.appendChild(bv);
+    const bc = document.createElement('button'); bc.type='button'; bc.className='btn sm ghost'; bc.textContent='收起';
+    bc.onclick = hidePhotoDetail; actions.appendChild(bc);
+    const bd = document.createElement('button'); bd.type='button'; bd.className='btn sm danger'; bd.textContent='删除这张照片';
+    bd.onclick = () => deletePhoto(d.name || name); actions.appendChild(bd);
+    box.appendChild(actions);
+    try{ box.scrollIntoView({block:'nearest'}); }catch(e){}
+  }catch(err){ toast('照片详情读取失败：' + err.message); }
+}
+async function deletePhoto(name){
+  try{
+    const r = await photoFetch('/api/photo/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})});
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
+    toast('已删除照片');
+    if(S.photoDetail === name) hidePhotoDetail();
+    loadPhotoStatus(); loadPhotoHistory();
+  }catch(err){ toast('删除失败：' + err.message); }
+}
+async function up(){
+  const inp = capEl('f');
+  const f = photoChosen || (inp && inp.files && inp.files[0]);
+  if(!f){ capShow('先选一张照片','err'); return; }
+  if(f.size > PHOTO_LIMIT){
+    capShow('照片太大（超过 12MB），自动压缩未成功，请换张小点的或重拍','err'); return;
+  }
+  photoChosen = f;
+  const b = capEl('b'); b.disabled = true; b.textContent = '上传中…'; capShow('上传中…','');
+  try{
+    const buf = await f.arrayBuffer();
+    const hdr = Object.assign({'Content-Type': f.type || 'application/octet-stream'}, photoHeaders());
+    const r = await fetch(apiUrl('/api/photo/upload?name=' + encodeURIComponent(f.name || 'fridge.jpg')),
+      {method:'POST', headers:hdr, body:buf});
+    const j = await r.json();
+    if(j.ok){
+      capShow(j.duplicate ? '这张已经收到啦，回灶灵屏幕点「收补图」' : '上传成功，回灶灵屏幕点「收补图」','ok');
+      setPhotoStep(3);
+      capEl('done').style.display = 'block';
+      capEl('shot').style.display = 'none';
+      capEl('b').style.display = 'none';
+      capEl('fsize').textContent = '已传好 · 回灶灵屏幕点「收补图」';
+      loadPhotoStatus(); loadPhotoHistory();
+    }else{
+      capEl('b').style.display = 'block';
+      capEl('b').textContent = '重新上传';
+      capShow('上传失败：' + (j.message || j.reason || '未知'),'err');
+    }
+  }catch(e){
+    capEl('b').style.display = 'block';
+    capEl('b').textContent = '重新上传';
+    capShow('上传出错：' + e,'err');
+  }finally{
+    b.disabled = !(photoChosen || (inp && inp.files && inp.files[0]));
+  }
+}
+document.addEventListener('keydown', e => { if(e.key === 'Escape') closeView(); });
+const _fav = document.getElementById('favicon');
+const _logoImg = document.getElementById('brandLogo');
+if(_fav && _logoImg) _fav.href = _logoImg.src;
+loadPhotoStatus();
+loadPhotoHistory();
+setInterval(loadPhotoStatus, 6000);
+setInterval(loadPhotoHistory, 6000);
 </script>
 </body>
 </html>
@@ -2414,7 +2880,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(split.query)
         first = lambda k: (q.get(k) or [""])[0]
         try:
-            if path in ("/", "/index.html", "/capture", "/capture/"):
+            if path in ("/capture", "/capture/"):
+                self._send(200, CAPTURE_PHONE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            elif path in ("/", "/index.html"):
                 self._send(200, PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif path == "/api/photo/status":
                 self._json(200, {"ok": True, **self._photo_status()})

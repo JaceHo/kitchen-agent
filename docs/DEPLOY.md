@@ -18,7 +18,7 @@
 
 板端手机/电脑统一入口（实测）：
 - 统一管理台：`http://192.168.31.186:8770/`
-- 手机补拍直达（同站点、无独立 token）：`http://192.168.31.186:8770/capture`
+- 手机补拍独立页（同站点同服务、无独立 token）：`http://192.168.31.186:8770/capture`
 - 旧 8765 独立补拍服务已退役；历史照片仍在 `/maixapp/zaoling/data/photo_inbox`，由统一站直接读写。
 
 > 旧的 `./scripts/deploy_qa.sh --apply` 已改为委托本脚本（不再只同步仓库）。
@@ -196,7 +196,7 @@ cd ~/code/zaoling
 # --lan 手机才访问得到；--token 可选，设了则整站（管理台 + /capture + /api/photo/*）统一校验
 python3 scripts/console.py --lan --port 8770 --data-dir data
 # 手机/电脑统一入口：http://<跑服务那台机器的局域网IP>:8770/
-# 手机补拍直达（同一页面、同一端口）：http://<跑服务那台机器的局域网IP>:8770/capture
+# 手机补拍独立页（同一端口/同服务，不在管理台页内）：http://<跑服务那台机器的局域网IP>:8770/capture
 # 页面里「拍冰箱 / 橱柜」→「上传照片」→ 看到"上传成功"即可回灶灵屏幕点「收补图」
 ```
 统一站把「拍照入本」收进 `kitchen/console.py` 的「菜谱与食材 → 家里的食材本」管理区（不再单独占 Tab），JS 把图片 raw POST 到 `POST /api/photo/upload?name=...`（兼容 `/upload` 别名），

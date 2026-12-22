@@ -140,7 +140,7 @@ python3 scripts/board_preflight.py                    # 板到当天 preflight �
 
 ```bash
 ./scripts/deploy_zaoling.sh --apply
-# 手机/电脑统一入口：http://192.168.31.186:8770/ · 手机补拍直达（同站点）：http://192.168.31.186:8770/capture
+# 手机/电脑统一服务：http://192.168.31.186:8770/（管理台） · 独立手机补拍页：http://192.168.31.186:8770/capture
 ```
 
 板端（真机 qa 冒烟）：

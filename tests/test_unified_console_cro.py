@@ -77,24 +77,27 @@ def _jpeg_bytes(color=(180, 90, 40), size=(64, 48)) -> bytes:
     return buf.getvalue()
 
 
-def test_unified_single_page_capture_ipa_and_brand_harmony(tmp_path):
+def test_unified_admin_and_independent_phone_capture_page(tmp_path):
     srv = _Server(tmp_path, now_fn=lambda: 1766380000.0)
     try:
         st, _, root_body = srv.get("/")
         html = root_body.decode("utf-8")
         assert st == 200
         st, _, cap_body = srv.get("/capture")
-        assert st == 200 and cap_body == root_body  # 同一份单文件页面，不是第二套站点
+        assert st == 200
+        cap_html = cap_body.decode("utf-8")
+        assert cap_body != root_body  # 手机补拍是独立页面，不再是管理台 HTML
 
-        # 品牌与单入口：深青 + 暖橙，真实 logo，一个页头
+        # 管理台品牌与单入口；页头不再放手机补拍按钮
         assert "<title>灶灵 ZaoLing · 家庭站</title>" in html
         assert 'class="logo"><img id="brandLogo" src="data:image/png;base64,' in html
         assert "<h1>灶灵 ZaoLing <span>家庭站</span></h1>" in html
         assert "管理台 + 手机补拍 · 同一个入口" in html
-        assert 'id="quickCapture" href="/capture"' in html
-        assert "8765" not in html  # 页面不再指向第二个端口/第二套链接
+        assert 'id="quickCapture"' not in html and "📷 手机补拍" not in html
+        assert "手机补拍是独立页面" in html
+        assert "8765" not in html
 
-        # IA：5 个任务入口；「拍照入本」不再单独占 Tab，归到「菜谱与食材」里的家里的食材本
+        # IA：5 个任务入口；「拍照入本」不占 Tab，归到「菜谱与食材 → 家里的食材本」
         tabs = re.findall(r'<button class="tab-btn[^"]*" data-tab="([^"]+)"[^>]*>([^<]+)</button>', html)
         assert tabs == [
             ("dashboard", "今日看板"),
@@ -103,48 +106,58 @@ def test_unified_single_page_capture_ipa_and_brand_harmony(tmp_path):
             ("notify", "通知与硬件"),
             ("sim", "模拟灶灵"),
         ]
-        assert 'data-tab="capture"' not in html
-        assert 'id="tab-capture"' not in html
+        assert 'data-tab="capture"' not in html and 'id="tab-capture"' not in html
         assert 'id="pantryPanel"' in html and 'id="tab-recipes"' in html
         recipes_part = html[html.index('id="tab-recipes"'):html.index('id="tab-notify"')]
-        for needle in ("家里的食材本", "拍照入本", "pantryList", "pantryInput", "pantrySuggest", "photoDetail"):
+        for needle in ("家里的食材本", "拍照入本 · 电脑端导入", "pantryList", "pantryInput", "pantrySuggest",
+                       "photoDetail", 'id="captureLink"', "复制手机上传链接", "刷新"):
             assert needle in recipes_part, needle
-        # 深链 /capture 仍打开同一页，但落到「菜谱与食材」并聚焦家里的食材本
-        assert "function initialTab()" in html and "if(p === '/capture') return 'recipes';" in html
-        assert "function focusPantry(" in html and "focusPantry(true)" in html
-        assert "history.replaceState(null, '', tabUrl(name))" in html
-        assert "_quickCap.href = captureUrl()" in html
+        # 管理台保留同源上传/食材本管理 + 指向独立手机页的链接
+        assert 'id="captureLink" href="/capture"' in html
         assert "copyCaptureLink" in html and "captureUrl()" in html
-        assert "/capture" in html and "'/capture'" in html
-
-        # 统一站鉴权/同源 API + PC/手机管理能力（食材本 CRUD、照片详情/删除、常见食材点选）
-        assert 'type="file" accept="image/*" capture="environment"' in html
+        assert "_capLink.href = captureUrl()" in html
+        assert "8765" not in html
         assert "/api/photo/upload" in html and "/api/photo/status" in html
         assert "/api/photo/history" in html and "/api/photo/photo/" in html
         assert "/api/photo/detail" in html and "/api/photo/delete" in html
         assert "/api/pantry" in html and "/api/pantry/items" in html
         assert "/api/pantry/update" in html and "/api/pantry/remove" in html
         for phrase in (
-            "同一个地址，不用另开端口或口令",
-            "家里的食材本",
             "回到灶灵屏幕点「收补图」",
             "再选一张（冰箱 / 橱柜）",
             "已经记进食材本的照片",
             "技术计数（排障用）",
             "加入食材本",
-            "复制手机上传链接",
         ):
             assert phrase in html, phrase
         assert "X-Console-Token" in html
         assert "eval(" not in html
         assert "<script src=" not in html and "cdn." not in html.lower()
-
-        # CRO 触及：主 CTA 层级、空数据下一步、触控热区（≥44px）与 aria
         assert "先拍一张补食材" in html and "去模拟灶灵体验" in html
         assert ".tab-btn{min-height:44px}" in html
-        assert 'aria-label="打开手机补拍页"' in html
-        assert 'aria-selected="true"' in html
+        assert 'role="tab"' in html and 'aria-selected="true"' in html
         assert "aria-label=\"家里的食材本管理\"" in html
+
+        # 手机补拍独立页：同品牌、同上传界面语言、同源 API，但不含管理台导航/看板/食材本管理
+        assert "<title>灶灵 ZaoLing · 手机补拍</title>" in cap_html
+        assert 'class="logo"><img id="brandLogo" src="data:image/png;base64,' in cap_html
+        assert "<h1>灶灵 ZaoLing <span>手机补拍</span></h1>" in cap_html
+        assert 'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"' in cap_html
+        assert "max-width:600px" in cap_html
+        for absent in ("tab-btn", 'role="tablist"', 'id="tab-recipes"', 'id="pantryPanel"',
+                       'id="pantryInput"', 'id="pantryList"', "今日看板", "菜谱与食材", "模拟灶灵"):
+            assert absent not in cap_html, absent
+        for needle in ("家里的食材本", "type=\"file\" accept=\"image/*\" capture=\"environment\"",
+                       "class=\"steps\"", 'class="shot"', "cap-upload", "prevWrap", "done",
+                       "waitRows", "photoDetail", "已经记进食材本的照片", "技术计数（排障用）",
+                       "/api/photo/upload", "/api/photo/status", "/api/photo/history",
+                       "/api/photo/detail", "/api/photo/delete", "/api/photo/photo/",
+                       "X-Console-Token", "回到灶灵屏幕点「收补图」"):
+            assert needle in cap_html, needle
+        assert "copyCaptureLink" not in cap_html and "captureLink" not in cap_html
+        assert "eval(" not in cap_html
+        assert "<script src=" not in cap_html and "cdn." not in cap_html.lower()
+        assert "8765" not in cap_html
     finally:
         srv.close()
 
@@ -220,7 +233,7 @@ def test_unified_site_token_covers_pages_photo_and_upload(tmp_path):
 
         # 统一令牌可用：URL ?token= 或 X-Console-Token，页面/补拍 API/上传全通
         st, _, body = srv.get("/capture?token=s3cret")
-        assert st == 200 and "拍照入本" in body.decode("utf-8")
+        assert st == 200 and "手机补拍" in body.decode("utf-8")
         st, _, body = srv.get("/api/photo/status?token=s3cret")
         assert st == 200 and json.loads(body)["ok"] is True
 
