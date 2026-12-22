@@ -43,6 +43,22 @@
 - `board_offline_failure.json`：真实厨房 MAP 不可达 → `risk=unknown`（不假报 safe），两目标「判定失败转人工」（`未知`）执行 `screen_alert+manual_confirm`，local_yolo 补 `person_present=false`，链 2 条 ok。
 - `board_p0_p1_evidence.json`：以上真实厨房证据汇总与链校验（ok）。
 
+## 3.1 闲时省电/快速唤醒（2026-12-22 真板）
+
+条件：松果CAM `maixcam2-943c`，停 launcher 独占后真实 `Display/Touchscreen/RealtimeCamera`；巡检判定用固定 safe 假分析隔离模型耗时；两轮完整 `dim→sleep→wake`（触摸、语音队列“巡检”各一轮）。原始 `data/board_power_test.json`；脚本 `scripts/board_power_bench.py`；设计见 `docs/POWER-SLEEP.md`。
+
+| 指标 | 实测 | 说明 |
+|---|---|---|
+| 背光硬件回读 | `active 49.47 → dim 24.21 → sleep 0.0 → wake 49.47` | 两轮一致；`Display.get_backlight/set_backlight` |
+| 唤醒后预览帧恢复 | 触摸 **156ms** / 语音 **267ms** | 触发唤醒→`RealtimeCamera` 发布下一帧（640×480） |
+| 唤醒埋点 `wake_ms` | 0ms（取整） | 同步背光+重绘耗时亚毫秒 |
+| 预览帧率（相机 seq） | active 均值 **4.66fps** → eco **1.06fps** | 发布间隔 0.25s→1.0s；读帧 sleep 0.02s→0.12s；不重开相机 |
+| CPU 忙占比（`/proc/stat`） | active 均值 **32.94%** → sleep **20.03%** | 短窗口样本（3/8 个）；不是整机瓦数 |
+| 唤醒路径 | `power_wake reason=touch`、`reason=voice` + `voice_mode_switch` | `cycles=2`、`timed_out=false`、约 7.8s |
+| 安全约束 | 休眠仅 `risk=safe` 且无未确认告警；告警/失败/unknown/计时/交互强制 active | 单测 `tests/test_power_sleep.py` |
+
+边界：无 USB 功率计（不写“省 X 瓦”）；未做 24h 长稳与真实厨房噪声下唤醒率；真机 bench 未走真实 VLM；辅助灯硬件存在（pin B25，默认关）关/恢复仅单测覆盖。
+
 ## 4. MiniCPM-o 板端实测（qa profile，2026-12-21）
 
 条件：松果CAM `maixcam2-943c`（aarch64）；真实 `RealtimeCamera` 帧（约 42KB/帧）；板端 `AudioIO`（AEC subband、mic_duck=0.2）；
@@ -86,6 +102,8 @@
 | 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（已有真实厨房 2 目标单轮 + 早前屏幕帧样本；观察到结构化漂移与高置信线缆告警；样本不足统计均值/unknown 率） |
 | 真实厨房 MAP 误报/unknown 率 | 真实厨房小样本 | **未统计**（灶台视角 1 轮 3 目标中水槽目标误报置物架瓶罐 1 次；仅小样本观察） |
 | 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环已在真板修复并验证（AEC locked/adapted、4s 静默无自触发）；**真人插话打断听感与真实厨房噪声仍未测** |
+| 闲时省电整机功耗（瓦/电流） | active/dim/sleep 各 10 分钟，USB 功率计 | **未测**（无功率计；只测了背光硬件值、预览帧率、`/proc/stat` CPU 忙占比） |
+| 闲时省电 24h 长稳/语音唤醒率 | 真实厨房常驻 | **未测**（真机 bench 约 7.8s，2 轮 dim/sleep/wake，巡检用固定 safe 假分析；`--idle-sleep-audio` 真机声学唤醒未测） |
 
 ## 6. 复现入口
 
@@ -93,4 +111,7 @@
 python3 scripts/review_packet.py --live   # 重新测 MAP 延迟并刷新 data/map_latency.json
 python3 scripts/board_preflight.py        # 板到当天采集 hostkind=board 设备证据
 python3 scripts/claims_lint.py            # 口径守卫
+# 真机闲时省电（需先停 launcher 独占显示；测完恢复）
+ssh camai 'systemctl stop launcher.service' && ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/board_power_bench.py --out /tmp/board_power_test.json' && ssh camai 'systemctl start launcher.service'
+pytest tests/test_power_sleep.py -q       # dev 省电状态机/主循环/相机 eco 单测
 ```

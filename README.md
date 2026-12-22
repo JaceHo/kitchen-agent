@@ -46,6 +46,14 @@
   → 按推荐备菜 → 分步语音 + 屏幕步骤卡 + 计时；可打断（下一步/重复/换菜/边做边问）
 ```
 
+## 闲时省电：安全不沉睡，操作秒唤醒
+
+板端默认 **30s 降亮（背光 25）/ 90s 熄屏（背光 0 + 停整屏重绘 + 相机预览降到 ~1fps + 关辅助灯）**；
+前提是最近巡检 `risk=safe` 且无未确认告警，任何 `unknown/warn/danger`、做菜计时、Omni、语音/TTS、相机识别中都保持唤醒。
+触摸、语音口令、巡检告警/失败、计时到点都会立即恢复背光并重绘（默认保留本地 SenseVoice 监听；可选 `--idle-sleep-audio` 更深省电）。
+
+真机实测（`data/board_power_test.json`，`scripts/board_power_bench.py`）：背光 `49.47 → 24.21 → 0 → 49.47` 硬件回读；触摸/语音唤醒后预览帧恢复 **156ms / 267ms**；预览约 `4.66fps → 1.06fps`；脚本负载下 CPU 忙占比均值 `32.94% → 20.03%`。**无功率计，不写瓦数**；设计与诚实边界见 `docs/POWER-SLEEP.md`。
+
 ## 模型分工（dev / qa / prod）
 
 | 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
@@ -79,6 +87,7 @@
 | `docs/DEMO-SCRIPT.md` | 唯一 3 分钟演示脚本 + 60–90 秒周冠军脚本 + 10 分钟体验路径 |
 | `docs/JUDGE-QUICKSTART.md` | 评委一页复现/验证入口 |
 | `docs/MODEL-CONTRIBUTION.md` | 模型贡献对照表（本地 vs 云端 vs 确定性逻辑） |
+| `docs/POWER-SLEEP.md` | 闲时休眠/省电/快速唤醒设计、真机实测与诚实边界 |
 
 ## 本地快速开始
 
@@ -86,7 +95,7 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 当前收集 1176 例（含真模型 e2e，需 :8081）
+pytest tests/ -q                                      # 当前收集 1221 例（含真模型 e2e，需 :8081）
 ./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
 python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md
@@ -126,4 +135,5 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
 - 手机端当前仅实现补拍/只读回看；手机远程确认（规划中，当前仅设备旁语音/触屏确认）（`PITCH.md` §3.1）；
 - 本地 MiniCPM-V 单样本延迟约 8.5s/帧，且偶发结构化漂移（已如实记录在 `EVAL.md`）；
+- 闲时省电尚无 USB 功率计瓦数/1 小时长稳；默认休眠保留 ASR 以支持语音唤醒（更深省电需 `--idle-sleep-audio`，仅触摸唤醒）；真机基准的巡检判定用固定 safe 假分析隔离模型耗时（见 `POWER-SLEEP.md`）；
 - 安全线只做辅助留痕，不能替代燃气报警器与法定检查。

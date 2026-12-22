@@ -8,7 +8,8 @@
 - 板端本地：相机/640×480 触屏/麦/扬声器、SenseVoice ASR、YOLO11 Pose 人在场旁证、状态机、帧差预筛、事件哈希链；
 - 视觉语义：qa 默认官方 MAP `MiniCPM-V-4.7-1B`；可切换 **LAN 本地 MiniCPM-V 4.6**（`docs/LOCAL-MODEL.md`）；
 - 实时问答：MAP `MiniCPM-o 4.5 Realtime`（板端）或本地 `MiniCPM-o 4.5 GGUF`（dev）；
-- 断网：unknown 转人工 + 本地提示音/缓存 + 状态机继续计时（不假报 safe）。
+- 断网：unknown 转人工 + 本地提示音/缓存 + 状态机继续计时（不假报 safe）；
+- 闲时省电：默认 30s 降亮 / 90s 熄屏，安全巡检与语音唤醒保持；触摸/语音/告警秒级恢复（`docs/POWER-SLEEP.md`）。
 
 ## 2. 5 分钟复现（Mac dev，无需板）
 
@@ -43,7 +44,8 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 | 本地 MiniCPM 贡献 | `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json`、`docs/LOCAL-MODEL.md` |
 | 预筛降本 | `data/board_prefilter_bench.json`：真实厨房静态 4轮×3 目标 → 12→5（58.3%）；`kitchen_real_prefilter_stove_view.json`：12→3（75.0%） |
 | 断网失败路径 | `data/board_offline_failure.json`：真实厨房 URLError → risk=unknown + `screen_alert+manual_confirm` + local_yolo 补字段 + chain ok |
-| 全量测试 | `pytest tests/ -q`（当前收集 1176 例） |
+| 闲时省电 | `data/board_power_test.json`：背光 49.47→24.21→0→49.47，触摸/语音唤醒预览恢复 156/267ms，CPU 忙占比 32.94%→20.03%（无功率计，不写瓦数）；`tests/test_power_sleep.py` |
+| 全量测试 | `pytest tests/ -q`（当前收集 1221 例） |
 | 口径守卫 | `scripts/claims_lint.py` + `docs/REVIEW-PACKET.md` |
 | 演示脚本 | `docs/DEMO-SCRIPT.md`（唯一 3 分钟版；手机远程确认标为规划中） |
 
