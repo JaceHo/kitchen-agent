@@ -1,11 +1,11 @@
 id: kitchen_agent
-name: KitchenAgent
-name[zh]: KitchenAgent 厨房助手
-version: 0.2.0
+name: ZaoLing
+name[zh]: 灶灵
+version: 0.2.1
 icon: icon.png
-author: Jace / KitchenAgent
-desc: Multi-skill kitchen agent - stove safety sentinel and cooking copilot (MiniCPM-V + MAP)
-desc[zh]: 厨房多技能智能体：灶台安全哨兵 + 今晚吃什么料理助手
+author: Jace / ZaoLing
+desc: "ZaoLing - dual-skill kitchen agent: stove safety sentinel and cooking copilot (MiniCPM-V + MAP)"
+desc[zh]: "厨房双技能智能体：灶台安全哨兵 + 今晚吃什么料理助手"
 files:
   - app.yaml
   - main.py

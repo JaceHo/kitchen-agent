@@ -1,9 +1,9 @@
-# 提交速查一页纸（R6 · 申请问卷可直接粘贴）
+# 提交速查一页纸（R7 · 申请问卷可直接粘贴）
 
-> 2026-12-21 版；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 158 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
+> 2026-12-22 版（品牌更新为 灶灵 ZaoLing）；数字均可复算（`pytest --collect-only -q` 取当前用例数；`scripts/coverage_report.py` = total 158 / pool 82 covered 82 ratio 1.0、高频 20 样全 ≥2 道）。
 
 ## 项目名称
-**松果厨房助手 KitchenAgent —— 一个身体，多种技能的厨房助手**
+**灶灵 ZaoLing —— 一块板，两个专家：离家替你盯灶台，回家教你开小灶**
 
 ## 一句话
 别人在检查灶台，我们在替全家盯着灶台、顺手教你做菜：同一块松果CAM，双模式时序状态机做无人值守灶台盯防，确定性检索+语音做「今晚吃什么」料理教学。

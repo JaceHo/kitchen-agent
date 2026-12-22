@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KitchenAgent 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）—— 按 CRO 审计重构。
+"""灶灵 ZaoLing · 松果CAM 触屏 UI（640×480 横屏，2.4" 屏）—— 按 CRO 审计重构。
 
 页面（顶栏分段 Tab：巡检 / 菜谱 / 记录；退出二次确认防误触）：
 - 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
@@ -36,6 +36,7 @@ from typing import Callable
 from . import agent_harness
 from . import audit_log as audit_mod
 from . import board
+from . import brand
 from . import camera as camera_mod
 from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, relation_index, social
 from . import experience_memory
@@ -1203,7 +1204,7 @@ class KitchenUI:
                           "结束实时问答", DANGER, FG, scale=0.95)
 
     def _render_patrol(self, c, image, w, h):
-        self._draw_topbar(c, image, "厨房看护")
+        self._draw_topbar(c, image, brand.BRAND_NAME)
         top = 58
         btn_y = h - 98
         band_y = btn_y - 40

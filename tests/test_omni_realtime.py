@@ -223,8 +223,8 @@ def test_build_system_prompt_contains_context_and_action_boundary():
     assert "西红柿、鸡蛋" in prompt
     assert "不能直接控制灶台" in prompt and "安全风险" in prompt
     # 脏上下文不炸
-    assert "松果CAM厨房助手" in omni_realtime.build_system_prompt({"ingredients": "oops"})
-    assert "松果CAM厨房助手" in omni_realtime.build_system_prompt(None)
+    assert "你是灶灵的实时语音伙伴" in omni_realtime.build_system_prompt({"ingredients": "oops"})
+    assert "你是灶灵的实时语音伙伴" in omni_realtime.build_system_prompt(None)
 
 
 def test_realtime_session_state_machine_and_validation():

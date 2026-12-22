@@ -125,7 +125,7 @@ def make_sinks(args) -> dict:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="松果CAM 板端 KitchenAgent 巡检入口")
+    ap = argparse.ArgumentParser(description="松果CAM 板端 灶灵 ZaoLing 巡检入口")
     ap.add_argument("--env-file", default="", help="KEY=VALUE env 文件（如 /root/.config/kitchen-agent/map.env）")
     ap.add_argument("--mode", choices=["home", "away"], default="home")
     ap.add_argument("--rounds", type=int, default=1, help="0 = 无限循环（板上常驻）")
@@ -375,7 +375,7 @@ def _run(args) -> int:
                 rec = box.request(reason, dishes=dishes)
                 if push_sink:
                     try:
-                        push_sink(f"松果厨房助手：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
+                        push_sink(f"灶灵：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
                     except Exception as e:  # noqa: BLE001 — 推送失败不能让请求变失败
                         print(f"[kitchen] 补图推送失败：{type(e).__name__}: {e}",
                               file=sys.stderr)

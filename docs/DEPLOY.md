@@ -97,7 +97,7 @@ KITCHEN_ENV=qa python3 scripts/board_run.py \
 App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻巡检（默认 20s/轮，
 状态存 `data/board_state.json`，报告写 `data/board_last_report.json`）。
 
-### 6.1 触屏 UI（launcher 打开 KitchenAgent 后）
+### 6.1 触屏 UI（launcher 打开 灶灵 ZaoLing 后）
 
 - 屏幕实测 **640×480 横屏**（`display.width()/height()`），界面用离屏 `image.Image` 画布
   渲染后 `disp.show(canvas)`：左实拍预览（4:3，最近一轮帧）、右上风险卡（风险/模式/摘要）、

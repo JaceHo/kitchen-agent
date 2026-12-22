@@ -982,7 +982,8 @@ def main(argv: list[str] | None = None) -> int:
             out = Path(args.out).expanduser() if args.out else (
                 Path(tempfile.gettempdir()) / "kitchen_local_tts_selftest.wav")
             t0 = time.time()
-            wav = synthesize_speech_local("你好，松果厨房助手本地语音就绪。",
+            from . import brand
+            wav = synthesize_speech_local(f"你好，{brand.BRAND_NAME}本地语音就绪。",
                                           out, cfg=cfg)
             result["tts"] = {"ok": Path(wav).stat().st_size > 44,
                              "wav": wav, "sec": round(time.time() - t0, 2)}

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from . import settings
+from . import brand, settings
 
 DEFAULT_MODEL = "MiniCPM-o-4.5-Realtime"
 DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime"
@@ -431,7 +431,7 @@ async def default_ws_connect(api_key: str, url: str):
 def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     """构造厨房实时问答 system prompt；o 只做问答，不接管动作执行。"""
     base = (
-        "你是松果CAM厨房助手的实时语音伙伴。只回答厨房、食材、菜谱和当前做菜步骤相关的问题；"
+        f"你是{brand.BRAND_NAME}的实时语音伙伴。只回答厨房、食材、菜谱和当前做菜步骤相关的问题；"
         "回答口语化、简短（1-2 句，最多 60 字）。不确定就直说不知道，不要编造没看到的食材或步骤。"
         "你不能直接控制灶台、电器、点火或计时器；如果用户提到明火、燃气、烫伤等安全风险，"
         "立即提醒用户关火或远离，并说明屏幕巡检会处理。"

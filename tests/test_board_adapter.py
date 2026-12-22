@@ -363,8 +363,9 @@ def test_deploy_app_id_and_icon_match_launcher_contract():
     parsed = yaml.safe_load(cfg)               # 设备端 gen_app_info.py 依赖合法 YAML
     assert parsed["id"] == "kitchen_agent" and parsed["icon"] == "icon.png"
     assert "id: kitchen_agent" in cfg and "icon: icon.png" in cfg
-    # 身份是「多技能厨房助手」，不是单一「厨房安全」巡检器
-    assert "name[zh]: KitchenAgent 厨房助手" in cfg
+    # 身份是「灶灵 ZaoLing」双技能厨房智能体，不是单一「厨房安全」巡检器
+    assert parsed["name"] == "ZaoLing"
+    assert parsed["name[zh]"] == "灶灵"
     assert "安全" in cfg and "料理" in cfg
     icon = (app_dir / "icon.png").read_bytes()
     assert icon[:8] == b"\x89PNG\r\n\x1a\n"

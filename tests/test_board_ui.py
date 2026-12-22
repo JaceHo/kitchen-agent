@@ -137,7 +137,7 @@ def test_ui_renders_status_and_buttons(tmp_path):
     canvas = ui._disp.last
     assert ui.w == 640 and ui.h == 480
     texts = [t[2] for t in canvas.texts]
-    assert "厨房看护" in texts and "退出" in texts
+    assert "灶灵" in texts and "退出" in texts
     assert "巡检" in texts and "菜谱" in texts
     assert "立即巡检" in texts and "我在这里" in texts
     assert "切到离家" in texts and "模式：在家" in texts

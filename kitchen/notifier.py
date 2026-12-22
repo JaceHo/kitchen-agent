@@ -16,6 +16,7 @@ import json
 import os
 import urllib.request
 
+from . import brand
 from . import settings
 
 TIMEOUT = 5
@@ -86,10 +87,10 @@ def push_sink(channel: str | None = None):
     把 push 记入事件 actions（证据链不得把没发出去写成已执行）。
     """
     def _push(msg: str) -> bool:
-        return send_wechat(channel=channel, title="松果厨房助手", content=msg)
+        return send_wechat(channel=channel, title=brand.BRAND_NAME, content=msg)
     return _push
 
 
 if __name__ == "__main__":
-    ok = send_wechat(title="松果厨房助手自检", content="推送通道测试")
+    ok = send_wechat(title=f"{brand.BRAND_NAME}自检", content="推送通道测试")
     print("sent" if ok else "skipped（未配置或不可达）")

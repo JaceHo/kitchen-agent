@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
-from . import settings
+from . import brand, settings
 
 DEFAULT_BUSY_LOCK = "/maixapp/modelbest/run/busy"
 BOARD_FONT = "/maixapp/share/font/SourceHanSansCN-Regular.otf"
@@ -198,7 +198,7 @@ class BoardScreen:
             _, image = self._modules()
             c = self._canvas
             c.draw_rect(0, 0, self._w, self._h, image.Color.from_rgb(13, 18, 29), thickness=-1)
-            c.draw_string(16, 12, "KitchenAgent", image.Color.from_rgb(244, 249, 255),
+            c.draw_string(16, 12, brand.BRAND_TITLE, image.Color.from_rgb(244, 249, 255),
                           scale=0.8)
             lines = _wrap_text(text, max(8, (self._w - 32) // 22))
             y = 68

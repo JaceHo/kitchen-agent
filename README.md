@@ -1,4 +1,7 @@
-# KitchenAgent · 松果厨房助手（松果CAM × MiniCPM 火种计划 S2）
+# 灶灵 ZaoLing · 松果厨房双技能智能体（松果CAM × MiniCPM 火种计划 S2）
+
+> 对外品牌：**灶灵 ZaoLing** —— 一块板，两个专家：离家替你盯灶台，回家教你开小灶。
+> 工程代号保留 `kitchen-agent`（板端 app id 仍为 `kitchen_agent`，部署路径 `/maixapp/apps/kitchen_agent`，避免破坏 launcher 兼容）。
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
 > 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / kitchen-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。

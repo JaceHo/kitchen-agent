@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""灶灵 ZaoLing 对外品牌单一真源。
+
+工程代号仍为 kitchen-agent / kitchen_agent / kitchen，仅用于仓库、板端 app id
+与部署路径兼容；所有用户可见品牌文案从这里读取，避免改名时再次漂移。
+"""
+from __future__ import annotations
+
+BRAND_NAME = "灶灵"
+BRAND_NAME_EN = "ZaoLing"
+BRAND_TITLE = f"{BRAND_NAME} {BRAND_NAME_EN}"
+BRAND_TAGLINE = "替你盯灶，也教你开小灶"
+BRAND_PITCH = "一块板，两个专家——离家替你盯灶台，回家教你开小灶。"
+BRAND_DESC_ZH = "厨房双技能智能体：灶台安全哨兵 + 今晚吃什么料理助手"
+BRAND_DESC_EN = (
+    "ZaoLing - dual-skill kitchen agent: stove safety sentinel and cooking copilot "
+    "(MiniCPM-V + MAP)"
+)
+BRAND_AUTHOR = f"Jace / {BRAND_NAME_EN}"
+BRAND_LEGACY_NAME = "KitchenAgent"
+BRAND_LEGACY_NAME_ZH = "松果厨房助手"

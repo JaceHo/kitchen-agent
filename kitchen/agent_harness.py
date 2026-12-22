@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""薄层 KitchenAgentHarness：统一观察 → 决策 → 动作 → 验证 → 记忆 循环。
+"""薄层 KitchenAgentHarness（对外品牌：灶灵 ZaoLing）：统一观察 → 决策 → 动作 → 验证 → 记忆 循环。
 
 设计原则（边缘设备）：
 - 不推翻现有确定性逻辑：巡检状态机、CookSession、饮食记忆继续负责各自业务，
