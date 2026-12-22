@@ -48,6 +48,23 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 - **隐私**：只存菜名、份数、缺口键与聚合统计；不存照片、音频或自由文本原文。
 - **语音控制**：`我的饮食习惯 / 常吃什么 / 最近口味变化 / 提醒确认率 / 清空经验记录` 等由 `diet_dialogue` 路由；窄经验口令优先于宽「菜谱模式」切页，避免「常吃什么」被吞；经验回复会在有数据时补充「常用2人份 / 步骤按钮x/语音y / 换菜n次 / 语音成功x/y」等紧凑口径。
 
+### P1 轻量关系索引（显式「换一道类似的」/ 食材替代提示）
+
+- **定位**：不引向量库、不建通用图框架，用普通 dict 从 `recipes.json` 构建 `dish_ingredients` / `dish_tags` / `by_ingredient` / `cooccur`；初始推荐算法 `cooking.recommend()` 与旧换菜链路完全不动。
+- **`kitchen/relation_index.py`**：
+  - `RelationIndex.similar(dish, *, limit=3, exclude=(), avoid_ingredients=(), avoid_tags=(), available=())`：返回 `{dish, score, shared_ingredients, shared_tags, missing, mins}`；要求至少共享 1 样食材；评分为 `0.75 × 食材 Jaccard + 0.25 × 标签 Jaccard`；先过滤当前菜 / exclude / 忌口，再按「相似度降序 → 当前食材缺料数升序 → 耗时升序 → 菜名升序」确定性排序。
+  - `RelationIndex.substitutes(ingredient, *, limit=2, avoid_ingredients=())`：只在 `nutrition_data.FOODS.group` 同一 coarse group 内按本地菜谱共现比例召回；无同组可靠共现返回 `[]`；返回 `{ingredient, co_recipes, score, group}`。
+  - 纯本地、无网络、无额外进程、无随机性；预计算条目避免查询热路径重复归一/拼串：158 道菜本机实测构建约 0.57ms、单次查询平均约 0.036ms（最大约 0.086ms）；板端实测构建 19.09ms（<50ms）、单次查询平均 1.52ms（最大 3.61ms，<5ms）。
+- **UX-A 换一道类似的（语音入口，不新增按钮、不改 640×480 布局）**：
+  - 口令「换一道类似的 / 换个差不多的 / 换一道相似菜 / 还有类似的吗」优先于普通换菜和 `parse_command` 数字解析；普通「换一道 / 下一道 / 换一道菜」仍返回原 `change` 行为，「换第 3 步」仍走步骤切换。
+  - 推荐态替换当前推荐位（保留当前页/不重拍/不调 VLM/不开做），避开忌口并优先当前食材池可做的菜；播报解释共有食材和缺料，例如「好，换成西红柿鸡蛋汤。和西红柿炒鸡蛋共有西红柿、鸡蛋，现有食材能直接做，2/2样都有」。
+  - 做菜中只提示「正在做菜，先做完或说取消做菜再换类似的」，不静默换菜；连续轮换按相似度依次前进、最多 5 轮，尽头上限/无候选时诚实提示「没有更多类似的，试试换一道或改食材」。
+  - 每次实际替换写 `ui_events.recipe_similar_dish` 与审计链 `select/similar_dish`（锚点菜、换入菜、共有食材、相似度、缺料、来源、原文截断），并进入 Action Memory 动作计数。
+- **UX-B 食材替代提示（语音 + 屏显 + 审计，纯建议）**：
+  - 口令「没有西红柿怎么办 / 西红柿可以用什么代替 / 没木耳换什么」解析目标食材（支持番茄→西红柿等别名）；「把西红柿换成青椒」这类显式改池指令不拦截，仍走原池编辑。
+  - 只返回最多 2 个同 group 共现候选，播报与屏显明确写「只是搭配建议，不是营养等价」；无可靠候选诚实说「本地菜谱里找不到合适的替代，建议换一道菜」。
+  - 不自动改食材池、不改步骤文字、不自动换菜；写 `ui_events.recipe_substitute_hint` 与审计链 `select/substitute`。
+
 ## 4. 按需视觉步骤验证（`kitchen/visual_verify.py` + `board_ui.py`）
 
 - **只在三类事件触发**：`step_change`（步骤切换）、`user_done`（用户说完成/按钮推进到完成）、`risk_change`（巡检风险等级变化）。主循环不持续调用 VLM。
@@ -69,25 +86,31 @@ KitchenAgent 的差异不是「会聊天」，而是把 **灶台安全状态机 
 ```bash
 cd ~/code/kitchen-agent
 KITCHEN_TEST_HARDWARE=0 pytest tests/test_agent_harness.py tests/test_experience_memory.py tests/test_visual_verify.py -q
+KITCHEN_TEST_HARDWARE=0 pytest tests/test_relation_index.py tests/test_relation_voice_ui.py -q
 KITCHEN_TEST_HARDWARE=0 pytest tests/test_harness_ui_integration.py tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py tests/test_board_ui.py -q
 KITCHEN_TEST_HARDWARE=0 pytest tests/ -q
+python3 scripts/relation_eval.py
 python3 scripts/claims_lint.py
 ```
 
 2026-12-22 dev 结果：
 
 - 新增模块单测：`test_agent_harness.py` 11 passed；`test_experience_memory.py` 10 passed；`test_visual_verify.py` 8 passed。
+- P1 关系索引/语音/UI：`test_relation_index.py` 5 passed；`test_relation_voice_ui.py` 6 passed（158 道菜全覆盖与延迟、确定性/共有食材/忌口过滤、同 group 替换与无候选诚实返回、Action Memory 计数、旧换菜/切步回归、相似推荐态替换、做菜中拦截、5 轮上限、替代提示不改池不改菜、审计链可复核）。
 - 新 UI 集成：`test_harness_ui_integration.py` 6 passed（含：语音记账 → 经验查询 → 经验清空生命周期与回复中的 Action Memory 口径；步骤切换/完成触发视觉复核而非每轮；无帧诚实跳过；风险变化只触发一次复核；异步验证不阻塞预览刷新；巡逻页「常吃什么」不被切页吞掉；`harness_cycle` 携带按页面动作视图）。
-- 全量回归：`1639 passed, 35 skipped`（本轮增量：时间衰减/90 天偏好/视图截断 3 例 + 按页面动作视图 1 例；改动前基线 `1604 passed, 35 skipped`）。
+- 全量回归：`1650 passed, 35 skipped`（改动前基线 `1639 passed, 35 skipped`，新增 11 例全部通过）。
+- `scripts/relation_eval.py`：exit 0；158/158 菜谱可索引；158/158 有相似候选且 top-1 至少共享 1 样食材；同输入结果完全一致；忌口标签/食材过滤通过；替代候选同 group 且无候选返回空；本机实测构建约 `0.57ms`、平均查询约 `0.036ms`、最大单次约 `0.086ms`。
 - `scripts/claims_lint.py`：PASS（14 个对外口径文件已扫描，含本文档）。
-- 评测边界：本轮时间为 dev fake 硬件/Mock/确定性数据；时间衰减采用日期差权重（非学习参数）；动作记忆为本地聚合计数，不是用户画像或医疗判断。
+- 评测边界：本轮时间为 dev fake 硬件/Mock/确定性数据；时间衰减采用日期差权重（非学习参数）；动作记忆为本地聚合计数，不是用户画像或医疗判断；替代提示仅是本地菜谱搭配建议，不是营养等价。
 
 ### 板端部署冒烟（2026-12-22）
 
-- 已用 `./scripts/deploy_qa.sh --apply` 将提交 `0efd6a5` 部署到松果CAM（`root@10.8.161.1:/maixapp/kitchen-agent`），板端 `compileall` 与新模块 import 通过，`launcher.service` / `kitchen-photo-inbox.service` 均为 active。
-- 停止 launcher 后以 `board_run.py --ui --rounds 1 --targets stove,person --no-push --no-voice --no-omni` 冒烟（真实 MAP 一轮）：退出码 0，640×480 巡检渲染正常；`/tmp/ui_events.jsonl` 出现 `diet_loaded(chain_ok=true)`、`experience_loaded(chain_ok=true)`、`harness_ready(loop=observe/decide/act/verify/remember, actions=7, has_verifier=true, has_experience=true, visual_async=true)`；因本轮没有步骤切换或风险等级变化，`visual_verify` 调用数为 0（符合按需触发预期）。冒烟后已重新启动 launcher 并确认 active。
+- 已用 `./scripts/deploy_qa.sh --apply` 将 P1 关系索引版本部署到松果CAM（`root@10.8.161.1:/maixapp/kitchen-agent`），板端 `compileall` 与 `relation_index` import 通过，`launcher.service` / `kitchen-photo-inbox.service` 均为 active。
+- 板端运行 `python3 scripts/relation_eval.py`（exit 0）：158/158 可索引；top-1 共有食材/确定性/忌口过滤/替代同 group 全部通过；构建 `19.09ms`（<50ms）、查询平均 `1.52ms`、最大 `3.61ms`（<5ms）。
+- 停止 launcher 后以 `board_run.py --ui --rounds 1 --snapshot /tmp/relation_board_snap.png --targets stove,person --no-push --no-voice --no-omni` 冒烟（真实 MAP 一轮）：退出码 0，640×480 巡检渲染正常，快照存在；`/tmp/ui_events.jsonl` 出现 `diet_loaded(chain_ok=true)`、`experience_loaded(chain_ok=true)`、`harness_ready(actions=7, available_actions=[acknowledge_alert])`；因本轮没有步骤切换或风险等级变化，`visual_verify` 调用数为 0（符合按需触发预期）。冒烟后已重新启动 launcher 并确认 active。
+- 诚实边界：P1 的相似换菜/替代提示完整语音→UI→审计闭环已在 Mac dev 集成测试（fake 触摸/队列语音）验证；板端冒烟只覆盖启动接线、关系索引实际板端评测与一轮真实 MAP 巡检，**尚未**在板端真实麦克风/TTS 上复验这两条新语音口令。
 
 ### 验证边界
 
-- 以上 Mac dev 结果为 fake 硬件/Mock 视觉函数验证；板端只完成部署冒烟（启动接线 + 一轮真实巡检），**尚未**在真机麦克风/TTS 上复验语音经验查询/清空，也尚未在板端触发真实的 VLM 步骤/风险复核（需构造步骤切换或风险变化，会走 MAP 调用）。
+- 以上 Mac dev 结果为 fake 硬件/Mock 视觉函数验证；板端 P1 覆盖部署、关系索引板端评测与一轮真实巡检冒烟，**尚未**在真机麦克风/TTS 上复验语音相似换菜/替代提示/经验查询/清空，也尚未在板端触发真实的 VLM 步骤/风险复核（需构造步骤切换或风险变化，会走 MAP 调用）。
 - 未引入向量库、未新增云端依赖；经验/饮食/审计均落本地文件并支持清空。

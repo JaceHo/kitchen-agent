@@ -66,7 +66,7 @@
 
 按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。
 
-长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（菜谱页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。细节与 dev 验证（全量 1639 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
+长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（菜谱页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。P1 补了普通 dict 关系索引（`kitchen/relation_index.py`）：推荐态语音「换一道类似的」按食材/标签重叠替换当前位（最多 5 轮、做菜中不静默换、写审计链），「没有西红柿怎么办」只做同食材组共现替代提示（不改池不改步骤、明确不是营养等价）。细节与 dev 验证（全量 1650 passed / 35 skipped）见 `docs/HARNESS-MEMORY.md`。
 
 ## 模型分工（dev / qa / prod）
 
@@ -95,6 +95,7 @@
 | `kitchen/nutrition_data.py` / `nutrition.py` | 82/82 食材成分、2 人份粗估 ±30%、膳食指南/DRIs 参考、家庭目标、缺口推荐 |
 | `kitchen/diet_memory.py` / `diet_dialogue.py` | `diet_log.jsonl`（哈希链/0600/30 天）+ `diet_profile.json` 与营养/经验口令控制 |
 | `kitchen/agent_harness.py` / `experience_memory.py` / `visual_verify.py` | 统一 SessionContext/动作注册表与循环；append-only 经验摘要；按需步骤/风险视觉复核 |
+| `kitchen/relation_index.py` | P1 轻量关系索引：相似菜排序 / 同 group 食材替代提示（普通 dict，无向量库/图库） |
 | `docs/HARNESS-MEMORY.md` | Harness、四类记忆、按需视觉验证的架构/边界/dev 验证 |
 | `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
 | `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
@@ -115,9 +116,10 @@
 cd ~/code/kitchen-agent
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
-pytest tests/ -q                                      # 当前收集 1595 例（dev 全量 1560 passed / 35 skipped；含真模型 e2e 用例，需 :8081）
+pytest tests/ -q                                      # 全量收集 1685 例（dev 实测 1650 passed / 35 skipped；含真模型 e2e 用例，需 :8081）
 pytest tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py -q  # 饮食记忆内核 + UI 集成
 python3 scripts/diet_memory_demo.py                   # 饮食记忆 dev 演示（无模型/无硬件依赖）
+python3 scripts/relation_eval.py                      # P1 关系索引评测：覆盖/延迟/确定性/忌口/替代护栏
 ./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
 python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
 python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md

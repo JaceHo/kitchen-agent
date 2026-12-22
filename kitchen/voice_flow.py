@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from . import board, continuity, cooking, interaction, social
+from . import board, continuity, cooking, interaction, relation_index, social
 
 # 进入技能二的口语（ normalize 后精确匹配 + 原文子串兜底）
 _COOK_START = {
@@ -77,6 +77,128 @@ _CHANGE_DISH_RE = re.compile(
     r"|来点别的|整点别的"
     r")"
 )
+# P1 关系索引：显式「类似菜」口令必须先于普通换菜/数字解析；
+# 普通「换一道/下一道」仍走原 _CHANGE_DISH_PHRASES / next_dish，不改变旧行为。
+_SIMILAR_DISH_PHRASES = (
+    "换一道类似的", "换一个类似的", "换个类似的", "换道类似的", "换个差不多的",
+    "换一道差不多的", "换道差不多的", "换一道相似菜", "换一个相似菜", "换个相似菜",
+    "换道相似菜", "换一道相似的", "换一个相似的", "换个相似的",
+    "换一道同类的", "换一个同类的", "换个同类的", "同类菜",
+    "换一道像这样的", "换个像这样的", "还有类似的吗", "还有类似的菜吗",
+    "有没有类似的", "有没有类似的菜", "还有差不多的吗", "还有差不多的菜吗",
+    "来一道类似的", "来个类似的", "再换一道类似的", "再来一道类似的",
+    "类似的做法", "换个差不多", "换一道差不多",
+)
+_SIMILAR_DISH_RE = re.compile(
+    r"(?:换|来|要|还有|有没有|再|整|弄)(?:一?个|一?道|一?份|点|些)?"
+    r"(?:跟|和)?(?:这个|这道|它)?"
+    r"(?:差不多|类似|相似|同类|像这个|像这样)(?:的)?(?:菜)?"
+)
+
+# P1-B 替代提示：只在用户明确表达「缺 X / 替换 X」时触发；不抢
+# 「把 X 换成 Y」这类已有池编辑指令，也不是营养等价承诺。
+_SUB_QUERY_CUES = ("代替", "替代", "换什么", "换啥", "换成什么", "怎么办", "咋办")
+_SUB_STRONG_CUES = ("代替", "替代", "换什么", "换啥", "换成什么")
+_SUB_MISSING_CUES = ("没有", "没", "缺", "少了", "用完", "没了", "不够")
+_SUB_KNOWN_CACHE: dict | None = None
+
+
+def is_similar_dish_command(text: str) -> bool:
+    """识别「换一道类似的 / 还有差不多的吗」等显式相似换菜口令。"""
+    t = _normalize(text)
+    if not t:
+        return False
+    if any(k in t for k in _SIMILAR_DISH_PHRASES):
+        return True
+    return bool(_SIMILAR_DISH_RE.search(t))
+
+
+def _sub_known_map() -> dict:
+    """token(规范名/别名/英文小写) -> 规范食材名；缓存一次，纯只读。"""
+    global _SUB_KNOWN_CACHE
+    if _SUB_KNOWN_CACHE is not None:
+        return _SUB_KNOWN_CACHE
+    out: dict[str, str] = {}
+    try:
+        known = cooking.known_ingredients()
+    except Exception:  # noqa: BLE001 — 脏菜谱不能拖垮语音入口
+        known = set()
+    for name in known:
+        if not name:
+            continue
+        raw = str(name).strip().lower()
+        canon = cooking.normalize_ingredient(raw)
+        if raw:
+            out[raw] = canon
+        if canon:
+            out.setdefault(str(canon).lower(), canon)
+    for alias, canon in cooking.INGREDIENT_ALIASES.items():
+        a = str(alias or "").strip().lower()
+        c = cooking.normalize_ingredient(canon)
+        if a and c:
+            out[a] = c
+    _SUB_KNOWN_CACHE = out
+    return out
+
+
+def parse_substitute_request(text: str, *, known_map: dict | None = None) -> str | None:
+    """解析「没有西红柿怎么办 / 西红柿可以用什么代替 / 没木耳换什么」→ 目标食材。
+
+    只在同时出现「替换/怎么办」问法 + 缺失/替换线索时返回；「把西红柿换成青椒」
+    这类显式改池指令返回 None（交回原池编辑流程）。无法确定食材也返回 None。
+    """
+    raw = re.sub(r"[\s，。！？!?、,.~～…：:；;]+", "", str(text or "")).lower()
+    if not raw:
+        return None
+    if not any(c in raw for c in _SUB_QUERY_CUES):
+        return None
+    has_missing = any(c in raw for c in _SUB_MISSING_CUES)
+    has_replace = any(c in raw for c in _SUB_STRONG_CUES)
+    if not (has_missing or has_replace):
+        return None
+    mapping = known_map if isinstance(known_map, dict) else _sub_known_map()
+    hits: list[tuple[int, int, str]] = []
+    for token in sorted(mapping, key=len, reverse=True):
+        if not token:
+            continue
+        start = raw.find(token)
+        while start >= 0:
+            end = start + len(token)
+            if not any(not (end <= s or start >= e) for s, e, _ in hits):
+                hits.append((start, end, mapping[token]))
+                break
+            start = raw.find(token, start + 1)
+    if not hits:
+        return None
+    hits.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+    # 优先「没有/没/缺」紧邻的那个食材，避免「没有西红柿和鸡蛋」误取后项
+    for start, _end, canon in hits:
+        prefix = raw[max(0, start - 4):start]
+        if any(m in prefix for m in ("没有", "没", "缺", "少了")):
+            return canon
+    return hits[0][2]
+
+
+def format_substitute_reply(target: str, candidates: list[dict]) -> str:
+    """把同 group 共现候选转成诚实话术：只说搭配建议，不说营养等价。"""
+    name = str(target or "").strip() or "这样食材"
+    rows = [c for c in (candidates or []) if isinstance(c, dict)
+            and str(c.get("ingredient") or "").strip()]
+    if not rows:
+        return f"没有{name}的话，本地菜谱里找不到合适的替代，建议换一道菜。"
+    top = rows[0]
+    glabel = relation_index.group_label(str(top.get("group") or ""))
+    msg = (f"没有{name}的话，可以试试{top['ingredient']}："
+           f"和{name}同属{glabel}，在本地菜谱里一起出现在"
+           f"{int(top.get('co_recipes', 0) or 0)}道菜里。")
+    if len(rows) > 1:
+        msg += (f"也可以考虑{rows[1]['ingredient']}"
+                f"（同属{glabel}，共现"
+                f"{int(rows[1].get('co_recipes', 0) or 0)}道）。")
+    msg += "只是搭配建议，不是营养等价。"
+    return msg
+
+
 # 选菜阶段的否定句：「不要酸辣土豆丝」「别做第一个」「我不吃…」必须先于
 # 菜名子串匹配判断，否则名字在否定句里反而命中、直接把被拒的菜端上来。
 _CHOOSE_NEG = re.compile(
@@ -266,7 +388,7 @@ def classify_intent(text: str) -> str:
     if _looks_like_cook_start(raw, t):
         return "cook_start"
     # 换推荐口语要先于 parse_command 拦截，否则「换一道」会被读成 switch 第1步
-    if is_change_dish_command(text):
+    if is_similar_dish_command(text) or is_change_dish_command(text):
         return "choose"
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "switch", "status", "negated",
@@ -433,6 +555,8 @@ def is_change_dish_command(text: str) -> bool:
     正则读成 `switch(1)`；换菜短语本身必须先于这个解析结果生效，否则用户做菜中
     喊「换一道」会被当成回头重做第 1 步（真声学回环探针 C6 抓到的回归）。
     """
+    if is_similar_dish_command(text):
+        return False
     t = _normalize(text)
     if not t:
         return False
@@ -494,7 +618,10 @@ def classify_recipe_choice(text: str, names) -> tuple[str, int | None] | None:
                 or "第" in prefix:
             return ("reject", idx)
 
-    # 2) 换一批 / 还有别的菜吗 / 再推荐一道
+    # 2) 相似的菜优先于普通换菜/数字解析；普通「换一道」仍返回 change
+    if is_similar_dish_command(raw):
+        return ("similar", None)
+    # 2.1) 换一批 / 还有别的菜吗 / 再推荐一道
     if is_change_dish_command(raw):
         return ("change", None)
 
@@ -550,6 +677,10 @@ class VoiceFlow:
         self._last_inventory: dict = {"live": False, "sources": 0, "failed": 0}
         self._last_ingredients: list[str] = list(self.available)
         self.ledger = interaction.DialogueLedger()
+        # P1 关系索引：普通 dict 构建（158 道菜 <2ms）；只在显式相似/替代口令时查询
+        self._index = relation_index.RelationIndex(recipes=self.recipes)
+        self._similar_seen: set[str] = set()
+        self._similar_steps = 0
         # SOTA 第五轮：会话级忌口记忆（"我不吃辣 / 对花生过敏"）自动应用到推荐
         self.preferences = interaction.PreferenceMemory(
             normalizer=cooking.normalize_ingredient)
@@ -692,6 +823,8 @@ class VoiceFlow:
         self.dishes = dishes
         self._offer_idx = 0
         self.resume_offer = None
+        self._similar_seen.clear()
+        self._similar_steps = 0
         self.phase = "choosing"
         names = "、".join(cooking.dish_name(d) for d in dishes[:self.top_k])
         seen = ("刚拍的台面" if inv["live"] and not inv.get("empty_fallback")
@@ -716,8 +849,91 @@ class VoiceFlow:
         self.phase = "cooking"
         self._offer_idx = idx
         self.resume_offer = None
+        self._similar_seen.clear()
+        self._similar_steps = 0
         return {"intent": "choose", "phase": self.phase,
                 "dish": cooking.dish_name(dish), **out}
+
+    def _similar_dish(self, text: str) -> dict:
+        """推荐态「换一道类似的」：只替换当前推荐位，不重拍、不进做菜。"""
+        if self.phase == "cooking" and self.cook is not None:
+            msg = "正在做菜，先做完或说「取消做菜」再换类似的。"
+            self._emit(msg)
+            return self._result("similar", msg, handled=False, reason="cooking")
+        if not (self.phase == "choosing" and self.dishes):
+            msg = "还没推荐菜呢——说「今天吃什么」先看看，再说换一道类似的。"
+            self._emit(msg)
+            return self._result("similar", msg, handled=False, reason="no_dishes")
+        if self._similar_steps >= 5:
+            msg = "没有更多类似的，试试「换一道」或「改食材」。"
+            self._emit(msg)
+            return self._result("similar", msg, exhausted=True)
+        cur = self._offer_idx if 0 <= self._offer_idx < len(self.dishes) else 0
+        anchor = self.dishes[cur] if isinstance(self.dishes[cur], dict) else {}
+        anchor_name = cooking.dish_name(anchor) or str(anchor.get("name") or "")
+        if not anchor_name:
+            msg = "当前这道菜信息不完整，先说「换一道」重新看看。"
+            self._emit(msg)
+            return self._result("similar", msg, exhausted=True)
+        prefs = self.preferences.filters()
+        available = list(self._last_ingredients or self.available)
+        exclude = set(self._similar_seen)
+        exclude.add(anchor_name)
+        for i, item in enumerate(self.dishes):
+            if i != cur and isinstance(item, dict):
+                nm = str(item.get("name") or "").strip()
+                if nm:
+                    exclude.add(nm)
+        hits = self._index.similar(
+            anchor_name, limit=1, exclude=exclude,
+            avoid_ingredients=prefs.get("avoid_ingredients") or (),
+            avoid_tags=prefs.get("avoid_tags") or (),
+            available=available)
+        if not hits:
+            msg = "没有更多类似的，试试「换一道」或「改食材」。"
+            self._emit(msg)
+            return self._result("similar", msg, exhausted=True)
+        hit = hits[0]
+        raw = self._index.get_recipe(hit["dish"]) or {}
+        dish = dict(raw)
+        dish["name"] = hit["dish"]
+        dish["used"] = list(hit.get("shared_ingredients") or [])
+        dish["missing"] = list(hit.get("missing") or [])
+        dish["similar_to"] = anchor_name
+        dish["similar_score"] = hit.get("score", 0.0)
+        self.dishes[cur] = dish
+        self._offer_idx = cur
+        self._similar_seen.add(anchor_name)
+        self._similar_seen.add(hit["dish"])
+        self._similar_steps += 1
+        shared_txt = "、".join(hit.get("shared_ingredients") or [])
+        missing = list(hit.get("missing") or [])
+        needs = list(dish.get("needs") or [])
+        if available:
+            if not missing and needs:
+                avail_note = f"，现有食材能直接做，{len(needs)}/{len(needs)}样都有"
+            else:
+                avail_note = f"，还差{'、'.join(missing[:3])}"
+        else:
+            avail_note = ""
+        msg = (f"好，换成{hit['dish']}。和{anchor_name}共有{shared_txt}"
+               f"{avail_note}。说「开始」或报菜名就开做。")
+        self._emit(msg)
+        return self._result("similar", msg, dish=hit["dish"], anchor=anchor_name,
+                            shared=list(hit.get("shared_ingredients") or []),
+                            score=hit.get("score", 0.0),
+                            dishes=self.dishes)
+
+    def _substitute_hint(self, text: str, target: str) -> dict:
+        """食材替代提示：纯建议，不改食材池、不改菜谱步骤、不进做菜状态。"""
+        prefs = self.preferences.filters()
+        rows = self._index.substitutes(
+            target, limit=2,
+            avoid_ingredients=prefs.get("avoid_ingredients") or ())
+        msg = format_substitute_reply(target, rows)
+        self._emit(msg)
+        return self._result("substitute_hint", msg, target=target,
+                            candidates=rows)
 
     def _back_to_pool(self, *, undo: bool = False) -> dict:
         """从推荐态退回食材核对（SOTA 对话修复）：不把“改食材/上一步”当未知或开做。"""
@@ -799,8 +1015,12 @@ class VoiceFlow:
                    if rejected else "好，先不选——说别的菜名或「换一道」。")
             self._emit(msg)
             return self._result("choose", msg)
+        if action == "similar":
+            return self._similar_dish(text)
         if action == "change":
             self._offer_idx = (self._offer_idx + 1) % len(self.dishes)
+            self._similar_seen.clear()
+            self._similar_steps = 0
             dish = self.dishes[self._offer_idx]
             msg = f"那看看{cooking.dish_name(dish)}，做这道吗？"
             self._emit(msg)
@@ -829,6 +1049,12 @@ class VoiceFlow:
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)
             return self._result("recap", msg)
+        # P1 关系索引：显式相似换菜 / 替代提示，先于普通换菜、偏好与续做口令
+        if is_similar_dish_command(text):
+            return self._similar_dish(text)
+        _sub_target = parse_substitute_request(text)
+        if _sub_target:
+            return self._substitute_hint(text, _sub_target)
         # SOTA 第六轮：跨重启续做 / 进度查询 / 从头开始 / 丢弃续做提议
         cooking_now = self.phase == "cooking" and self.cook is not None
         if continuity.is_resume_status_query(text):
@@ -974,6 +1200,8 @@ class VoiceFlow:
             self.dishes = []
             self.cook = None
             self._offer_idx = 0
+            self._similar_seen.clear()
+            self._similar_steps = 0
             msg = "好，先不做了。想做的时候叫我。"
             self._emit(msg)
             return self._result("exit", msg)

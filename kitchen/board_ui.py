@@ -37,7 +37,7 @@ from . import agent_harness
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
-from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, social
+from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, relation_index, social
 from . import experience_memory
 from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
@@ -47,8 +47,9 @@ from .patrol import KITCHEN_TARGETS, patrol
 from .power import IdlePowerPolicy
 from .state import KitchenState, acknowledge
 from .voice_flow import (classify_intent, classify_mode_command,
-                         classify_recipe_choice, is_change_dish_command,
-                         is_food_tendency)
+                         classify_recipe_choice, format_substitute_reply,
+                         is_change_dish_command, is_food_tendency,
+                         is_similar_dish_command, parse_substitute_request)
 
 # 配色
 BG = (13, 18, 29)
@@ -153,6 +154,9 @@ class KitchenUI:
         self.pool_confirm = False       # 显示食材池确认页（点食材可去掉/恢复）
         self.pool_page = 0              # 食材池确认页翻页（每页 8 块，CRO v4）
         self.recipe_confirmed = False   # 用户已确认食材池，才允许出推荐/进教学
+        # P1 关系索引：相似换菜轮换状态（每次新推荐/普通换菜重置；上限 5 轮）
+        self.similar_seen: set[str] = set()
+        self.similar_steps = 0
         self.camera_scanning = False    # 后台正在识别一帧台面
         self.camera_message = ""        # 最近一次相机识别结果（空/失败也如实说）
         self.upload_waiting = False     # 已发出手机补图请求，等用户点「收补图」
@@ -399,6 +403,8 @@ class KitchenUI:
         self.ingredients = self.pool.active_names()
         self.dishes = list(dishes or [])
         self.dish_idx = 0
+        self.similar_seen.clear()
+        self.similar_steps = 0
         self.cook = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -578,6 +584,8 @@ class KitchenUI:
             self.recipe_status = "先确认食材，再看推荐"
             return
         self.dish_idx = (self.dish_idx + 1) % len(self.dishes)
+        self.similar_seen.clear()
+        self.similar_steps = 0
         self.cook = None
         self.cook_step = ""
         self.cook_idx = 0
@@ -1984,6 +1992,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     ui.voice_out = _speak
 
+    # P1 轻量关系索引：仅显式「类似的 / 食材替代」口令使用；普通换菜/初始推荐不变
+    rel_index = relation_index.RelationIndex()
+    ui.relation_index = rel_index
+
     def _activity(reason: str = "") -> None:
         power_policy.note_activity(reason=reason)
 
@@ -2761,6 +2773,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              source=source, via="start_dish",
                              text=str(text or ""))
         ui.dish_idx = idx
+        ui.similar_seen.clear()
+        ui.similar_steps = 0
         ui.cook = None
         ui.cook_step = ""
         ui.cook_idx = ui.cook_total = 0
@@ -2792,6 +2806,169 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if snapshot_path:
             ui.snapshot(snapshot_path)
         return "cook"
+
+    def _voice_similar_dish(text: str, source: str) -> str:
+        """P1-A 语音换一道类似的：仅推荐态替换当前位，不重拍/不调 VLM/不做菜中换。"""
+        if ui.cook is not None and ui.cook_step:
+            msg = "正在做菜，先做完或说「取消做菜」再换类似的。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_similar_dish", text=str(text or ""),
+                             source=source, ok=False, reason="cooking")
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "cooking"
+        if not (ui.dishes and ui.recipe_confirmed):
+            msg = "还没推荐菜呢——说「今天吃什么」先看看，再说换一道类似的。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_similar_dish", text=str(text or ""),
+                             source=source, ok=False, reason="no_dishes")
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "empty"
+        if int(getattr(ui, "similar_steps", 0) or 0) >= 5:
+            msg = "没有更多类似的，试试「换一道」或「改食材」。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_similar_dish", text=str(text or ""),
+                             source=source, ok=False, reason="exhausted",
+                             steps=int(getattr(ui, "similar_steps", 0) or 0))
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "exhausted"
+        try:
+            idx = max(0, min(int(ui.dish_idx), len(ui.dishes) - 1))
+        except (TypeError, ValueError, OverflowError):
+            idx = 0
+        ui.dish_idx = idx
+        anchor = ui.dishes[idx] if isinstance(ui.dishes[idx], dict) else {}
+        anchor_name = str(anchor.get("name") or "").strip()
+        if not anchor_name:
+            msg = "当前这道菜信息不完整，先说「换一道」重新看看。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_similar_dish", text=str(text or ""),
+                             source=source, ok=False, reason="invalid_anchor")
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "empty"
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
+        avail = list(ui.ingredients or ui.pool.active_names() or [])
+        exclude = set(getattr(ui, "similar_seen", set()) or set())
+        exclude.add(anchor_name)
+        for i, item in enumerate(ui.dishes):
+            if i != idx and isinstance(item, dict):
+                nm = str(item.get("name") or "").strip()
+                if nm:
+                    exclude.add(nm)
+        hits = rel_index.similar(
+            anchor_name, limit=1, exclude=exclude,
+            avoid_ingredients=prefs.get("avoid_ingredients") or (),
+            avoid_tags=prefs.get("avoid_tags") or (),
+            available=avail)
+        if not hits:
+            msg = "没有更多类似的，试试「换一道」或「改食材」。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "recipe_similar_dish", text=str(text or ""),
+                             source=source, ok=False, exhausted=True,
+                             reason="no_candidate", anchor=anchor_name)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "exhausted"
+        hit = hits[0]
+        raw = rel_index.get_recipe(hit["dish"]) or {}
+        new_dish = dict(raw)
+        new_dish["name"] = hit["dish"]
+        new_dish["used"] = list(hit.get("shared_ingredients") or [])
+        new_dish["missing"] = list(hit.get("missing") or [])
+        new_dish["similar_to"] = anchor_name
+        new_dish["similar_score"] = hit.get("score", 0.0)
+        ui.dishes[idx] = new_dish
+        ui.dish_idx = idx
+        ui.cook = None
+        ui.cook_step = ""
+        ui.cook_idx = ui.cook_total = 0
+        ui.similar_seen.add(anchor_name)
+        ui.similar_seen.add(hit["dish"])
+        ui.similar_steps = int(getattr(ui, "similar_steps", 0) or 0) + 1
+        shared = list(hit.get("shared_ingredients") or [])
+        shared_txt = "、".join(shared)
+        missing = list(hit.get("missing") or [])
+        needs = list(new_dish.get("needs") or [])
+        if avail:
+            if not missing and needs:
+                avail_note = f"，现有食材能直接做，{len(needs)}/{len(needs)}样都有"
+            else:
+                avail_note = f"，还差{'、'.join(missing[:3])}"
+        else:
+            avail_note = ""
+        msg = (f"好，换成{hit['dish']}。和{anchor_name}共有{shared_txt}"
+               f"{avail_note}。说「开始」或报菜名就开做。")
+        ui.recipe_status = msg[:80]
+        _speak(msg)
+        _append_ui_event(
+            ui_log, "recipe_similar_dish", text=str(text or ""), source=source,
+            ok=True, idx=idx, anchor=anchor_name, dish=hit["dish"],
+            shared=shared, score=hit.get("score", 0.0), missing=missing,
+            steps=ui.similar_steps)
+        _record_audit(
+            "select", "similar_dish",
+            title=f"换一道类似的 · {hit['dish']}",
+            summary=(f"和{anchor_name}共有{shared_txt}"
+                     + (f"，还差{'、'.join(missing[:3])}" if missing
+                        else "，现有食材可做" if avail else ""))[:160],
+            meta={"dish": hit["dish"], "anchor": anchor_name,
+                  "shared": shared, "score": hit.get("score", 0.0),
+                  "missing": missing, "available": avail[:8],
+                  "source": source, "text": str(text or "")[:80],
+                  "steps": ui.similar_steps},
+            recipe_photo=True)
+        _activity("similar_dish")
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return "similar_dish"
+
+    def _voice_substitute_hint(text: str, source: str, target: str) -> str:
+        """P1-B 食材替代提示：语音+屏显+审计；不改池、不改步骤、不自动换菜。"""
+        prefs = (ui.preferences.filters()
+                 if getattr(ui, "preferences", None) is not None else {})
+        rows = rel_index.substitutes(
+            target, limit=2,
+            avoid_ingredients=prefs.get("avoid_ingredients") or ())
+        msg = format_substitute_reply(target, rows)
+        if ui.page == "recipe":
+            ui.recipe_status = msg[:80]
+        else:
+            ui.set_status(msg[:80])
+        _append_ui_event(
+            ui_log, "recipe_substitute_hint", text=str(text or ""),
+            source=source, target=target, found=bool(rows),
+            candidates=[str(r.get("ingredient") or "") for r in rows],
+            group=(rows[0].get("group") if rows else ""))
+        _record_audit(
+            "select", "substitute",
+            title=(f"食材替代建议 · {target} → {rows[0]['ingredient']}"
+                   if rows else f"食材替代 · {target}（无可靠替代）"),
+            summary=msg[:160],
+            meta={"target": target, "found": bool(rows),
+                  "candidates": rows[:2], "source": source,
+                  "text": str(text or "")[:80]},
+            recipe_photo=(ui.page == "recipe"))
+        _speak(msg, "recipe" if ui.page == "recipe" else None)
+        _activity("substitute_hint")
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return "substitute_hint"
 
     def _voice_change_dish(text: str, source: str) -> None:
         """语音换一道：只换推荐、不开做（与点「换一道」等价）。"""
@@ -3074,6 +3251,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "recap"
+        # P1 关系索引：相似换菜 / 食材替代提示（窄口令）；先于营养、续做、偏好和普通换菜
+        if is_similar_dish_command(text):
+            return _voice_similar_dish(text, source)
+        _sub_target = parse_substitute_request(text)
+        if _sub_target:
+            return _voice_substitute_hint(text, source, _sub_target)
         # 家庭饮食记忆：营养查询/开饭记账/缺口推荐/份数纠正/清空；高优先于续做与偏好，
         # 但排在“停/复述”之后；非饮食口令返回 None，继续走原菜谱流程。
         _diet_intent = _handle_diet_voice(text, source, manual=manual)

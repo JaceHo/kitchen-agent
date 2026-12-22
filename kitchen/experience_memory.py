@@ -51,6 +51,7 @@ MAX_ACTION_COUNTS = 6
 VOICE_SUCCESS_EVENTS = frozenset({
     "voice_select", "voice_cook_cmd", "recipe_start", "resume_continue",
     "resume_restart", "voice_preference", "pool_edit",
+    "recipe_similar_dish", "recipe_substitute_hint",
     "diet_logged", "diet_corrected", "diet_removed", "diet_removed_last",
     "diet_cleared", "diet_profile_updated",
 })
@@ -692,6 +693,12 @@ class ExperienceMemory:
         sw = counts_map.get("select.switch_dish", 0)
         if sw > 0:
             parts.append(f"换菜{sw}次")
+        sim = counts_map.get("select.similar_dish", 0)
+        if sim > 0:
+            parts.append(f"类似换菜{sim}次")
+        sub_hint = counts_map.get("select.substitute", 0)
+        if sub_hint > 0:
+            parts.append(f"替代提示{sub_hint}次")
         corr = counts_map.get("diet.correct", 0)
         if corr > 0:
             parts.append(f"改份数{corr}次")
