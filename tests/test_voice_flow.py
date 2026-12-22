@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kitchen.cooking import load_recipes  # noqa: E402
 from kitchen.voice_flow import (  # noqa: E402
-    VoiceFlow, classify_intent, classify_mode_command)
+    VoiceFlow, classify_intent, classify_mode_command, is_food_tendency)
 
 
 def _sinks():
@@ -28,6 +28,52 @@ def test_classify_intent_cmd_exit_safety_unknown():
     assert classify_intent("我出门了") == "safety"
     assert classify_intent("今天不吃什么") == "unknown"
     assert classify_intent("") == "empty"
+
+
+def test_food_tendency_phrases_unify_recipe_mode_and_cook_start():
+    """用户列出的找饭吃/做饭倾向口语：同一真源同时命中菜谱模式与 cook_start。"""
+    positives = (
+        "今晚吃什么？", "今天吃什么？", "早餐吃什么？", "午餐吃什么？",
+        "晚餐吃什么？", "早上吃什么？", "吃点什么呢？", "想吃点东西。",
+        "做点什么吃呢？", "想吃点啥", "做点啥吃", "今天做点什么吃",
+        "晚上吃什么", "夜宵吃什么", "来点吃的", "弄点吃的", "推荐个菜",
+        "随便做点什么吃的", "看看有啥吃的", "我饿了", "有点饿了",
+    )
+    for text in positives:
+        assert is_food_tendency(text) is True, (text, "tendency")
+        assert classify_mode_command(text) == "recipe", (text, "mode")
+        assert classify_intent(text) == "cook_start", (text, "intent")
+
+
+def test_food_tendency_guardrails_do_not_hijack_negation_or_noise():
+    for text in (
+        "不要切菜谱", "别巡检", "今天不吃什么", "不吃东西", "不想吃东西",
+        "我不想做菜", "别做菜", "吃过了", "吃完了", "吃饱了", "刚吃过",
+        "吃不下", "没胃口", "我不饿", "吃点药", "去拿点东西",
+        "今天天气不错", "随便聊聊", "", "   ",
+    ):
+        assert is_food_tendency(text) is False, (text, "tendency")
+        if text.strip() in ("", "不做了"):
+            continue
+        assert classify_mode_command(text) is None, (text, "mode")
+        assert classify_intent(text) == "unknown", (text, "intent")
+    # 显式退出/模式口令优先级不受新倾向识别影响
+    assert classify_mode_command("结束菜谱模式") == "patrol"
+    assert classify_mode_command("结束巡检模式") == "recipe"
+    assert classify_mode_command("不做了") == "patrol"
+    assert classify_intent("我出门了") == "safety"
+    assert classify_intent("我回来了") == "safety"
+
+
+def test_food_tendency_variants_start_recommendation_in_voice_flow():
+    for phrase in ("想吃点东西", "做点什么吃呢？", "早餐吃什么？"):
+        out, sinks = _sinks()
+        flow = VoiceFlow(sinks=sinks, available=["西红柿", "鸡蛋"],
+                         recipes=load_recipes())
+        r = flow.handle(phrase)
+        assert r["intent"] == "cook_start" and r["phase"] == "choosing", r
+        assert r["dishes"] and "西红柿炒鸡蛋" in r["voice"], r
+        assert out["voice"], phrase
 
 
 def test_cook_start_switches_phase_and_recommends():

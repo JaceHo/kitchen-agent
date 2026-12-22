@@ -65,6 +65,109 @@ def _is_negated_start(t: str) -> bool:
     return bool(m) and any(k in t[m.end():] for k in ("吃", "做", "菜", "饭", "推荐"))
 
 
+# ---------------------------------------------------------------- 「想吃/做点吃的」倾向识别
+# 单一真源：模式切页（classify_mode_command）与对话编排（classify_intent）共用，
+# 避免同一个「想吃点东西」在 UI 只切页、在 VoiceFlow 却落 unknown。
+# 只收「找饭吃 / 决定吃什么 / 想做点吃的」这类明确倾向；否定、吃过了、吃药、
+# 非饮食闲聊一律不命中，避免把安全/无关口语误送进菜谱。
+_SELF_LEAD = re.compile(r"^(?:那个|嗯|唉|诶|哎|请问|我|我们|咱们)+")
+_FOOD_PUNCT = re.compile(r"[\s，。！？!?、,.~～…：:；;]+")
+_FOOD_TAIL = re.compile(r"(?:呢|呀|啊|吧|哦|嘛|啦|哈|吗|来着|好)+$")
+_FOOD_LEAD = re.compile(
+    r"^(?:那个|嗯|唉|诶|哎|请问|给我|帮我|帮忙|看看|咱们|我们|我|现在|今天|今晚|"
+    r"明天|明早|明晚|早上|早晨|上午|中午|下午|晚上|夜里|半夜|早饭|早餐|"
+    r"午饭|午餐|晚饭|晚餐|夜宵|宵夜|饭点到了|饭点|到饭点了|该吃饭了|快吃饭了|"
+    r"到底|有点|肚子有点|肚子好|肚子|快|真|太|好|都|那|随便)+")
+_FOOD_NEG_RE = re.compile(
+    r"^(?:先?别|不要|不用|不想|不|停止|取消|别)(?:再|去|接着|要)?"
+    r"(?:吃|做|弄|来|整|搞|煮|烧|炒|推荐)?")
+_FOOD_TENDENCY_RES = (
+    # 吃什么 / 吃啥 / 吃点啥 / 吃点什么东西 / 吃点什么好 / 吃什么菜
+    re.compile(
+        r"^(?:想|要|打算|准备|该|得|能|可以|去)?"
+        r"(?:吃|吃点|吃些|吃口|来点|来些)"
+        r"(?:什么|啥)(?:东西|好吃的|好|来着|菜|饭)?$"),
+    # 吃点东西 / 想吃点东西 / 吃些东西 / 想吃点热的 / 吃点什么
+    re.compile(
+        r"^(?:想|要|打算|准备|该|得|能|可以|去)?"
+        r"(?:吃|吃点|吃些)"
+        r"(?:点东西|点吃的|东西|吃的|点什么|点啥|"
+        r"点热乎的|点热的|点清淡的|点简单的)$"),
+    # 做点什么吃 / 做点啥吃 / 做什么菜 / 做点吃的 / 来点吃的 / 煮点东西
+    re.compile(
+        r"^(?:想|要|打算|准备|该|得|能|可以)?"
+        r"(?:做|弄|来|整|搞|煮|烧|炒)"
+        r"(?:点|些|一点|点儿)?(?:什么|啥)(?:吃|菜|饭|东西|吃的)?$"),
+    re.compile(
+        r"^(?:想|要|打算|准备|该|得|能|可以)?"
+        r"(?:做|弄|来|整|搞|煮|烧|炒)"
+        r"(?:点|些|一点|点儿)?(?:吃的|东西吃|菜|饭|顿饭|吃)$"),
+    # 做菜 / 做饭 / 下厨 / 做点什么菜
+    re.compile(
+        r"^(?:想|要|打算|准备|该|得)?(?:做菜|做饭|下厨|开火|做顿饭)"
+        r"(?:吗|嘛|呢)?$"),
+    # 推荐个菜 / 推荐一道菜 / 有什么吃的 / 看看有啥吃的 / 能做什么菜
+    re.compile(
+        r"^(?:推荐|看看|帮忙看看|帮我看看|给我推荐|推荐一下)"
+        r"(?:一下|个|点|些|一道|几道|几个)?(?:菜|吃的|吃什么|吃啥)$"),
+    re.compile(
+        r"^(?:有|还有|看看)(?:什么|啥|哪些)(?:菜|吃的|好吃的|能吃的)$"),
+    re.compile(
+        r"^(?:能|可以|会)(?:做|吃)(?:什么|啥)(?:菜|吃的|好吃的)?$"),
+    re.compile(r"^(?:做|吃)(?:什么|啥)(?:菜|饭|好吃的)?$"),
+)
+_FOOD_HUNGRY_RE = re.compile(r"^(?:饿(?:了|啦|呀|啊)?|饿死了)$")
+
+
+def _food_negated(text: str) -> bool:
+    t = _FOOD_PUNCT.sub("", str(text or ""))
+    if not t:
+        return True
+    t2 = _normalize(text)
+    for cand in (t, t2):
+        core = _SELF_LEAD.sub("", cand)
+        if _FOOD_NEG_RE.match(core):
+            return True
+    return any(k in t for k in (
+        "没胃口", "吃不下", "不饿", "吃过了", "吃完了", "吃饱了",
+        "刚吃过", "已经吃过", "减肥", "药"))
+
+
+def is_food_tendency(text: str) -> bool:
+    """识别「找饭吃 / 决定吃什么 / 想做点吃的」倾向，与「菜谱模式」同一菜谱入口。
+
+    例：今晚吃什么 / 早餐吃什么 / 吃点什么呢 / 想吃点东西 / 做点什么吃呢 /
+    来点吃的 / 推荐个菜 / 有点饿了 → True；「今天不吃什么」「吃过了」「吃点药」
+    「今天天气不错」「结束菜谱模式」→ False。
+    """
+    raw = str(text or "")
+    if _FOOD_PUNCT.sub("", raw) == "":
+        return False
+    if _food_negated(raw):
+        return False
+    t = _FOOD_PUNCT.sub("", raw)
+    while True:
+        new = _FOOD_TAIL.sub("", t)
+        if new == t:
+            break
+        t = new
+    while True:
+        new = _FOOD_LEAD.sub("", t)
+        if new == t:
+            break
+        t = new
+    if not t:
+        return False
+    if _FOOD_HUNGRY_RE.match(t):
+        return True
+    return any(p.match(t) for p in _FOOD_TENDENCY_RES)
+
+
+def _mode_negated(t: str) -> bool:
+    core = _SELF_LEAD.sub("", str(t or ""))
+    return bool(_MODE_NEG_RE.match(core))
+
+
 def _clean_names(raw) -> list[str]:
     """单条字符串按一条处理；列表/元组/集合保留非空字符串并去重。"""
     if isinstance(raw, str):
@@ -115,10 +218,12 @@ def classify_intent(text: str) -> str:
         return "empty"
     if t in _EXACT_EXIT or any(k in t for k in ("退出", "不做了", "取消做菜")):
         return "exit"
-    if _is_negated_start(t):
+    core = _SELF_LEAD.sub("", t)
+    if _is_negated_start(t) or _is_negated_start(core):
         return "unknown"
     probe = raw + "|" + t
-    if t in _COOK_START or any(k in probe for k in _COOK_HINT):
+    if (t in _COOK_START or any(k in probe for k in _COOK_HINT)
+            or is_food_tendency(text)):
         return "cook_start"
     # 换推荐口语要先于 parse_command 拦截，否则「换一道」会被读成 switch 第1步
     if any(k in t for k in _CHANGE):
@@ -162,14 +267,13 @@ def classify_mode_command(text: str) -> str | None:
         return None
     if t in ("不做了", "不做菜", "不做饭", "不做菜了", "不做饭了", "不吃了"):
         return "patrol"
-    if _MODE_NEG_RE.match(t) and any(
-            w in t for w in _MODE_PATROL_WORDS + _MODE_RECIPE_WORDS + ("模式",)):
-        return None
-
+    food_tendency = is_food_tendency(raw) or is_food_tendency(t)
     has_patrol = any(w in t for w in _MODE_PATROL_WORDS)
-    has_recipe = any(w in t for w in _MODE_RECIPE_WORDS)
+    has_recipe = any(w in t for w in _MODE_RECIPE_WORDS) or food_tendency
     has_pattern = "模式" in t
     has_exit = any(w in t for w in _MODE_EXIT_WORDS)
+    if _mode_negated(t) and (has_patrol or has_recipe or has_pattern):
+        return None
 
     # 显式「切到/返回 X」给出目的地，优先于其它子串。
     m = _MODE_SWITCH_RE.search(t)
@@ -190,7 +294,10 @@ def classify_mode_command(text: str) -> str | None:
     if has_patrol and has_recipe:
         # 两者都出现且无「切到」：按最后提到的模式为准。
         lp = max(t.rfind(w) for w in _MODE_PATROL_WORDS if w in t)
-        lr = max(t.rfind(w) for w in _MODE_RECIPE_WORDS if w in t)
+        r_positions = [t.rfind(w) for w in _MODE_RECIPE_WORDS if w in t]
+        if food_tendency:
+            r_positions.append(len(t) - 1)
+        lr = max(r_positions) if r_positions else -1
         return "patrol" if lp > lr else "recipe"
     if has_pattern:
         return "recipe"              # 容忍「菜谱模式」被 ASR 听成「爱股模式」

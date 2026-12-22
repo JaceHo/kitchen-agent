@@ -670,6 +670,50 @@ def test_ambient_voice_queue_consumes_commands_and_ignores_chatter(tmp_path):
     assert any(e["event"] == "voice_heard" and e["text"] == "今天天气不错" for e in ev)
 
 
+def test_food_tendency_phrases_switch_and_confirm_pool_like_what_to_eat(tmp_path):
+    """新增找饭吃/做饭倾向口语：切菜谱页，且在食材池待确认时可直接确认出推荐。"""
+    import json
+    import queue
+    phrases = ("想吃点东西", "做点什么吃呢？", "早餐吃什么", "来点吃的", "推荐个菜")
+    for idx, phrase in enumerate(phrases):
+        work = tmp_path / f"case{idx}"
+        work.mkdir()
+        ui, _ = _make_ui(work)
+        ui.page = "patrol"
+        ui.add_ingredients(["西红柿", "鸡蛋"], "camera")
+        ui.pool_confirm = True
+        q = queue.Queue()
+        q.put(phrase)
+        seen = []
+
+        def fake_recommend(names):
+            seen.append(list(names))
+            return {"dishes": [{
+                "name": "西红柿炒鸡蛋", "mins": 10, "needs": list(names),
+                "steps": ["西红柿切块", "鸡蛋炒熟", "合炒调味"], "missing": [],
+            }], "message": ""}
+
+        board_ui.run_ui_loop(
+            ui, lambda t: "", lambda p: {"normal": True},
+            targets=[{"id": "stove", "label": "灶台"}], interval=999, rounds=0,
+            log_path=str(work / "events.jsonl"),
+            state=KitchenState(mode="home"), mode="home",
+            sinks={"log_only": lambda m: None},
+            voice_queue=q, need_exit=lambda: q.empty(),
+            recommend_fn=fake_recommend,
+        )
+        assert ui.page == "recipe", (phrase, ui.page)
+        assert ui.dishes and ui.dishes[0]["name"] == "西红柿炒鸡蛋", (phrase, ui.dishes)
+        assert seen and set(seen[0]) == {"西红柿", "鸡蛋"}, (phrase, seen)
+        ev = [json.loads(x) for x in (work / "ui_events.jsonl").read_text(
+            encoding="utf-8").splitlines() if x]
+        switches = [e for e in ev if e["event"] == "voice_mode_switch"]
+        assert [(e["text"], e["target"]) for e in switches] == [
+            (phrase, "recipe")], (phrase, switches)
+        assert any(e["event"] == "pool_confirmed" and e.get("trigger") == phrase[:40]
+                   for e in ev), (phrase, ev)
+
+
 def test_patrol_voice_overlay_shows_mode_prompt_and_hides_bottom_ctas(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "patrol"

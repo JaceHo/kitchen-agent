@@ -44,7 +44,8 @@ from .patrol import KITCHEN_TARGETS, patrol
 from .power import IdlePowerPolicy
 from .state import KitchenState, acknowledge
 from .voice_flow import (classify_intent, classify_mode_command,
-                         classify_recipe_choice, is_change_dish_command)
+                         classify_recipe_choice, is_change_dish_command,
+                         is_food_tendency)
 
 # 配色
 BG = (13, 18, 29)
@@ -2376,7 +2377,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             handled = False
             cooking = bool(ui.cook is not None and ui.cook_step)
             smart_start = (classify_intent(text) == "cook_start"
-                           and any(k in str(text or "") for k in ("吃", "推荐")))
+                           and (is_food_tendency(text)
+                                or any(k in str(text or "") for k in ("吃", "推荐"))))
             if smart_start:
                 if cooking:
                     # 正在做菜：只答进度，不把当前菜/步骤重置掉；屏上也继续显示做菜进度，
