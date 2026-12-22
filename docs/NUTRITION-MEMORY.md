@@ -80,4 +80,4 @@
 - UI/主循环集成：`/opt/homebrew/bin/pytest tests/test_nutrition_ui_integration.py -q` → **13 passed**；覆盖菜谱页语音「记一下这顿→今天营养怎么样→还能吃什么→改成1人份→今天吃了什么→清空饮食记录」全链路、完成前「吃完了」不抢语义、完成后「开饭」记当前菜、巡检页窄口令 vs 闲聊 only-output、今日条仅在有意记录时显示、diet 审计无照片且可筛选、坏链拒读与显式清空恢复、家庭档案跨重启、缺口推荐用食材池与忌口、不抢「今天吃什么/换一道/我不吃辣」。
 - dev 演示脚本：`/opt/homebrew/bin/python3 scripts/diet_memory_demo.py` 已跑通（空态→记一顿→汇总→缺口推荐→加老人→档案→改份数→查记录→删除→清空），输出为 dev/内存生成，不代替真机实测。
 - 全量测试与口径守卫：提交前运行 `KITCHEN_TEST_HARDWARE=0 pytest tests/ -q` 与 `scripts/claims_lint.py`（结果见 REVIEW-PACKET；`NUTRITION-MEMORY.md` 已纳入 claims_lint 医疗/精确承诺禁词守卫）。
-- 真机：本轮 UI 与营养条为 dev fake maix / 主循环验证；真实 640×480 板端截图与厨房实景验收需部署后单独补证，未部署前不声称真机已验证。
+- 真机：已部署到 `maixcam2-943c` 并通过板端 import 检查；真实 640×480 菜谱页渲染「今日粗估：369千卡 · 蛋白16/60g · 蔬菜300g」条（`data/board_nutrition_ui.png`；脚本预置 1 顿、无实时帧占位）验证不遮主 CTA；厨房实景下的语音识别/真实做菜完成记账仍未在本轮验证。
