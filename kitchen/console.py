@@ -1722,6 +1722,20 @@ input[type=text]:focus{border-color:var(--orange)}
 .grid.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media (max-width:900px){.grid.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:560px){.grid.g4{grid-template-columns:1fr 1fr}}
+.audit-head{display:flex;gap:12px 16px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:0 0 12px;min-width:0}
+.audit-head h2.sec{flex:1 1 320px;min-width:0;flex-wrap:wrap;margin:0;line-height:1.45}
+.audit-head h2.sec small{flex:1 1 100%;line-height:1.45}
+.audit-actions-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end;min-width:0;max-width:100%}
+.audit-actions-bar .btn{white-space:nowrap}
+#tab-audit .audit-conclusion{margin-top:0}
+@media (max-width:720px){
+  .audit-head{align-items:stretch}
+  .audit-head h2.sec{flex-basis:100%}
+  .audit-actions-bar{width:100%;justify-content:flex-start}
+}
+@media (max-width:420px){
+  .audit-actions-bar .btn{flex:1 1 calc(50% - 4px);padding-left:8px;padding-right:8px}
+}
 .audit-conclusion{border-width:1px;border-left-width:5px}
 .audit-conclusion.ok{border-color:rgba(53,194,168,.55);border-left-color:var(--teal);background:linear-gradient(135deg,rgba(53,194,168,.13),rgba(14,48,45,.94))}
 .audit-conclusion.warn{border-color:rgba(255,193,77,.55);border-left-color:var(--amber);background:linear-gradient(135deg,rgba(255,193,77,.12),rgba(14,48,45,.94))}
@@ -1942,9 +1956,9 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   </section>
 
   <section class="tab" id="tab-audit">
-    <div class="row spread">
-      <h2 class="sec" style="margin:0">记录与报告 <small>巡检 / 烹饪截图证据 · 哈希链复核 · 可导出报告</small></h2>
-      <div class="row">
+    <div class="audit-head">
+      <h2 class="sec">记录与报告 <small>巡检 / 烹饪截图证据 · 哈希链复核 · 可导出报告</small></h2>
+      <div class="audit-actions-bar">
         <button class="btn sm" id="btnAuditRefresh" type="button">刷新复核</button>
         <a class="btn sm" id="btnAuditHtml" href="/api/export.html">导出复盘 HTML</a>
         <a class="btn sm" id="btnAuditDaily" href="/api/report/daily.md">今日日报 MD</a>

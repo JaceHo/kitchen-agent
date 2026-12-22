@@ -123,6 +123,7 @@ def test_unified_admin_and_independent_phone_capture_page(tmp_path):
         assert "烹饪（食材池/选菜/做菜）" in html and "菜谱（食材池/选菜/做菜）" not in html
         assert "AbortController" in html and "请求超时，请稍后重试" in html and "连接中断，正在自动重试…" in html
         assert "downloadReport" in html and "导出中…" in html and "zaoling_daily.md" in html
+        assert 'class="audit-head"' in html and "audit-actions-bar" in html and ".audit-head{" in html
         assert 'data-tab="capture"' not in html and 'id="tab-capture"' not in html
         assert 'id="pantryPanel"' in html and 'id="tab-recipes"' in html
         recipes_part = html[html.index('id="tab-recipes"'):html.index('id="tab-notify"')]
