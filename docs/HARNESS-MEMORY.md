@@ -73,7 +73,12 @@ python3 scripts/claims_lint.py
 - 全量回归：`1635 passed, 35 skipped`（改动前基线 `1604 passed, 35 skipped`）。
 - `scripts/claims_lint.py`：PASS（14 个对外口径文件已扫描，含本文档）。
 
+### 板端部署冒烟（2026-12-22）
+
+- 已用 `./scripts/deploy_qa.sh --apply` 将提交 `0efd6a5` 部署到松果CAM（`root@10.8.161.1:/maixapp/kitchen-agent`），板端 `compileall` 与新模块 import 通过，`launcher.service` / `kitchen-photo-inbox.service` 均为 active。
+- 停止 launcher 后以 `board_run.py --ui --rounds 1 --targets stove,person --no-push --no-voice --no-omni` 冒烟（真实 MAP 一轮）：退出码 0，640×480 巡检渲染正常；`/tmp/ui_events.jsonl` 出现 `diet_loaded(chain_ok=true)`、`experience_loaded(chain_ok=true)`、`harness_ready(loop=observe/decide/act/verify/remember, actions=7, has_verifier=true, has_experience=true, visual_async=true)`；因本轮没有步骤切换或风险等级变化，`visual_verify` 调用数为 0（符合按需触发预期）。冒烟后已重新启动 launcher 并确认 active。
+
 ### 验证边界
 
-- 以上为 Mac dev 环境（fake 硬件/Mock 视觉函数）验证；真实板端部署与 CAM 实机双目标巡检/语音交互需在部署后复验，不在本轮 dev 结果内。
+- 以上 Mac dev 结果为 fake 硬件/Mock 视觉函数验证；板端只完成部署冒烟（启动接线 + 一轮真实巡检），**尚未**在真机麦克风/TTS 上复验语音经验查询/清空，也尚未在板端触发真实的 VLM 步骤/风险复核（需构造步骤切换或风险变化，会走 MAP 调用）。
 - 未引入向量库、未新增云端依赖；经验/饮食/审计均落本地文件并支持清空。
