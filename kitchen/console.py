@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""灶灵 ZaoLing 统一家庭站：单文件 HTML + Python 标准库 HTTP 服务。
+"""灶灵 ZaoLing 管理台（含独立手机补拍页）：单文件 HTML + Python 标准库 HTTP 服务。
 
 一个端口（默认 8770）、一个入口、一套鉴权与品牌：
   今日看板 · 记录与报告 · 菜谱与食材（内含「家里的食材本」与拍照入本） · 场景预设 · 通知与硬件 · 模拟灶灵
@@ -1605,7 +1605,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>灶灵 ZaoLing · 家庭站</title>
+<title>灶灵 ZaoLing · 管理台</title>
 <link rel="icon" id="favicon" type="image/png">
 <style>
 :root{
@@ -1908,8 +1908,8 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div class="brand">
       <div class="logo"><img id="brandLogo" src="__ZAOLING_LOGO_DATA_URI__" alt="灶灵 ZaoLing"></div>
       <div>
-        <h1>灶灵 ZaoLing <span>家庭站</span></h1>
-        <p>管理台 + 手机补拍 · 同一个入口 · 离开厨房也盯着灶台</p>
+        <h1>灶灵 ZaoLing <span>管理台</span></h1>
+        <p>灶台哨兵（巡检）+ 灶台私厨 · 后台 / 接口 / 数据 / 多端页面（手机补拍）· 同一个入口</p>
       </div>
     </div>
     <div class="top-actions">
@@ -1917,7 +1917,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     </div>
   </header>
 
-  <nav class="tabs" id="tabs" role="tablist" aria-label="灶灵家庭站">
+  <nav class="tabs" id="tabs" role="tablist" aria-label="灶灵管理台">
     <button class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">今日看板</button>
     <button class="tab-btn" data-tab="audit" role="tab" aria-selected="false">记录与报告</button>
     <button class="tab-btn" data-tab="recipes" role="tab" aria-selected="false">菜谱与食材</button>
@@ -2119,7 +2119,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   </section>
 
   <footer>
-    灶灵 ZaoLing · 统一家庭站（管理台 + 手机补拍，一个入口、一套鉴权、单文件前端）<br>
+    灶灵 ZaoLing · 管理台（后台 / 接口 / 数据 / 多端页面（手机补拍），一个入口、一套鉴权、单文件前端）<br>
     营养数据为日常粗估（±30%），非医疗诊断或营养处方；模拟器不写入真实审计链。
   </footer>
 </div>
@@ -3760,9 +3760,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return True
         page_paths = ("/", "/index.html", "/capture", "/capture/")
         if self.command == "GET" and urllib.parse.urlsplit(self.path).path in page_paths:
-            body = ("<!DOCTYPE html><meta charset=utf-8><title>灶灵 ZaoLing 统一站</title>"
+            body = ("<!DOCTYPE html><meta charset=utf-8><title>灶灵 ZaoLing 管理台</title>"
                     "<body style='font-family:sans-serif;padding:24px;background:#071c1b;color:#eef8f5'>"
-                    "<h2>需要访问令牌</h2><p>这是灶灵 ZaoLing 统一站（管理台 + 手机补拍共用一个令牌）。"
+                    "<h2>需要访问令牌</h2><p>这是灶灵 ZaoLing 管理台（管理台与手机补拍共用一个令牌）。"
                     "请在地址后加 <code style='color:#ffb56b'>?token=你的令牌</code> 重新打开。</p>"
                     "</body>").encode("utf-8")
             self._send(401, body, "text/html; charset=utf-8")

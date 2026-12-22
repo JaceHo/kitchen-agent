@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""启动「灶灵 ZaoLing」统一家庭站（单文件 HTML + Python 标准库 HTTP 服务）。
+"""启动「灶灵 ZaoLing」管理台（单文件 HTML + Python 标准库 HTTP 服务）。
 
 一个端口同时提供管理台 `/` 与手机补拍 `/capture`，共用同一套 `--token` 鉴权，
 不再另起 8765 补拍端口；补拍收件箱位于 data/photo_inbox/。
@@ -28,7 +28,7 @@ from kitchen import console  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="灶灵 ZaoLing 统一家庭站：管理台 + 手机补拍（局域网可访问）")
+    p = argparse.ArgumentParser(description="灶灵 ZaoLing 管理台（含独立手机补拍页，局域网可访问）")
     p.add_argument("--host", default=None, help="绑定地址（默认 127.0.0.1；--lan 时 0.0.0.0）")
     p.add_argument("--lan", action="store_true", help="允许局域网/手机访问（绑定 0.0.0.0）")
     p.add_argument("--port", type=int, default=int(os.environ.get("KITCHEN_CONSOLE_PORT", "8770")),
@@ -54,7 +54,7 @@ def main(argv=None) -> int:
         return 2
     port = srv.server_address[1]
     token_q = f"?token={args.token}" if args.token else ""
-    print("灶灵 ZaoLing 统一家庭站已启动（Ctrl+C 停止）")
+    print("灶灵 ZaoLing 管理台已启动（Ctrl+C 停止）")
     print(f"  本机管理台: http://127.0.0.1:{port}/{token_q}")
     print(f"  本机手机补拍: http://127.0.0.1:{port}/capture{token_q}")
     if host in ("0.0.0.0", "::"):
