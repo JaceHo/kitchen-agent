@@ -31,7 +31,7 @@
 5. **退出兜底**：主循环退出时若仍在 dim/sleep，会先 `wake_screen()` 恢复背光并恢复音频监听，避免把黑屏留给 launcher。
 6. **背光标称值保护**：进入 UI 时读取 `Display.get_backlight()` 作为恢复值；若上次异常退出留下 0，回退 100 防止唤醒仍黑屏。
 7. **辅助灯恢复**：休眠前若 `maix.light.Light` 原本点亮，休眠时 `off()`，唤醒时 `on()`；原本关闭则不动（真机默认 `is_on=False, freq=10000`）。
-8. **常驻服务边界**：`zaoling-photo-inbox.service` 仍保持监听（手机补图是唤醒/补拍入口）；Omni 仅按需启动、休眠前必须退出（`_power_block_reason` 阻止休眠）；TTS 播报中/队列非空不休眠，休眠中无音频播放；关闭 ASR 可选 `--idle-sleep-audio`，此时触摸仍可唤醒。
+8. **常驻服务边界**：`zaoling-console.service` 统一站（8770，管理台 + `/capture` 手机补拍）仍保持监听（手机补图是唤醒/补拍入口；旧 8765 独立服务已并入该站）；Omni 仅按需启动、休眠前必须退出（`_power_block_reason` 阻止休眠）；TTS 播报中/队列非空不休眠，休眠中无音频播放；关闭 ASR 可选 `--idle-sleep-audio`，此时触摸仍可唤醒。
 
 ## 2. 参数（CLI / 环境变量）
 

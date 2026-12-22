@@ -1,6 +1,6 @@
 # 板端部署 preflight 清单（松果CAM · D0-D1 执行，2026-12-18 立）
 
-## 0.3 灶灵一键部署（推荐；后端 + 前屏 App + 管理台 + 手机补拍）
+## 0.3 灶灵一键部署（推荐；后端 + 前屏 App + 统一家庭站）
 
 ```bash
 ./scripts/deploy_zaoling.sh --apply                    # 可反复执行：每次替换为新版并重启服务/App
@@ -11,17 +11,18 @@
 一次 `--apply` 幂等完成 6 件事：
 1. **后端**：rsync 仓库 → `/maixapp/zaoling`（排除 `data/`、`.git/`、缓存，不碰板端数据）；
 2. **前屏 App**：rsync `board_app/` → `/maixapp/apps/kitchen_agent/`，并用 `gen_app_info.py` 注册 launcher；
-3. **管理台**：写入并启用 `zaoling-console.service`（systemd，`Restart=always`，端口 8770），自动清掉旧的 nohup 管理台进程；
-4. **手机补拍**：写入并重启 `zaoling-photo-inbox.service`（systemd，端口 8765，沿用已有 token）；
-5. **App 重启**：重启 `launcher.service` → `maix.app.switch_app("kitchen_agent")` 拉起新版；
-6. **健康检查**：本机回环验证 `/api/dashboard`、`/health`，打印手机入口 URL。
+3. **统一家庭站**：写入并启用 `zaoling-console.service`（systemd，`Restart=always`，端口 8770）；同一服务同时承载管理台 `/`、手机补拍 `/capture` 与 `/api/photo/*`，共用一套 `--token` 鉴权；自动停用/归档旧 8765 独立补拍服务并清理旧进程；
+4. **App 重启**：重启 `launcher.service` → `maix.app.switch_app("kitchen_agent")` 拉起新版；
+5. **App 进程检查**：轮询验证 launcher 拉起的是新版前屏 App；
+6. **健康检查**：本机回环验证 `/api/dashboard`、`/api/photo/health`、`/capture`，打印统一入口 URL。
 
-板端手机入口（实测）：
-- 管理台/查看：`http://192.168.31.186:8770/`
-- 手机补拍上传/回看：`http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>`（token 见板端 `/root/.config/zaoling/photo_inbox.env`）
+板端手机/电脑统一入口（实测）：
+- 统一管理台：`http://192.168.31.186:8770/`
+- 手机补拍直达（同站点、无独立 token）：`http://192.168.31.186:8770/capture`
+- 旧 8765 独立补拍服务已退役；历史照片仍在 `/maixapp/zaoling/data/photo_inbox`，由统一站直接读写。
 
 > 旧的 `./scripts/deploy_qa.sh --apply` 已改为委托本脚本（不再只同步仓库）。
-> 从旧名升级也无需手工搬文件：`--apply` 会自动把板端 `/maixapp/kitchen-agent` 迁到 `/maixapp/zaoling`、`/root/.config/kitchen-agent` 迁到 `/root/.config/zaoling`，并停用/归档旧 `kitchen-console.service` 与 `kitchen-photo-inbox.service`。
+> 从旧名升级也无需手工搬文件：`--apply` 会自动把板端 `/maixapp/kitchen-agent` 迁到 `/maixapp/zaoling`、`/root/.config/kitchen-agent` 迁到 `/root/.config/zaoling`，并停用/归档旧 `kitchen-console.service`、`kitchen-photo-inbox.service` 及 `zaoling-photo-inbox.service`。
 
 > 来源：群内高频故障（相机占用/o5 权限 404/黑屏/首启报错/NTP 竞态）+ CPM Harness 文档 +
 > 松伴 SongBan 被批评的「首装链路长」。板到后**先过本清单再跑第一条判定**。
@@ -189,33 +190,35 @@ KITCHEN_PHOTO_INBOX=/maixapp/zaoling/data/photo_inbox
 launcher 重启后生效；不设该变量时，手机补图请求/收集回调为空，点「手机补图」会诚实提示
 「手机补图未配置」，不影响随口说与实时相机。
 
-**怎么上传**（dev / 本机联调）——手机直接打开网页拍照/选图，不用命令行：
+**怎么上传**（dev / 本机联调，统一站同一入口）——手机直接打开网页拍照/选图，不用命令行：
 ```sh
 cd ~/code/zaoling
-# --lan 手机才访问得到；--token 设口令（同网段不再任何人都能传/看）
-python3 -m kitchen.photo_inbox --root data/photo_inbox --lan --token mysecret
-# 手机浏览器打开（口令在 URL 里）：http://<跑服务那台机器的局域网IP>:8765/?token=mysecret
-# 页面里「选择文件/拍照」→「上传照片」→ 看到"上传成功"即可回板子点「收补图」
+# --lan 手机才访问得到；--token 可选，设了则整站（管理台 + /capture + /api/photo/*）统一校验
+python3 scripts/console.py --lan --port 8770 --data-dir data
+# 手机/电脑统一入口：http://<跑服务那台机器的局域网IP>:8770/
+# 手机补拍直达（同一页面、同一端口）：http://<跑服务那台机器的局域网IP>:8770/capture
+# 页面里「拍冰箱 / 橱柜」→「上传照片」→ 看到"上传成功"即可回灶灵屏幕点「收补图」
 ```
-页面本身就是一个上传表单（`GET /` 返回），JS 把图片 raw POST 到 `POST /upload?name=...`，
-验图/去重/落盘逻辑与板端 CPM Harness 工具写目录完全同构。上传失败显示**中文原因**
+统一站由 `kitchen/console.py` 内嵌「拍照入本」Tab，JS 把图片 raw POST 到 `POST /api/photo/upload?name=...`（兼容 `/upload` 别名），
+后端直接复用 `PhotoInbox.receive` 验图/去重/落盘，与板端 CPM Harness 工具写同一目录完全同构。上传失败显示**中文原因**
 （空图/太大/格式不对分别提示），不会只甩英文 `bad_image`；超大包先读完再回 413，不会掐断手机连接。
 
-**页面三个只读区**（同一个网页，无需另开 App）：
-- 状态行：请求/收到/重复/拒绝/合并计数，取自 `GET /status`；
-- 历史回看：最近 30 张**已被消费的补拍图**（自己上传、设备收编）缩略图 + 时间，取自 `GET /history`（读 `consumed.jsonl`）+ `GET /photo/<name>`；**看不到设备固定机位采集的画面——那部分只在板上，手机不展示**；
+**页面三个只读区**（统一站「拍照入本」Tab，无需另开 App）：
+- 状态行：请求/收到/重复/拒绝/合并计数，取自 `GET /api/photo/status`；
+- 历史回看：最近 30 张**已被消费的补拍图**（自己上传、设备收编）缩略图 + 时间，取自 `GET /api/photo/history`（读 `consumed.jsonl`）+ `GET /api/photo/photo/<name>`；**看不到设备固定机位采集的画面——那部分只在板上，手机不展示**；
 - 上传后自动刷新状态与历史。**只读**：手机只写一张图、不写决策——`collect()`（取图→旋正压缩→`inventory_from_photos` 合并→重算推荐）只在设备端；不碰安全状态机、不影响盘点/告警处置。
 
-**鉴权**（可选，共享口令）：`--token <口令>` 后，所有端点要 `X-Token: <口令>` 或 URL `?token=<口令>`；
-页面自身请求会自动带上注入的口令。`--lan` 对外但没设 `--token` 时启动会打警告。
+**鉴权**（可选，共享口令，全站统一）：`scripts/console.py --token <口令>` 后，`/`、`/capture`、所有 `/api/*`（含 `/api/photo/upload`）都要 `X-Console-Token: <口令>` 或 URL `?token=<口令>`；
+页面自身请求会自动带上同一口令。板端当前部署不设 token（家庭可信局域网直接打开 8770），不再有 8765 第二套 token。
 口令只是同网段防误入，**不是**公网鉴权——不要暴露到公网、不要传敏感图。
 
-- 本机自测也可不开网页直接传：
-  `curl --data-binary @fridge.jpg 'http://127.0.0.1:8765/upload?name=fridge.jpg'`
-- `curl 'http://127.0.0.1:8765/status'` 看状态计数；`/history` 看历史；`/health` 看待收/已消费。
+- 本机自测也可不开网页直接传（统一站端口 8770）：
+  `curl --data-binary @fridge.jpg 'http://127.0.0.1:8770/api/photo/upload?name=fridge.jpg'`
+  （设了 `--token` 时加 `-H 'X-Console-Token: <口令>'` 或 `?token=<口令>`）
+- `curl 'http://127.0.0.1:8770/api/photo/status'` 看状态计数；`/api/photo/history` 看历史；`/api/photo/health` 看待收/已消费/健康。
 - 默认只绑 `127.0.0.1`（只有跑服务那台机器能开网页）；**手机要从自己浏览器上传必须 `--lan`**。
-- 板上不跑 HTTP 服务（MaixPy 无完整栈），走 CPM Harness 工具把图片写进同一 inbox 目录；
-  网页/HTTP 是 dev 联调与「只读回看」触点，不改变 §0.1「主交互必须是常驻设备」的边界。
+- 板端由 systemd `zaoling-console.service` 托管统一站（8770），同时写/读 `/maixapp/zaoling/data/photo_inbox`；
+  `python3 -m kitchen.photo_inbox` 与 8765 独立服务仅保留为历史调试入口，不再由部署脚本安装，不改变 §0.1「主交互必须是常驻设备」的边界。
 
 **屏幕操作（统一食材池）**：空状态与确认页都有「手机补图」按钮；第一次点发请求并变
 「收补图」，第二次点收件箱合并识别，按来源 `phone` 并入食材池（确认页 chips 上会标注来源），

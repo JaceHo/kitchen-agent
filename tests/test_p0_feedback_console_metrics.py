@@ -414,21 +414,28 @@ def test_deploy_zaoling_covers_all_components_and_is_idempotent():
         "MIGRATED_APP_DIR",
         "MIGRATED_CONFIG_DIR",
         "systemctl disable --now kitchen-console.service kitchen-photo-inbox.service",
+        "systemctl disable --now '${PHOTO_SERVICE}'",
         'APP_ID="kitchen_agent"',
         "APPS_DIR}/${APP_ID}",
         "zaoling-console.service",
         "zaoling-photo-inbox.service",
-        "systemctl enable --now '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'",
-        "systemctl restart '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'",
+        "systemctl enable --now '${CONSOLE_SERVICE}'",
+        "systemctl restart '${CONSOLE_SERVICE}'",
         "Restart=always",
         "switch_app",
         "fn('kitchen_agent')",
         "CONSOLE_OK",
         "PHOTO_INBOX_OK",
+        "CAPTURE_PAGE_OK",
+        "/api/photo/health",
+        "/capture",
         "--apply",
-        "PHOTO_INBOX_TOKEN",
     ):
         assert needle in text, needle
+    # 统一站：旧 8765 独立服务只退役，不再安装/启用/保留 ExecStart
+    assert "systemctl enable --now '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'" not in text
+    assert "systemctl restart '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'" not in text
+    assert "ExecStart=${CONFIG_DIR}/run_photo_inbox.sh" not in text
     # 每次 apply 都可替换：先 stop/占端口清理，再 enable --now + restart
     assert "ss -ltnp" in text and "kill" in text
     wrapper = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")

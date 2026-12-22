@@ -4,7 +4,7 @@
 > 项目目录与仓库部署路径：`~/code/zaoling` → `/maixapp/zaoling`（板端 launcher app id 保留 `kitchen_agent`、Python 包保留 `kitchen`、环境变量保留 `KITCHEN_*`，兼容已有启动与配置契约）。
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
-> 当前状态（2026-12-21）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-photo-inbox / 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
+> 当前状态（2026-12-22）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
 > 远端镜像：<https://github.com/JaceHo/kitchen-agent>（远端仓库名暂沿用旧名；**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.6**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
@@ -136,11 +136,11 @@ python3 scripts/review_packet.py                      # 评审证据包 docs/REV
 python3 scripts/board_preflight.py                    # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
 ```
 
-板端一键部署（后端 + 前屏 App + systemd 管理台 8770 + 手机补拍 8765，自动重启 App；可反复 apply 覆盖升级）：
+板端一键部署（后端 + 前屏 App + systemd 统一站 8770（管理台 + 手机补拍同端口），自动重启 App；可反复 apply 覆盖升级）：
 
 ```bash
 ./scripts/deploy_zaoling.sh --apply
-# 手机入口：管理台 http://192.168.31.186:8770/ · 补拍上传 http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>
+# 手机/电脑统一入口：http://192.168.31.186:8770/ · 手机补拍直达（同站点）：http://192.168.31.186:8770/capture
 ```
 
 板端（真机 qa 冒烟）：

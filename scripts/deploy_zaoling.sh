@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# 灶灵 ZaoLing 一键部署（替换式 apply）：后端 + 前屏 App + 管理台服务 + 手机补拍服务。
+# 灶灵 ZaoLing 一键部署（替换式 apply）：后端 + 前屏 App + 统一家庭站服务。
 #
 # 一次 --apply 幂等完成：
 #   0) 路径迁移：旧 /maixapp/kitchen-agent → /maixapp/zaoling，旧配置目录 → /root/.config/zaoling，
-#      旧 systemd 单元归档停用（不删除数据）
+#      旧 systemd 单元（含 8765 独立补拍服务）归档停用（不删除数据）
 #   1) 后端：rsync 仓库 → /maixapp/zaoling（排除 data/.git/缓存，不碰板端数据）
 #   2) 前屏 App：rsync board_app → /maixapp/apps/kitchen_agent + 注册 launcher app.info
 #      （launcher app id 仍为 kitchen_agent，兼容已有图标/启动契约）
-#   3) 管理台：安装/刷新 zaoling-console.service（systemd，替代手工 nohup；端口 8770）
-#   4) 手机补拍/回看：确保 zaoling-photo-inbox.service 启用并重启（端口 8765，沿用已有 token）
+#   3) 统一家庭站：安装/刷新 zaoling-console.service（systemd；端口 8770 同时提供
+#      管理台 `/` 与手机补拍 `/capture`，共用一套鉴权；不再启动 8765 第二服务）
+#   4) 健康检查：本机回环检查管理台、统一补拍 API、App 进程，并打印唯一入口 URL
 #   5) 前端 App 重启：重启 launcher.service → maix.app.switch_app("kitchen_agent") 拉起新版
-#   6) 健康检查：本机 curl 管理台 / 手机补拍 / App 进程，并打印手机可直接打开的两个 URL
+#   6) 输出手机/电脑统一入口（http://<lan>:8770/ 与 /capture）
 #
 # 用法：
 #   ./scripts/deploy_zaoling.sh                 # dry-run（只打印要做什么）
@@ -25,10 +26,11 @@ LEGACY_APP_DIR="/maixapp/kitchen-agent"
 CONFIG_DIR="/root/.config/zaoling"
 LEGACY_CONFIG_DIR="/root/.config/kitchen-agent"
 CONSOLE_SERVICE="zaoling-console.service"
+# 历史独立手机补拍服务（已合并进 8770 统一站；变量仅用于停用/归档/清理旧端口）
 PHOTO_SERVICE="zaoling-photo-inbox.service"
 APPS_DIR="/maixapp/apps"
 CONSOLE_PORT="${KITCHEN_CONSOLE_PORT:-8770}"
-PHOTO_PORT="${PHOTO_INBOX_PORT:-8765}"
+LEGACY_PHOTO_PORT="${PHOTO_INBOX_PORT:-8765}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPLY=0
 RESTART_APP=1
@@ -79,7 +81,8 @@ if [ "$APPLY" = 0 ]; then
   echo "[dry-run] 路径迁移：${LEGACY_APP_DIR} → ${APP_DIR}；${LEGACY_CONFIG_DIR} → ${CONFIG_DIR}；停用旧 kitchen-* systemd 单元"
   echo "[dry-run] 后端同步：${RSYNC_BASE[*]}"
   echo "[dry-run] 前屏 App 同步：${RSYNC_APP[*]}"
-  echo "[dry-run] 安装并重启 systemd 服务：${CONSOLE_SERVICE} (:$CONSOLE_PORT) + ${PHOTO_SERVICE} (:$PHOTO_PORT)"
+  echo "[dry-run] 安装并重启统一站服务：${CONSOLE_SERVICE} (:$CONSOLE_PORT，管理台 / + 手机补拍 /capture)"
+  echo "[dry-run] 退役旧独立补拍服务：${PHOTO_SERVICE} (:$LEGACY_PHOTO_PORT) 与 kitchen-photo-inbox.service"
   echo "[dry-run] 重启 launcher + 拉起 ${APP_ID}（可用 --no-restart-app 跳过）"
   echo "== dry-run 结束；加 --apply 执行（每次执行都会替换为新版，可反复跑）"
   exit 0
@@ -133,11 +136,13 @@ PY
     mv /root/.cache/kitchen-agent/tts /root/.cache/zaoling/tts
   fi
   # 停用旧 systemd 单元并归档文件（不删除旧 unit，放 config/attic）
+  # 包含 8765 独立补拍服务：统一站上线后由 8770 同端口 /capture 接管，不再保留第二入口/第二套 token
   systemctl disable --now kitchen-console.service kitchen-photo-inbox.service 2>/dev/null || true
+  systemctl disable --now '${PHOTO_SERVICE}' 2>/dev/null || true
   mkdir -p '${CONFIG_DIR}/attic'
-  for u in kitchen-console.service kitchen-photo-inbox.service; do
+  for u in kitchen-console.service kitchen-photo-inbox.service '${PHOTO_SERVICE}'; do
     if [ -f /etc/systemd/system/\$u ]; then
-      mv /etc/systemd/system/\$u '${CONFIG_DIR}/attic/'\"\$u\".legacy
+      mv /etc/systemd/system/\$u '${CONFIG_DIR}/attic/'\"\$u\".legacy.\$(date +%Y%m%d-%H%M%S)
     fi
   done
   systemctl daemon-reload"
@@ -158,12 +163,12 @@ ssh "${SSH_OPTS[@]}" "$HOST" "set -e
   grep -q '^\[${APP_ID}\]' app.info && echo APP_REGISTERED=${APP_ID}
   cd '${APP_DIR}' && python3 -m compileall -q kitchen scripts && echo COMPILE_OK"
 
-echo "-- 3/6 安装/刷新灶灵管理台与手机补拍 systemd 服务（替代手工 nohup，:${CONSOLE_PORT} / :${PHOTO_PORT}）"
+echo "-- 3/6 安装/刷新统一家庭站 systemd 服务（:${CONSOLE_PORT} 管理台 + 手机补拍 /capture；退役 :${LEGACY_PHOTO_PORT}）"
 ssh "${SSH_OPTS[@]}" "$HOST" "set -e
   mkdir -p '${CONFIG_DIR}'
   cat > /etc/systemd/system/${CONSOLE_SERVICE} <<'UNIT'
 [Unit]
-Description=ZaoLing Admin Console (LAN, ${CONSOLE_PORT})
+Description=ZaoLing Unified Family Site (LAN, ${CONSOLE_PORT}; console + mobile capture)
 After=network-online.target
 Wants=network-online.target
 
@@ -177,75 +182,25 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-  # 清掉历史上手工 nohup / 旧服务残留的占端口进程（8770 与 8765），统一交给 systemd 托管
+  # 清掉历史上手工 nohup / 旧服务残留的占端口进程（8770 主入口 + 8765 旧补拍端口），统一交给 systemd 托管
   systemctl stop '${CONSOLE_SERVICE}' 2>/dev/null || true
   systemctl stop '${PHOTO_SERVICE}' 2>/dev/null || true
-  for port in ${CONSOLE_PORT} ${PHOTO_PORT}; do
+  systemctl disable '${PHOTO_SERVICE}' 2>/dev/null || true
+  if [ -f /etc/systemd/system/${PHOTO_SERVICE} ]; then
+    mv /etc/systemd/system/${PHOTO_SERVICE} '${CONFIG_DIR}/attic/${PHOTO_SERVICE}.legacy.'\$(date +%Y%m%d-%H%M%S)
+  fi
+  for port in ${CONSOLE_PORT} ${LEGACY_PHOTO_PORT}; do
     for pid in \$(ss -ltnp 2>/dev/null | grep \":\$port \" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
       [ -n \"\$pid\" ] && kill \"\$pid\" 2>/dev/null || true
     done
   done
   sleep 1
-  # 手机补拍服务：沿用已有 token；仅首次缺文件时补默认配置
-  if [ ! -f '${CONFIG_DIR}/photo_inbox.env' ]; then
-    umask 077
-    printf 'PHOTO_INBOX_TOKEN=%s\\nPHOTO_INBOX_ROOT=%s/data/photo_inbox\\nPHOTO_INBOX_PORT=%s\\n' \
-      \"camai\$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \\n')\" '${APP_DIR}' '${PHOTO_PORT}' \
-      > '${CONFIG_DIR}/photo_inbox.env'
-  fi
-  # 若旧 env 里的 PHOTO_INBOX_ROOT 指向旧目录，统一改到新数据目录（保留 token / port）
-  python3 - <<'PY'
-from pathlib import Path
-p = Path('${CONFIG_DIR}/photo_inbox.env')
-try:
-    lines = p.read_text(encoding='utf-8').splitlines()
-except Exception:
-    lines = []
-out = []
-has_root = False
-for line in lines:
-    if line.startswith('PHOTO_INBOX_ROOT='):
-        out.append('PHOTO_INBOX_ROOT=${APP_DIR}/data/photo_inbox')
-        has_root = True
-    else:
-        out.append(line)
-if not has_root:
-    out.append('PHOTO_INBOX_ROOT=${APP_DIR}/data/photo_inbox')
-p.write_text('\n'.join(out) + '\n', encoding='utf-8')
-PY
-  cat > '${CONFIG_DIR}/run_photo_inbox.sh' <<'SH'
-#!/bin/sh
-set -eu
-set -a
-. ${CONFIG_DIR}/photo_inbox.env
-set +a
-cd ${APP_DIR}
-P=8765
-[ -n \"\${PHOTO_INBOX_PORT:-}\" ] && P=\"\$PHOTO_INBOX_PORT\"
-exec /usr/bin/env python3 -m kitchen.photo_inbox --root \"\${PHOTO_INBOX_ROOT:-${APP_DIR}/data/photo_inbox}\" --lan --port \"\$P\" --token \"\${PHOTO_INBOX_TOKEN:-}\"
-SH
-  chmod 700 '${CONFIG_DIR}/run_photo_inbox.sh'
-  cat > /etc/systemd/system/${PHOTO_SERVICE} <<'UNIT'
-[Unit]
-Description=ZaoLing mobile photo inbox (LAN)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=${CONFIG_DIR}/run_photo_inbox.sh
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-UNIT
   systemctl daemon-reload
-  systemctl enable --now '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'
-  systemctl restart '${CONSOLE_SERVICE}' '${PHOTO_SERVICE}'
-  echo SERVICES_RESTARTED=${CONSOLE_SERVICE},${PHOTO_SERVICE}"
+  systemctl enable --now '${CONSOLE_SERVICE}'
+  systemctl restart '${CONSOLE_SERVICE}'
+  echo SERVICES_RESTARTED=${CONSOLE_SERVICE}"
 
-echo "-- 4/6 健康检查（本机回环）"
+echo "-- 4/6 健康检查（本机回环：管理台与手机补拍同一端口）"
 ssh "${SSH_OPTS[@]}" "$HOST" "set -e
   python3 - <<'PY'
 import json, time, urllib.request
@@ -254,36 +209,20 @@ for _ in range(20):
         with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/dashboard', timeout=4) as r:
             d = json.loads(r.read().decode())
         assert 'patrol_rounds' in d
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/photo/health', timeout=4) as r:
+            h = json.loads(r.read().decode())
+        assert h.get('ok') is True
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/capture', timeout=4) as r:
+            page = r.read().decode('utf-8')
+        assert '拍照入本' in page and '/api/photo/upload' in page
         print('CONSOLE_OK patrol_rounds=%s chain_ok=%s' % (d.get('patrol_rounds'), (d.get('chain') or {}).get('ok')))
+        print('PHOTO_INBOX_OK unified_port=%s waiting=%s' % (${CONSOLE_PORT}, h.get('waiting', 0)))
+        print('CAPTURE_PAGE_OK')
         break
     except Exception:
         time.sleep(0.5)
 else:
-    raise SystemExit('CONSOLE_HEALTH_FAIL')
-PY
-  python3 - <<'PY'
-import time, urllib.request, urllib.parse
-from pathlib import Path
-token = ''
-try:
-    for line in Path('${CONFIG_DIR}/photo_inbox.env').read_text().splitlines():
-        if line.startswith('PHOTO_INBOX_TOKEN='):
-            token = line.split('=', 1)[1].strip()
-except Exception:
-    pass
-url = 'http://127.0.0.1:${PHOTO_PORT}/health'
-if token:
-    url += '?token=' + urllib.parse.quote(token)
-for _ in range(20):
-    try:
-        with urllib.request.urlopen(url, timeout=4) as r:
-            assert r.status == 200
-        print('PHOTO_INBOX_OK')
-        break
-    except Exception:
-        time.sleep(0.5)
-else:
-    raise SystemExit('PHOTO_INBOX_HEALTH_FAIL')
+    raise SystemExit('UNIFIED_SITE_HEALTH_FAIL')
 PY"
 
 if [ "$RESTART_APP" = 1 ]; then
@@ -320,20 +259,15 @@ else
   echo "-- 5/6 跳过 App 重启（--no-restart-app）"
 fi
 
-echo "-- 6/6 输出手机 / 局域网入口"
+echo "-- 6/6 输出手机 / 局域网统一入口"
 ssh "${SSH_OPTS[@]}" "$HOST" "python3 - <<'PY'
 import subprocess
-from pathlib import Path
 ips = subprocess.run(['hostname','-I'], capture_output=True, text=True).stdout.split()
 lan = next((x for x in ips if x.startswith('192.168.')), next((x for x in ips if x.startswith('10.')), '127.0.0.1'))
-token = ''
-try:
-    for line in Path('${CONFIG_DIR}/photo_inbox.env').read_text().splitlines():
-        if line.startswith('PHOTO_INBOX_TOKEN='): token = line.split('=',1)[1].strip()
-except Exception: pass
 print('前端 App（板载前屏）: launcher 应用 ${APP_ID}（桌面向左/找到 灶灵）')
-print('手机查看 / 管理台 : http://%s:${CONSOLE_PORT}/' % lan)
-print('手机补拍 / 回看   : http://%s:${PHOTO_PORT}/?token=%s' % (lan, token))
+print('手机/电脑统一入口 : http://%s:${CONSOLE_PORT}/' % lan)
+print('手机补拍直达      : http://%s:${CONSOLE_PORT}/capture' % lan)
+print('说明：管理台与手机补拍同一端口、同一鉴权；旧 8765 独立补拍服务已停用归档')
 PY"
 
 echo "== 灶灵部署完成（可反复执行 ./scripts/deploy_zaoling.sh --apply 覆盖升级）"

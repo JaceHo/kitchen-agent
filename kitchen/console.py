@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""灶灵 ZaoLing 管理台：单文件 HTML + Python 标准库 HTTP 服务。
+"""灶灵 ZaoLing 统一家庭站：单文件 HTML + Python 标准库 HTTP 服务。
 
-五个 Tab：
-  今日看板 · 场景预设 · 菜谱与食材 · 通知与硬件 · 模拟灶灵
+一个端口（默认 8770）、一个入口、一套鉴权与品牌：
+  今日看板 · 拍照入本 · 菜谱与食材 · 场景预设 · 通知与硬件 · 模拟灶灵
+  `/` 是管理台；`/capture` 是同一个页面的手机补拍视图（同一站点、同一 `--token`）。
 
 设计纪律：
 - HTTP 只用标准库（http.server / json / csv / mimetypes），不新增 Flask/前端构建依赖；
+  手机补拍复用 `kitchen.photo_inbox.PhotoInbox`（Pillow 验图，沿用板端已有依赖）；
 - 只读本机 `data/audit.jsonl`、`diet_log.jsonl`、`ui_events.jsonl` 等既有真源，
   不造一份平行数据库；导出 CSV/HTML 直接复用 audit 证据链；
-- 所有写操作（应用预设 / 模拟）都是显式 POST，模拟器**不写真实审计链**；
+- 所有写操作（应用预设 / 模拟 / 补拍上传）都是显式 POST，模拟器**不写真实审计链**；
 - 手机通过局域网访问：`python3 scripts/console.py --lan --port 8770`
-  （共享网络建议加 `--token ...`；页面会保留 token 到后续 API 请求）。
+  （共享网络建议加 `--token ...`，全站统一校验，不再有第二个端口/第二套 token）。
 """
 from __future__ import annotations
 
@@ -425,14 +427,30 @@ class ConsoleApp:
     """管理台数据聚合 + 写操作；与 HTTP 解耦，方便测试直接调用。"""
 
     def __init__(self, data_dir: str | Path, *, recipes_path: str | Path | None = None,
-                 now_fn=None, token: str = ""):
+                 now_fn=None, token: str = "", photo_inbox=None):
         self.data_dir = Path(data_dir)
         self.recipes_path = Path(recipes_path) if recipes_path else ROOT / "kitchen" / "recipes.json"
         self.now_fn = now_fn or time.time
         self.token = str(token or "")
         self._lock = threading.RLock()
         self._recipes_cache: list[dict] | None = None
+        self._photo_inbox = photo_inbox
+        self._photo_inbox_lock = threading.Lock()
         self.simulator = Simulator(self)
+
+    @property
+    def photo_inbox(self):
+        """统一站复用的手机补拍收件箱：根目录 = data_dir/photo_inbox。
+
+        鉴权统一由 ConsoleApp.authorize 负责，这里不再给 PhotoInbox 单独 token；
+        延迟初始化，避免只读看板的测试/启动在无补拍需求时提前建目录。
+        """
+        if self._photo_inbox is None:
+            with self._photo_inbox_lock:
+                if self._photo_inbox is None:
+                    from kitchen.photo_inbox import PhotoInbox
+                    self._photo_inbox = PhotoInbox(self.data_dir / "photo_inbox", token="")
+        return self._photo_inbox
 
     # ---- data access ----
     def audit_path(self) -> Path:
@@ -938,7 +956,7 @@ PAGE_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>灶灵 ZaoLing · 管理台</title>
+<title>灶灵 ZaoLing · 家庭站</title>
 <link rel="icon" id="favicon" type="image/png">
 <style>
 :root{
@@ -1054,6 +1072,69 @@ tr:last-child td{border-bottom:0}
 .toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,18px);background:#123a36;border:1px solid var(--orange);color:#fff;padding:11px 16px;border-radius:12px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:20;max-width:90vw;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align:center}
+
+/* 统一站：手机补拍（与板端 App 同一套深青 + 暖橙视觉语言） */
+.top-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.tab-btn{min-height:44px}
+.quick-capture{min-height:40px;white-space:nowrap}
+.capture-wrap{max-width:680px;margin:0 auto}
+.cap-hero{padding:14px 16px}
+.cap-hero b{font-size:14px}
+.cap-hero p{margin:4px 0 0;color:var(--muted);font-size:12.5px;line-height:1.55}
+.share-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:9px}
+#captureLink{flex:1;min-width:180px;font-size:12px;color:var(--orange2);word-break:break-all;background:rgba(7,28,27,.55);border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-height:40px;display:flex;align-items:center}
+.steps{display:flex;gap:8px;list-style:none;padding:0;margin:12px 0 0;font-size:12px;color:var(--muted)}
+.steps li{flex:1;background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:11px;padding:8px 6px;text-align:center;line-height:1.35;min-height:44px;display:flex;align-items:center;justify-content:center;gap:5px}
+.steps li b{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:50%;background:var(--line2);color:#fff;font-size:11px;flex:0 0 auto}
+.steps li.on{background:rgba(242,154,74,.14);border-color:rgba(242,154,74,.55);color:#fff;font-weight:700}
+.steps li.on b{background:var(--orange);color:#0b2423}
+.steps li.done{background:rgba(53,194,168,.12);border-color:rgba(53,194,168,.42);color:#9ee9db}
+.steps li.done b{background:var(--teal);color:#04211e}
+#f{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.shot{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;min-height:128px;border:2px dashed var(--line2);border-radius:14px;background:rgba(7,28,27,.45);color:var(--text);cursor:pointer;text-align:center;padding:16px;user-select:none;transition:.15s}
+.shot:hover{border-color:var(--orange);background:rgba(242,154,74,.07)}
+.shot:active{transform:scale(.995)}
+.shot svg{width:36px;height:36px;stroke:var(--orange2);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.shot .t{font-size:17px;font-weight:750}
+.shot .s{font-size:12px;color:var(--muted)}
+.tip{font-size:12px;color:var(--muted);margin:9px 2px 0;line-height:1.5}
+#prevWrap{display:none;gap:12px;align-items:center;margin-top:12px;background:rgba(7,28,27,.55);border:1px solid var(--line);border-radius:12px;padding:9px}
+#prev{width:88px;height:88px;object-fit:cover;border-radius:10px;background:#0a2523;flex:0 0 auto}
+.fmeta{flex:1;min-width:0;font-size:12px;color:var(--muted);word-break:break-all}
+.fmeta b{display:block;color:var(--text);font-size:13px;margin-bottom:2px}
+.mini{background:var(--panel2);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--text);min-height:44px;cursor:pointer}
+.cap-upload{width:100%;min-height:54px;font-size:16px;margin-top:12px;border-radius:13px}
+#msg{font-size:14px;margin-top:10px;min-height:22px;line-height:1.45;font-weight:600}
+#msg.ok{color:#7fe8d6} #msg.err{color:#ff9aa0}
+#done{display:none;margin-top:12px;background:rgba(53,194,168,.09);border:1px solid rgba(53,194,168,.42);border-radius:12px;padding:12px}
+#done .hd{font-size:16px;font-weight:750;color:#9ee9db;margin-bottom:4px}
+#done p{margin:0 0 10px;font-size:13px;color:var(--muted)}
+#again{width:100%;min-height:46px;border:1px solid rgba(53,194,168,.45);background:rgba(14,48,45,.8);color:#dff4ef;border-radius:10px;font-size:14px;font-weight:650;cursor:pointer}
+.status-main{font-size:16px;font-weight:700;margin:0 0 4px}
+.status-sub{font-size:13px;color:var(--muted);margin:0}
+.wait-cap{font-size:12px;color:var(--muted);margin:0 0 7px}
+#waitWrap{margin-top:10px}
+#waitRows{display:flex;gap:8px;overflow-x:auto;padding:2px 0}
+#waitRows img{width:64px;height:64px;object-fit:cover;border-radius:9px;background:#0a2523;flex:0 0 auto;cursor:zoom-in;border:2px solid var(--orange)}
+#tab-capture details{margin-top:10px;font-size:12px;color:var(--muted)}
+#tab-capture summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+#hist{display:flex;flex-direction:column;gap:8px}
+.hist-row{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;background:rgba(7,28,27,.5);border:1px solid var(--line)}
+.hist-row img,.hist-ph{width:64px;height:64px;border-radius:9px;object-fit:cover;background:#0a2523;flex:0 0 auto}
+.hist-row img{cursor:zoom-in}
+.hist-ph{display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)}
+.hist-body{min-width:0;flex:1}
+.hist-name{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-meta{font-size:12px;color:var(--muted);margin-top:2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.cap-empty{font-size:13px;color:var(--muted);margin:0;padding:6px 0;text-align:center}
+#viewer{position:fixed;inset:0;background:rgba(3,12,11,.92);display:none;align-items:center;justify-content:center;padding:20px;z-index:50}
+#viewer img{max-width:100%;max-height:80vh;border-radius:12px}
+#viewer button{position:absolute;top:max(14px,env(safe-area-inset-top));right:14px;min-width:48px;min-height:48px;border:0;border-radius:50%;background:var(--orange);color:#0b2423;font-size:18px;font-weight:800;cursor:pointer}
+@media (max-width:560px){
+  .steps{font-size:11.5px;gap:6px}.steps li{padding:7px 4px}
+  .top-actions{width:100%;justify-content:space-between}
+  .cap-hero .row.spread{align-items:flex-start}
+}
 </style>
 </head>
 <body>
@@ -1062,19 +1143,23 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div class="brand">
       <div class="logo"><img id="brandLogo" src="__ZAOLING_LOGO_DATA_URI__" alt="灶灵 ZaoLing"></div>
       <div>
-        <h1>灶灵 ZaoLing <span>管理台</span></h1>
-        <p>灶台边的 AI 值班员 · 离开厨房也盯着灶台</p>
+        <h1>灶灵 ZaoLing <span>家庭站</span></h1>
+        <p>管理台 + 手机补拍 · 同一个入口 · 离开厨房也盯着灶台</p>
       </div>
     </div>
-    <div id="statusPill" class="pill"><i></i><span>连接中…</span></div>
+    <div class="top-actions">
+      <div id="statusPill" class="pill"><i></i><span>连接中…</span></div>
+      <a class="btn sm primary quick-capture" id="quickCapture" href="/capture" aria-label="打开手机补拍页">📷 手机补拍</a>
+    </div>
   </header>
 
-  <nav class="tabs" id="tabs" role="tablist">
-    <button class="tab-btn active" data-tab="dashboard">今日看板</button>
-    <button class="tab-btn" data-tab="presets">场景预设</button>
-    <button class="tab-btn" data-tab="recipes">菜谱与食材</button>
-    <button class="tab-btn" data-tab="notify">通知与硬件</button>
-    <button class="tab-btn" data-tab="sim">模拟灶灵</button>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="灶灵家庭站">
+    <button class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">今日看板</button>
+    <button class="tab-btn" data-tab="capture" role="tab" aria-selected="false">拍照入本</button>
+    <button class="tab-btn" data-tab="recipes" role="tab" aria-selected="false">菜谱与食材</button>
+    <button class="tab-btn" data-tab="presets" role="tab" aria-selected="false">场景预设</button>
+    <button class="tab-btn" data-tab="notify" role="tab" aria-selected="false">通知与硬件</button>
+    <button class="tab-btn" data-tab="sim" role="tab" aria-selected="false">模拟灶灵</button>
   </nav>
 
   <section class="tab active" id="tab-dashboard">
@@ -1083,13 +1168,72 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
       <div class="row">
         <button class="btn sm ghost" id="btnRefresh">刷新数据</button>
         <a class="btn sm" id="btnCsv" href="/api/export.csv">导出复盘 CSV</a>
-        <a class="btn sm primary" id="btnHtml" href="/api/export.html">导出复盘 HTML</a>
+        <a class="btn sm" id="btnHtml" href="/api/export.html">导出复盘 HTML</a>
       </div>
     </div>
     <div class="grid g6" id="metrics" style="margin-top:12px"></div>
     <div class="card" id="chainBar" style="margin-top:10px"></div>
     <h2 class="sec">最近事件 <small>哈希链证据（最新在前）</small></h2>
     <div class="events" id="recentEvents"></div>
+  </section>
+
+  <section class="tab" id="tab-capture" role="tabpanel" aria-label="拍照入本">
+    <div class="capture-wrap">
+      <div class="row spread">
+        <h2 class="sec" style="margin:0">拍照入本 <small>手机拍冰箱 / 橱柜，补进灶灵食材本</small></h2>
+        <a class="btn sm ghost" href="/" id="btnBackDash">← 回今日看板</a>
+      </div>
+      <div class="card cap-hero" style="margin-top:10px">
+        <div class="row spread">
+          <div>
+            <b>同一个地址，不用另开端口或口令</b>
+            <p>手机和电脑都打开灶灵家庭站；把下面的链接发到手机，打开就能拍。照片只在家里局域网流转。</p>
+          </div>
+          <button type="button" class="btn sm" onclick="copyCaptureLink(this)">复制手机补拍链接</button>
+        </div>
+        <div class="share-row"><code id="captureLink" aria-label="手机补拍链接">/capture</code></div>
+      </div>
+      <ol class="steps" aria-label="补拍步骤">
+        <li id="s1" class="on"><b>1</b>拍一张</li>
+        <li id="s2"><b>2</b>传给灶灵</li>
+        <li id="s3"><b>3</b>回屏收下</li>
+      </ol>
+      <section class="card" aria-labelledby="shotTitle" style="margin-top:12px">
+        <input id="f" type="file" accept="image/*" capture="environment" onchange="pick(this)">
+        <label for="f" class="shot" id="shot">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h2l1.2-1.6h6.6L16.5 6h2A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.3"/></svg>
+          <span class="t" id="shotTitle">拍冰箱 / 橱柜</span>
+          <span class="s">点这里调用相机；桌面端可选图片</span>
+        </label>
+        <div id="prevWrap">
+          <img id="prev" alt="待上传照片预览">
+          <div class="fmeta"><b id="fname">照片</b><span id="fsize"></span></div>
+          <button type="button" class="mini" onclick="resetShot()">重选</button>
+        </div>
+        <p class="tip">怎么拍更准：冰箱开门拍整层；橱柜拉开门拍一层，避开反光和手指。</p>
+        <button id="b" class="btn primary cap-upload" onclick="up()" disabled>上传照片</button>
+        <div id="msg" role="status" aria-live="polite"></div>
+        <div id="done" role="status">
+          <div class="hd">✓ 收到啦，谢谢你</div>
+          <p>回到灶灵屏幕点「收补图」，我就把照片记进今天的食材本。</p>
+          <button type="button" id="again" onclick="resetShot()">再拍一张（冰箱 / 橱柜）</button>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="statusTitle">
+        <h2 class="sec" style="margin-top:0" id="statusTitle">家里的食材本 <small id="stBadge"></small></h2>
+        <p class="status-main" id="st">读取中…</p>
+        <p class="status-sub" id="ev">正在读取上传记录…</p>
+        <div id="waitWrap" style="display:none">
+          <p class="wait-cap">这些已经收到啦，等灶灵点「收补图」就记进食材本（点图看大图）：</p>
+          <div id="waitRows"></div>
+        </div>
+        <details><summary>技术计数（排障用）</summary><div id="raw" style="margin-top:6px"></div></details>
+      </section>
+      <section class="card" aria-labelledby="histTitle">
+        <h2 class="sec" style="margin-top:0" id="histTitle">已经记进食材本的照片 <small>最近 30 张 · 只读</small></h2>
+        <div id="hist"><p class="cap-empty">加载中…</p></div>
+      </section>
+    </div>
   </section>
 
   <section class="tab" id="tab-presets">
@@ -1171,18 +1315,27 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   </section>
 
   <footer>
-    灶灵 ZaoLing · 单文件管理台（Python 标准库 HTTP 服务，无第三方前端依赖）<br>
+    灶灵 ZaoLing · 统一家庭站（管理台 + 手机补拍，一个入口、一套鉴权、单文件前端）<br>
     营养数据为日常粗估（±30%），非医疗诊断或营养处方；模拟器不写入真实审计链。
   </footer>
 </div>
 <div class="toast" id="toast"></div>
+<div id="viewer" onclick="if(event.target===this)closeView()">
+  <button type="button" onclick="closeView()" aria-label="关闭">✕</button>
+  <img id="viewerImg" alt="已并入照片大图">
+</div>
 <script>
-const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
+const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, notify:null, sim:null, photoinbox:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
 function token(){ return new URLSearchParams(location.search).get('token') || ''; }
 function apiUrl(path){
   const u = new URL(path, location.origin);
   const t = token(); if(t) u.searchParams.set('token', t);
   return u.toString();
+}
+function tokenQuery(){ const t = token(); return t ? ('?token=' + encodeURIComponent(t)) : ''; }
+function captureUrl(){ return location.origin + '/capture' + tokenQuery(); }
+function tabUrl(name){
+  return (name === 'capture' ? '/capture' : '/') + tokenQuery();
 }
 function esc(v){
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1200,15 +1353,32 @@ async function api(path, opts){
   if(!r.ok){ throw new Error((data && data.error) || ('HTTP ' + r.status)); }
   return data;
 }
-function setTab(name){
+function setTab(name, opts){
+  const allowed = ['dashboard','capture','recipes','presets','notify','sim'];
+  if(!allowed.includes(name)) name = 'dashboard';
   S.tab = name;
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-btn').forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    if(on && b.scrollIntoView){ try{ b.scrollIntoView({block:'nearest', inline:'center'}); }catch(e){} }
+  });
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
+  const quick = document.getElementById('quickCapture');
+  if(quick) quick.style.display = (name === 'capture') ? 'none' : '';
+  if(!opts || !opts.noUrl){ try{ history.replaceState(null, '', tabUrl(name)); }catch(e){} }
   if(name === 'dashboard') loadDashboard();
+  else if(name === 'capture'){ loadPhotoStatus(); loadPhotoHistory(); }
   else if(name === 'presets') loadPresets();
   else if(name === 'recipes') loadRecipes();
   else if(name === 'notify') loadNotify();
   else if(name === 'sim') loadSim();
+}
+function initialTab(){
+  const p = location.pathname.replace(/\/+$/, '') || '/';
+  if(p === '/capture') return 'capture';
+  const q = new URLSearchParams(location.search).get('tab');
+  return ['dashboard','capture','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
 }
 document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
@@ -1291,7 +1461,10 @@ async function loadDashboard(){
       (chainOk ? '哈希链 OK' : '哈希链异常') + '</b> · ' + (d.chain?.count || 0) +
       ' 条记录' + (d.chain?.reason ? ' · ' + esc(d.chain.reason) : '') +
       '</div><span class="chip muted">数据源 data/audit.jsonl</span></div>' +
-      (d.has_audit ? '' : '<div class="notice">还没有审计记录：在板端完成一轮巡检或做菜后这里会出现证据链。</div>');
+      (d.has_audit ? '' : '<div class="notice"><b>还没有审计记录</b>：在灶灵屏幕完成一轮巡检或做菜后这里会出现证据链。' +
+        '<div class="row" style="margin-top:8px">' +
+        '<button class="btn sm primary" onclick="setTab(\'capture\')">先拍一张补食材</button>' +
+        '<button class="btn sm" onclick="setTab(\'sim\')">去模拟灶灵体验</button></div></div>');
     const rec = d.recent_events || [];
     document.getElementById('recentEvents').innerHTML = rec.length ? rec.map(e =>
       '<div class="event"><div class="et">' + esc((e.time || '').slice(5)) + '</div>' +
@@ -1474,16 +1647,283 @@ async function simSend(action, payload){
   }catch(err){ toast('模拟失败：' + err.message); }
 }
 
+/* ---------- 统一站：手机补拍（同一页面 / 同一鉴权 / 同一品牌） ---------- */
+let photoChosen=null, photoPreviewUrl=null, photoPickSeq=0;
+const PHOTO_MAX_EDGE=1600, PHOTO_COMPRESS_OVER=2500000, PHOTO_LIMIT=12000000;
+function capEl(id){ return document.getElementById(id); }
+function photoHeaders(){
+  const h = {}; const t = token(); if(t) h['X-Console-Token'] = t; return h;
+}
+function photoFetch(path, opts){
+  const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const to = ctl ? setTimeout(() => { try{ ctl.abort(); }catch(e){} }, 6000) : null;
+  const init = Object.assign({}, opts || {}, {headers: Object.assign({}, (opts && opts.headers) || {}, photoHeaders())});
+  if(ctl) init.signal = ctl.signal;
+  return fetch(apiUrl(path), init).finally(() => { if(to) clearTimeout(to); });
+}
+function capShow(t,c){ const m=capEl('msg'); if(!m) return; m.textContent=t; m.className=c||''; }
+function fmtSize(n){
+  if(!n) return '';
+  if(n<1024) return n+' B';
+  if(n<1048576) return Math.round(n/1024)+' KB';
+  return (n/1048576).toFixed(1)+' MB';
+}
+function fmtPhotoTime(ts){
+  if(!ts) return '时间未知';
+  const d = new Date(ts*1000); if(isNaN(d.getTime())) return '时间未知';
+  const hm = ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2);
+  if(d.toDateString()===new Date().toDateString()) return '今天 '+hm;
+  return (d.getMonth()+1)+'月'+d.getDate()+'日 '+hm;
+}
+function photoCompress(file){
+  return new Promise((resolve,reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try{
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if(!w || !h){ reject(new Error('empty')); return; }
+        const sc = Math.min(1, PHOTO_MAX_EDGE / Math.max(w,h));
+        const cw = Math.max(1, Math.round(w*sc)), ch = Math.max(1, Math.round(h*sc));
+        const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+        const ctx = cv.getContext('2d'); if(!ctx){ reject(new Error('no ctx')); return; }
+        ctx.fillStyle = '#fff'; ctx.fillRect(0,0,cw,ch);
+        ctx.drawImage(img,0,0,cw,ch);
+        cv.toBlob(blob => {
+          if(!blob){ reject(new Error('no blob')); return; }
+          const nm = String(file.name || 'photo').replace(/[.][^.]+$/,'') + '.jpg';
+          resolve(new File([blob], nm, {type:'image/jpeg', lastModified:Date.now()}));
+        }, 'image/jpeg', 0.82);
+      }catch(e){ reject(e); }
+    };
+    img.onerror = () => reject(new Error('decode'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function preparePhotoShot(f, seq){
+  let use = f;
+  try{
+    if(f.size > PHOTO_COMPRESS_OVER){
+      const small = await photoCompress(f);
+      if(small && small.size < f.size && small.size <= PHOTO_LIMIT) use = small;
+    }
+  }catch(e){}
+  if(seq !== photoPickSeq || !photoChosen) return;
+  if(use !== f){
+    photoChosen = use;
+    if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} }
+    photoPreviewUrl = URL.createObjectURL(use);
+    capEl('prev').src = photoPreviewUrl;
+    capEl('fname').textContent = use.name;
+    capEl('fsize').textContent = '已优化 ' + fmtSize(use.size) + '（原 ' + fmtSize(f.size) + '）· 待上传';
+  }
+  if(use.size > PHOTO_LIMIT){
+    capEl('b').disabled = true;
+    capShow('这张照片超过 12MB，自动压缩未成功，请重拍或换小点的图','err'); return;
+  }
+  capEl('b').disabled = false;
+  capShow(use !== f ? ('已压缩到 ' + fmtSize(use.size) + '，点「上传照片」') : '已选好照片，点「上传照片」','');
+}
+function setPhotoStep(n){
+  ['s1','s2','s3'].forEach((id,i) => {
+    const el = capEl(id); if(!el) return;
+    el.className = (i+1 < n) ? 'done' : ((i+1 === n) ? 'on' : '');
+  });
+}
+function pick(input){
+  const f = input.files && input.files[0]; if(!f) return;
+  const seq = ++photoPickSeq;
+  photoChosen = f;
+  if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} }
+  photoPreviewUrl = URL.createObjectURL(f);
+  capEl('prev').src = photoPreviewUrl;
+  capEl('fname').textContent = f.name || '照片';
+  capEl('fsize').textContent = (f.type || '图片') + ' · ' + fmtSize(f.size) + ' · 处理中…';
+  capEl('prevWrap').style.display = 'flex';
+  capEl('done').style.display = 'none';
+  capEl('shot').style.display = 'none';
+  capEl('b').style.display = 'block';
+  capEl('b').disabled = true;
+  capEl('b').textContent = '上传照片';
+  setPhotoStep(2);
+  capShow(f.size > PHOTO_COMPRESS_OVER ? '正在压缩大图，稍等…' : '正在检查照片…','');
+  preparePhotoShot(f, seq);
+}
+function resetShot(){
+  const inp = capEl('f'); try{ inp.value = ''; }catch(e){}
+  photoPickSeq++; photoChosen = null;
+  if(photoPreviewUrl){ try{ URL.revokeObjectURL(photoPreviewUrl); }catch(e){} photoPreviewUrl = null; }
+  capEl('prevWrap').style.display = 'none';
+  try{ capEl('prev').removeAttribute('src'); }catch(e){}
+  capEl('shot').style.display = 'flex';
+  capEl('b').style.display = 'block';
+  capEl('b').disabled = true;
+  capEl('b').textContent = '上传照片';
+  capEl('done').style.display = 'none';
+  setPhotoStep(1); capShow('','');
+  try{ window.scrollTo({top:0,behavior:'smooth'}); }catch(e){ window.scrollTo(0,0); }
+}
+function renderPending(rows){
+  const wrap = capEl('waitWrap'), box = capEl('waitRows'); if(!wrap || !box) return;
+  box.innerHTML = '';
+  (rows || []).forEach(x => {
+    if(!x || !x.photo) return;
+    const img = document.createElement('img');
+    img.loading = 'lazy'; img.alt = '等灶灵收下的照片';
+    img.src = apiUrl('/api/photo/photo/' + encodeURIComponent(x.photo));
+    img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
+    box.appendChild(img);
+  });
+  wrap.style.display = box.children.length ? 'block' : 'none';
+}
+function loadPhotoStatus(){
+  photoFetch('/api/photo/status')
+    .then(r => { if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => {
+      S.photoinbox = j;
+      const waiting = Number((j.waiting !== undefined ? j.waiting : j.pending) || 0);
+      const pending = waiting, merged = Number(j.merged || j.consumed || 0);
+      const req = Number(j.upload_requests || 0), rec = Number(j.received || 0);
+      const dup = Number(j.duplicates || 0), rej = Number(j.rejected || 0);
+      const st = capEl('st'), ev = capEl('ev'), badge = capEl('stBadge');
+      if(pending > 0){
+        st.textContent = '已收到 ' + pending + ' 张，等灶灵点「收补图」';
+        ev.textContent = '回到灶灵屏幕点「收补图」，我就把这些照片记进食材本。';
+        badge.textContent = '待收 ' + pending + ' 张';
+        renderPending(j.waiting_rows || []);
+      }else if(merged > 0){
+        st.textContent = '已记进食材本 ' + merged + ' 张';
+        ev.textContent = '灶灵已经记下这些食材啦，下一顿缺什么再拍给我。';
+        badge.textContent = '已同步';
+        renderPending([]);
+      }else{
+        st.textContent = '食材本里还没有新照片';
+        ev.textContent = '拍一张冰箱或橱柜里面的照片，传回来再回灶灵屏幕点「收补图」。';
+        badge.textContent = '';
+        renderPending([]);
+      }
+      if(rej > 0) ev.textContent += ' 有 ' + rej + ' 张没认出来，展开下面的技术计数看原因。';
+      capEl('raw').textContent = '请求 ' + req + ' · 收到 ' + rec + ' · 重复 ' + dup + ' · 拒绝 ' + rej + ' · 合并 ' + merged;
+    })
+    .catch(() => {
+      capEl('st').textContent = '暂时没读到状态，不影响你传照片';
+      capEl('ev').textContent = '传好后回灶灵屏幕点「收补图」就行。';
+      capEl('stBadge').textContent = '';
+      renderPending([]);
+    });
+}
+function openView(src){ capEl('viewerImg').src = src; capEl('viewer').style.display = 'flex'; }
+function closeView(){ capEl('viewer').style.display = 'none'; try{ capEl('viewerImg').removeAttribute('src'); }catch(e){} }
+function loadPhotoHistory(){
+  photoFetch('/api/photo/history')
+    .then(r => { if(!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => {
+      const h = capEl('hist'); h.innerHTML = '';
+      const rows = Array.isArray(j.rows) ? j.rows : [];
+      if(!rows.length){
+        const p = document.createElement('p'); p.className = 'cap-empty';
+        p.textContent = '食材本里还没有照片'; h.appendChild(p); return;
+      }
+      rows.forEach(x => {
+        const row = document.createElement('div'); row.className = 'hist-row';
+        if(x.photo){
+          const img = document.createElement('img'); img.loading = 'lazy'; img.alt = '已并入照片';
+          img.src = apiUrl('/api/photo/photo/' + encodeURIComponent(x.photo));
+          img.onclick = (function(src){ return function(){ openView(src); }; })(img.src);
+          row.appendChild(img);
+        }else{
+          const ph = document.createElement('div'); ph.className = 'hist-ph'; ph.textContent = '无缩略图';
+          row.appendChild(ph);
+        }
+        const body = document.createElement('div'); body.className = 'hist-body';
+        const nm = String(x.name || '照片').replace(/^[0-9a-f]{16}_/i,'');
+        const name = document.createElement('div'); name.className = 'hist-name'; name.textContent = nm;
+        body.appendChild(name);
+        const meta = document.createElement('div'); meta.className = 'hist-meta';
+        const when = document.createElement('span'); when.textContent = fmtPhotoTime(x.ts); meta.appendChild(when);
+        const pill = document.createElement('span'); pill.className = 'chip teal'; pill.textContent = '已并入';
+        meta.appendChild(pill); body.appendChild(meta); row.appendChild(body); h.appendChild(row);
+      });
+    })
+    .catch(() => {
+      const h = capEl('hist'); h.innerHTML = '';
+      const p = document.createElement('p'); p.className = 'cap-empty';
+      p.textContent = '历史读取失败，不影响上传'; h.appendChild(p);
+    });
+}
+async function up(){
+  const inp = capEl('f');
+  const f = photoChosen || (inp && inp.files && inp.files[0]);
+  if(!f){ capShow('先选一张照片','err'); return; }
+  if(f.size > PHOTO_LIMIT){
+    capShow('照片太大（超过 12MB），自动压缩未成功，请换张小点的或重拍','err'); return;
+  }
+  photoChosen = f;
+  const b = capEl('b'); b.disabled = true; b.textContent = '上传中…'; capShow('上传中…','');
+  try{
+    const buf = await f.arrayBuffer();
+    const hdr = Object.assign({'Content-Type': f.type || 'application/octet-stream'}, photoHeaders());
+    const r = await fetch(apiUrl('/api/photo/upload?name=' + encodeURIComponent(f.name || 'fridge.jpg')),
+      {method:'POST', headers:hdr, body:buf});
+    const j = await r.json();
+    if(j.ok){
+      capShow(j.duplicate ? '这张已经收到啦，回灶灵屏幕点「收补图」' : '上传成功，回灶灵屏幕点「收补图」','ok');
+      setPhotoStep(3);
+      capEl('done').style.display = 'block';
+      capEl('shot').style.display = 'none';
+      capEl('b').style.display = 'none';
+      capEl('fsize').textContent = '已传好 · 回灶灵屏幕点「收补图」';
+      loadPhotoStatus(); loadPhotoHistory();
+    }else{
+      capEl('b').style.display = 'block';
+      capEl('b').textContent = '重新上传';
+      capShow('上传失败：' + (j.message || j.reason || '未知'),'err');
+    }
+  }catch(e){
+    capEl('b').style.display = 'block';
+    capEl('b').textContent = '重新上传';
+    capShow('上传出错：' + e,'err');
+  }finally{
+    b.disabled = !(photoChosen || (inp && inp.files && inp.files[0]));
+  }
+}
+function fallbackCopy(text){
+  try{
+    const ta = document.createElement('textarea'); ta.value = text;
+    ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta);
+    ta.select(); document.execCommand('copy'); ta.remove();
+  }catch(e){}
+}
+function copyCaptureLink(btn){
+  const url = captureUrl();
+  const done = () => {
+    if(btn){ const old = btn.textContent; btn.textContent = '已复制'; setTimeout(() => { btn.textContent = old; }, 1600); }
+    toast('手机补拍链接已复制');
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(done).catch(() => { fallbackCopy(url); done(); });
+  }else{ fallbackCopy(url); done(); }
+}
+document.addEventListener('keydown', e => { if(e.key === 'Escape') closeView(); });
+
 const _fav = document.getElementById('favicon');
 const _logoImg = document.getElementById('brandLogo');
 if(_fav && _logoImg) _fav.href = _logoImg.src;
+const _capLink = document.getElementById('captureLink'); if(_capLink) _capLink.textContent = captureUrl();
+const _quickCap = document.getElementById('quickCapture'); if(_quickCap) _quickCap.href = tabUrl('capture');
+const _backDash = document.getElementById('btnBackDash'); if(_backDash) _backDash.href = tabUrl('dashboard');
+if(_quickCap) _quickCap.addEventListener('click', e => {
+  if(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
+  e.preventDefault(); setTab('capture');
+});
+if(_backDash) _backDash.addEventListener('click', e => { e.preventDefault(); setTab('dashboard'); });
 window.addEventListener('offline', () => { S.link.err = true; renderConnectionPill(); });
 window.addEventListener('online', () => { refreshStatus(); });
-loadDashboard();
+setTab(initialTab(), {noUrl:true});
 refreshStatus();
 setInterval(refreshStatus, 2000);
 setInterval(renderConnectionPill, 1000);
 setInterval(() => { if(S.tab === 'dashboard') loadDashboard(); }, 12000);
+setInterval(() => { if(S.tab === 'capture'){ loadPhotoStatus(); loadPhotoHistory(); } }, 6000);
 </script>
 </body>
 </html>
@@ -1503,7 +1943,7 @@ class ConsoleHTTPServer(ThreadingHTTPServer):
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):
-    server_version = "ZaoLingConsole/1.0"
+    server_version = "ZaoLingConsole/2.0"
 
     @property
     def app(self) -> ConsoleApp:
@@ -1536,10 +1976,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def _authorized(self) -> bool:
         if self.app.authorize(self.path, self.headers):
             return True
-        if self.command == "GET" and urllib.parse.urlsplit(self.path).path == "/":
-            body = ("<!DOCTYPE html><meta charset=utf-8><title>灶灵管理台</title>"
-                    "<body style='font-family:sans-serif;padding:24px'>"
-                    "<h2>需要访问令牌</h2><p>请在地址后加 <code>?token=你的令牌</code> 重新打开。</p>"
+        page_paths = ("/", "/index.html", "/capture", "/capture/")
+        if self.command == "GET" and urllib.parse.urlsplit(self.path).path in page_paths:
+            body = ("<!DOCTYPE html><meta charset=utf-8><title>灶灵 ZaoLing 统一站</title>"
+                    "<body style='font-family:sans-serif;padding:24px;background:#071c1b;color:#eef8f5'>"
+                    "<h2>需要访问令牌</h2><p>这是灶灵 ZaoLing 统一站（管理台 + 手机补拍共用一个令牌）。"
+                    "请在地址后加 <code style='color:#ffb56b'>?token=你的令牌</code> 重新打开。</p>"
                     "</body>").encode("utf-8")
             self._send(401, body, "text/html; charset=utf-8")
         else:
@@ -1564,6 +2006,54 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return obj
 
+    def _photo_status(self) -> dict:
+        return dict(self.app.photo_inbox.status())
+
+    def _serve_photo(self, raw_name: str):
+        """只读补拍缩略图/原图：basename 穿越防护 + 仅允许已支持的图片后缀。"""
+        from kitchen.photo_inbox import VALID_SUFFIX
+        name = os.path.basename(urllib.parse.unquote(raw_name).replace("\\", "/"))
+        inbox = self.app.photo_inbox
+        f = inbox.inbox_dir / name
+        if (not name or name in (".", "..") or not f.is_file()
+                or f.suffix.lower() not in VALID_SUFFIX):
+            self._err(404, "照片不存在")
+            return
+        raw = f.read_bytes()
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        self._send(200, raw, ctype)
+
+    def _handle_photo_upload(self):
+        """统一站手机补拍上传：raw body POST 到 /api/photo/upload?name=...（兼容 /upload）。"""
+        from kitchen.photo_inbox import REASON_ZH
+        split = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(split.query)
+        name = (q.get("name") or [self.headers.get("X-File-Name", "upload.jpg")])[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self._json(400, {"ok": False, "reason": "bad_request"})
+            return
+        if length <= 0:
+            self._json(400, {"ok": False, "reason": "empty",
+                             "message": REASON_ZH.get("empty", "空数据")})
+            return
+        inbox = self.app.photo_inbox
+        if length > inbox.max_bytes:
+            # 先把大包读完再回 413，避免客户端还在写 → broken pipe 看不到提示
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+            self._json(413, {"ok": False, "reason": "too_large",
+                             "message": REASON_ZH.get("too_large", "图片过大")})
+            return
+        data = self.rfile.read(length)
+        result = inbox.receive(data, name)
+        self._json(200 if result.get("ok") else 400, result)
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -1575,8 +2065,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(split.query)
         first = lambda k: (q.get(k) or [""])[0]
         try:
-            if path in ("/", "/index.html"):
+            if path in ("/", "/index.html", "/capture", "/capture/"):
                 self._send(200, PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            elif path == "/api/photo/status":
+                self._json(200, {"ok": True, **self._photo_status()})
+            elif path == "/api/photo/history":
+                self._json(200, {"ok": True, "rows": self.app.photo_inbox.history()})
+            elif path == "/api/photo/health":
+                st = self._photo_status()
+                self._json(200, {"ok": True, **self.app.photo_inbox.stats(),
+                                 "waiting": st.get("waiting", 0),
+                                 "merged": st.get("merged", 0)})
+            elif path.startswith("/api/photo/photo/"):
+                self._serve_photo(path[len("/api/photo/photo/"):])
             elif path == "/api/dashboard":
                 self._json(200, self.app.dashboard())
             elif path == "/api/status":
@@ -1622,6 +2123,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         split = urllib.parse.urlsplit(self.path)
         path = split.path
         try:
+            if path in ("/api/photo/upload", "/upload"):
+                self._handle_photo_upload()
+                return
             body = self._read_json_body()
             if path == "/api/presets/preview":
                 pid = str(body.get("preset") or "")
@@ -1664,8 +2168,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
 def make_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *,
                 data_dir: str | Path = "data",
                 recipes_path: str | Path | None = None,
-                now_fn=None, token: str = "") -> ConsoleHTTPServer:
-    app = ConsoleApp(data_dir, recipes_path=recipes_path, now_fn=now_fn, token=token)
+                now_fn=None, token: str = "", photo_inbox=None) -> ConsoleHTTPServer:
+    app = ConsoleApp(data_dir, recipes_path=recipes_path, now_fn=now_fn, token=token,
+                     photo_inbox=photo_inbox)
     return ConsoleHTTPServer((host, int(port)), app)
 
 
