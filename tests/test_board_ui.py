@@ -1153,3 +1153,114 @@ def test_edge_cro_v3_patrol_abnormal_detail_uses_danger_color(tmp_path):
     normal = next(t for t in ui._canvas.texts if t[2].startswith("[OK] 水槽"))
     assert abnormal[3] == board_ui.DANGER
     assert normal[3] == board_ui.MUTED
+
+
+# ---------- 第八轮：语音口语跨层一致性（dev mode 全 mimic，无硬件） ----------
+
+def test_dev_ui_explicit_start_keeps_cooking_and_change_batch(tmp_path):
+    """「开始做菜」先于选菜层分类也不能只提示；做菜中找饭吃只报进度；
+    「换一批」清掉当前 cook 回到选菜，「开始做这个」再开做新选中的菜。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    dishes = [
+        {"name": "番茄炒蛋", "mins": 10, "needs": ["番茄", "鸡蛋"],
+         "missing": [], "steps": ["番茄切块", "鸡蛋打散", "下锅合炒"]},
+        {"name": "清炒时蔬", "mins": 8, "needs": ["青菜"],
+         "missing": [], "steps": ["青菜洗净", "热锅下油", "大火清炒"]},
+    ]
+    ui.set_recipe(["番茄", "鸡蛋", "青菜"], dishes)
+    ui.page = "recipe"
+    q = queue.Queue()
+    for text in ("开始做菜", "开始做菜", "今晚吃什么", "进度怎么样",
+                 "换一批", "开始做这个"):
+        q.put(text)
+    spoken = []
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}], interval=999, rounds=0,
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home",
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(),
+    )
+    assert ui.cook is not None and ui.cook.dish["name"] == "清炒时蔬"
+    assert ui.dish_idx == 1 and ui.cook_idx == 1 and ui.cook_step == "青菜洗净"
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    names = [e["event"] for e in ev]
+    assert names.count("recipe_start") == 2, names   # 首句开做 + 末句换菜后再开做
+    assert "recipe_switch_dish" in names
+    starts = [e for e in ev if e["event"] == "recipe_start"]
+    assert [e["dish"] for e in starts] == ["番茄炒蛋", "清炒时蔬"]
+
+
+def test_dev_ui_pool_confirm_accepts_change_and_confirm_variants(tmp_path):
+    import json
+    import queue
+    for idx, phrase in enumerate(("换一批", "就这些", "确认一下推荐", "给我推荐")):
+        work = tmp_path / f"pool{idx}"
+        work.mkdir()
+        ui, _ = _make_ui(work)
+        ui.add_ingredients(["番茄", "鸡蛋"], "camera")
+        assert ui.pool_confirm and not ui.dishes
+        ui.page = "recipe"
+        seen = []
+
+        def fake_recommend(names):
+            seen.append(list(names))
+            return {"dishes": [{"name": "番茄炒蛋", "mins": 10,
+                                "needs": list(names), "missing": [],
+                                "steps": ["番茄切块", "鸡蛋打散", "下锅合炒"]}],
+                    "message": ""}
+
+        q = queue.Queue()
+        q.put(phrase)
+        board_ui.run_ui_loop(
+            ui, lambda t: "", lambda p: {"normal": True},
+            targets=[{"id": "stove", "label": "灶台"}], interval=999, rounds=0,
+            log_path=str(work / "events.jsonl"),
+            state=KitchenState(mode="home"), mode="home",
+            sinks={"log_only": lambda m: None},
+            voice_queue=q, need_exit=lambda: q.empty(),
+            recommend_fn=fake_recommend,
+        )
+        assert ui.recipe_confirmed and ui.dishes, (phrase, ui.dishes, ui.pool_confirm)
+        assert seen and set(seen[0]) == {"西红柿", "鸡蛋"}, (phrase, seen)
+
+
+def test_dev_ui_choosing_ordinal_option_reject_and_stop_keep_state(tmp_path):
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    dishes = [
+        {"name": "番茄炒蛋", "mins": 10, "needs": ["番茄", "鸡蛋"],
+         "missing": [], "steps": ["番茄切块", "鸡蛋打散", "下锅合炒"]},
+        {"name": "清炒时蔬", "mins": 8, "needs": ["青菜"],
+         "missing": [], "steps": ["青菜洗净", "热锅下油", "大火清炒"]},
+    ]
+    ui.set_recipe(["番茄", "鸡蛋", "青菜"], dishes)
+    ui.page = "recipe"
+    q = queue.Queue()
+    for text in ("第二道菜叫什么", "第一个不要了", "1号", "暂停", "进度怎么样"):
+        q.put(text)
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}], interval=999, rounds=0,
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home",
+        sinks={"log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(),
+    )
+    assert ui.cook is not None and ui.cook.dish["name"] == "番茄炒蛋"
+    assert ui.cook_idx == 1 and ui.cook_step == "番茄切块"
+    assert ui.dish_idx == 0
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    names = [e["event"] for e in ev]
+    assert "recipe_option_info" in names, names
+    assert "voice_select_rejected" in names, names
+    assert "voice_stop" in names, names
+    # 询问选项/拒选/暂停/问进度都不能误开做或推进步骤
+    assert names.count("recipe_start") == 1, names
+    assert "recipe_next" not in names and "voice_cook_cmd" in names, names

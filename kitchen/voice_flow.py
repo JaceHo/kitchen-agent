@@ -30,27 +30,69 @@ _COOK_START = {
     "有啥吃的", "有什么吃的", "想吃什么", "想做菜", "我要做菜",
     "做菜", "做饭", "推荐菜", "推荐个菜", "今晚做啥", "今天做啥",
     "看看吃什么", "吃点什么", "弄点吃的",
+    "开始做", "开始做菜", "开始做饭", "开始炒", "开始烹饪", "开炒", "开做", "开火", "开锅",
 }
 _COOK_HINT = ("吃什么", "吃啥", "做菜", "做饭", "推荐菜", "推荐个菜",
-              "做点吃的", "来点吃的", "弄点吃的", "想吃什么", "做啥", "做什么")
+              "做点吃的", "来点吃的", "弄点吃的", "想吃什么", "做啥", "做什么",
+              "开始做", "开炒", "开做", "开始烹饪")
 _EXACT_EXIT = {"退出", "不做了", "取消", "算了", "结束", "不吃了"}
 
-_TAIL = re.compile(r"(?:吧|啊|呀|呢|吗|嘛|哦|谢谢|谢了|就好|先|一下)+$")
+_TAIL = re.compile(
+    r"(?:吧|啊|呀|呢|吗|嘛|哦|谢谢|谢了|就好|先|一下|好吧|好吗|行吗|可以吗)+$")
 _LEAD = re.compile(
-    r"^(?:那个|嗯|我想|我要|帮我|麻烦|咱们|我们|就|先|今晚|今天|现在|来|去|请问)")
+    r"^(?:那个|嗯|唉|诶|哎|请问|请|麻烦|那就|那|我们|咱们|我|我想|我要|想要|想|"
+    r"帮我|给我|直接|要不|还是|先|暂时|现在|今晚|今天|就|来|去)+")
 _NEG = re.compile(r"^(?:先?别|不要|不用|不想|不|停止|取消)")
-_ORDINAL = re.compile(r"^(?:第)?([0-9零一两二三四五六七八九十]+)(?:个|道|个菜)?$")
-_CHANGE = ("换一道", "换一个", "换别的", "另一个", "别的", "下一道", "下一个")
+_ORDINAL = re.compile(
+    r"^(?:第)?([0-9零一两二三四五六七八九十]+)(?:(?:个|道|样|份|号)(?:菜|饭)?)?$")
+_CHOICE_LEAD = re.compile(
+    r"^(?:我|我们|咱们|那|那就|嗯|好|行|先|直接|还是|就|开始|帮我|给我|"
+    r"要|想|吃|做|选|点|来|按)+")
+_CHOICE_TAIL = re.compile(r"[了啦吧啊呀呢嘛哦]+$")
+# 换菜/再推荐同一套短语：UI、VoiceFlow 与意图分类共用，不能再各自维护一份。
+_CHANGE_DISH_PHRASES = (
+    "换一道", "换一个", "换一道菜", "换一个菜", "换个菜", "换菜", "换道菜",
+    "换别的", "换别的菜", "换到别的", "换成别的", "换成其他", "换点别的",
+    "换其他的", "换一批", "换一批菜", "换一轮", "换个推荐", "换推荐", "换一个推荐",
+    "下一道", "下一道菜", "下一个", "下一个菜", "另一个", "另一个菜",
+    "另一道", "另一道菜", "别的", "别的菜",
+    "再来一道", "再来一道菜", "再来一个", "再换一个", "再换一道",
+    "再推荐一道", "再推荐一个", "再推荐几个", "再推荐一道菜",
+    "重新推荐", "重新推一个",
+    "还有其他菜吗", "还有别的菜吗", "还有别的吗", "还有别的菜",
+    "还有其他推荐吗", "还有没有别的", "还有没有其他菜", "还有没有其他推荐",
+    "来点别的", "整点别的",
+)
+_CHANGE_DISH_RE = re.compile(
+    r"(?:"
+    r"换(?:一?个|一?道|一?份|一?批|一轮)(?:菜)?"
+    r"|换菜|换道菜|换个菜|换份菜"
+    r"|换(?:个|成|到)?别的(?:菜)?|换(?:成|到)?其他(?:的)?(?:菜)?"
+    r"|换一?批(?:菜)?|换一?轮|换个推荐|换推荐|换一个推荐"
+    r"|下一?道(?:菜)?|下一?个(?:菜)?|另一?道(?:菜)?|另一?个(?:菜)?"
+    r"|再来一?道(?:菜)?|再来一?个|再换(?:一?个|一?道)?"
+    r"|(?:再|重新|另外)(?:给我|帮我)?(?:推荐|推)(?:一?个|一?道|几?个|几?道|一下)?"
+    r"|还有(?:没有)?(?:别的|其他|其它|别样)(?:菜|推荐)?(?:吗|嘛|呢)?"
+    r"|还有(?:什么|啥)(?:别的)?(?:菜|好菜)"
+    r"|来点别的|整点别的"
+    r")"
+)
 # 选菜阶段的否定句：「不要酸辣土豆丝」「别做第一个」「我不吃…」必须先于
 # 菜名子串匹配判断，否则名字在否定句里反而命中、直接把被拒的菜端上来。
 _CHOOSE_NEG = re.compile(
     r"^(?:我|我们|咱们)?(?:先?别|不要|不用|不想|不|停止|取消)(?:再|去)?(?:做|吃|选|要)?")
+_REJECT_SUFFIX_RE = re.compile(
+    r"^(.+?)(?:不要了?|不吃了?|不做了?|不选了?|别做了?|别吃了?|算了)(?:吧|啊|呀|啦|了)*$")
 
 
 def _normalize(text: str) -> str:
     """去标点 → 剥句尾语气词 → 循环剥句首垫词。与 cooking.parse_command 同口径。"""
-    t = re.sub(r"[\s，。！？!?、]", "", str(text or ""))
-    t = _TAIL.sub("", t)
+    t = re.sub(r"[\s，。！？!?、,.~～…：:；;]+", "", str(text or ""))
+    while True:
+        new = _TAIL.sub("", t)
+        if new == t:
+            break
+        t = new
     while True:
         new = _LEAD.sub("", t)
         if new == t:
@@ -77,7 +119,7 @@ _FOOD_LEAD = re.compile(
     r"^(?:那个|嗯|唉|诶|哎|请问|给我|帮我|帮忙|看看|咱们|我们|我|现在|今天|今晚|"
     r"明天|明早|明晚|早上|早晨|上午|中午|下午|晚上|夜里|半夜|早饭|早餐|"
     r"午饭|午餐|晚饭|晚餐|夜宵|宵夜|饭点到了|饭点|到饭点了|该吃饭了|快吃饭了|"
-    r"到底|有点|肚子有点|肚子好|肚子|快|真|太|好|都|那|随便)+")
+    r"到底|开始|有点|肚子有点|肚子好|肚子|快|真|太|好|都|那|随便)+")
 _FOOD_NEG_RE = re.compile(
     r"^(?:先?别|不要|不用|不想|不|停止|取消|别)(?:再|去|接着|要)?"
     r"(?:吃|做|弄|来|整|搞|煮|烧|炒|推荐)?")
@@ -102,18 +144,18 @@ _FOOD_TENDENCY_RES = (
         r"^(?:想|要|打算|准备|该|得|能|可以)?"
         r"(?:做|弄|来|整|搞|煮|烧|炒)"
         r"(?:点|些|一点|点儿)?(?:吃的|东西吃|菜|饭|顿饭|吃)$"),
-    # 做菜 / 做饭 / 下厨 / 做点什么菜
+    # 做菜 / 做饭 / 下厨 / 做点什么菜 / 开火开炒 / 开始做菜
     re.compile(
-        r"^(?:想|要|打算|准备|该|得)?(?:做菜|做饭|下厨|开火|做顿饭)"
-        r"(?:吗|嘛|呢)?$"),
-    # 推荐个菜 / 推荐一道菜 / 有什么吃的 / 看看有啥吃的 / 能做什么菜
+        r"^(?:想|要|打算|准备|该|得)?(?:做菜|做饭|下厨|开火|开炒|开锅|开做|"
+        r"做顿饭|烹饪|煮饭)(?:吗|嘛|呢)?$"),
+    # 推荐个菜 / 推荐一道菜 / 有什么吃的 / 看看有啥吃的 / 还能做什么菜
     re.compile(
         r"^(?:推荐|看看|帮忙看看|帮我看看|给我推荐|推荐一下)"
         r"(?:一下|个|点|些|一道|几道|几个)?(?:菜|吃的|吃什么|吃啥)$"),
     re.compile(
         r"^(?:有|还有|看看)(?:什么|啥|哪些)(?:菜|吃的|好吃的|能吃的)$"),
     re.compile(
-        r"^(?:能|可以|会)(?:做|吃)(?:什么|啥)(?:菜|吃的|好吃的)?$"),
+        r"^(?:还)?(?:能|可以|会)(?:做|吃)(?:什么|啥)(?:菜|吃的|好吃的)?$"),
     re.compile(r"^(?:做|吃)(?:什么|啥)(?:菜|饭|好吃的)?$"),
 )
 _FOOD_HUNGRY_RE = re.compile(r"^(?:饿(?:了|啦|呀|啊)?|饿死了)$")
@@ -216,33 +258,41 @@ def classify_intent(text: str) -> str:
     t = _normalize(text)
     if not t:
         return "empty"
-    if t in _EXACT_EXIT or any(k in t for k in ("退出", "不做了", "取消做菜")):
+    if (t in _EXACT_EXIT or any(k in t for k in ("退出", "关闭", "结束", "不做了", "取消做菜"))):
         return "exit"
     core = _SELF_LEAD.sub("", t)
     if _is_negated_start(t) or _is_negated_start(core):
         return "unknown"
-    probe = raw + "|" + t
-    if (t in _COOK_START or any(k in probe for k in _COOK_HINT)
-            or is_food_tendency(text)):
+    if _looks_like_cook_start(raw, t):
         return "cook_start"
     # 换推荐口语要先于 parse_command 拦截，否则「换一道」会被读成 switch 第1步
-    if any(k in t for k in _CHANGE):
+    if is_change_dish_command(text):
         return "choose"
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "switch", "status", "negated",
                "undo", "prev_info", "recap"):
         return "cook_cmd"
+    choice = classify_recipe_choice(text, [])
+    if choice and choice[0] in ("choose", "change", "reject", "confirm", "start"):
+        return "choose"
     return "unknown"
+
+
+def _looks_like_cook_start(raw: str, t: str) -> bool:
+    probe = raw + "|" + t
+    return (t in _COOK_START or any(k in probe for k in _COOK_HINT)
+            or is_food_tendency(raw))
 
 
 # ---------------------------------------------------------------- v2a 模式语音切换
 # 板端 UI 只有两页（巡检 / 菜谱）。模式口令独立于 classify_intent：后者管「今晚吃什么」
 # 会话编排，这里只回答「要不要切页」；两者共用一套 ASR 口径，互不吞话。
 _MODE_PATROL_WORDS = ("巡检", "寻检", "训检", "巡护", "巡视", "看护",
-                      "巡一下", "检查厨房", "厨房看护")
-_MODE_RECIPE_WORDS = ("菜谱", "菜普", "菜铺", "菜埔", "菜单", "做菜", "做饭",
+                      "巡一下", "检查厨房", "厨房看护", "看厨房", "看下厨房",
+                      "看看厨房", "监控厨房", "监控下厨房", "盯着厨房", "厨房巡检")
+_MODE_RECIPE_WORDS = ("菜谱", "菜普", "菜铺", "菜埔", "食谱", "菜单", "做菜", "做饭",
                       "吃什么", "吃啥", "吃点什么", "想吃什么", "做啥吃", "推荐菜",
-                      "做什么菜", "今晚吃", "今天吃")
+                      "做什么菜", "今晚吃", "今天吃", "开炒", "开做")
 _MODE_EXIT_WORDS = ("结束", "退出", "关闭", "停止", "取消", "关掉", "停掉", "离开")
 _MODE_SWITCH_RE = re.compile(
     r"(?:切到|切换到|换到|换成|回到|转到|改成|转为|进入|打开|开始)"
@@ -274,6 +324,9 @@ def classify_mode_command(text: str) -> str | None:
     has_exit = any(w in t for w in _MODE_EXIT_WORDS)
     if _mode_negated(t) and (has_patrol or has_recipe or has_pattern):
         return None
+    if t in ("退出", "退出模式", "结束", "结束模式", "关闭", "关闭模式",
+             "停止", "停止模式", "退出当前模式", "关闭当前模式", "结束当前模式"):
+        return "patrol"
 
     # 显式「切到/返回 X」给出目的地，优先于其它子串。
     m = _MODE_SWITCH_RE.search(t)
@@ -312,16 +365,65 @@ _START_CHOICE = {
     "做吧", "做这个", "做这道", "做这道菜", "就做这个", "就做这道", "就它了",
     "就这个", "这个", "这个吧", "这道", "这道吧", "选这个",
     "它", "它了", "它吧", "这个了", "这道菜", "就这道菜",
+    "开始炒", "开始烹饪", "开始做这道", "开始做这道菜", "开炒", "开火", "开锅",
+    "做这道菜", "做这个菜", "就做这道菜", "就做它", "就选这个", "就要这个",
 }
+_START_CHOICE_RE = re.compile(
+    r"^(?:"
+    r"开始(?:做这道菜|做这道|做这个菜|做这个|做菜|做饭|做它|做|炒菜|炒|烹饪|煮饭|煮)?"
+    r"|开(?:做|炒|火|锅|工)"
+    r"|做(?:这个菜|这个|这道菜|这道|它)?"
+    r"|(?:就|要|就要|选|就选|我选|来)(?:做|吃|选)?(?:这个菜|这个|这道菜|这道|它)"
+    r"|(?:就它|就这个|就这道菜|就这道|这个菜|这个|这道菜|这道|它)"
+    r")(?:了|吧|啊|呀|呢|嘛|哦)*$"
+)
 _CONFIRM_CHOICE = {
     "确认", "确认一下", "确认看推荐", "确认食材", "确认食材池", "看推荐",
     "开始推荐", "推荐", "推荐吧", "看看", "看看吧", "看看能做什么",
     "看看能做什么菜", "能做什么", "能做什么菜", "看看吃什么", "看看有啥吃的",
+    "确认推荐", "确认一下推荐", "看看推荐", "看下推荐", "给我推荐",
+    "出推荐", "可以了", "没问题", "都对", "食材没问题", "就这些", "就用这些",
 }
-_CHANGE_DISH_PHRASES = (
-    "换一道", "换一个", "换一道菜", "换个菜", "换菜", "换别的", "换到别的",
-    "下一道", "下一个", "另一个", "另一道", "换个别的", "再来一道",
+_CONFIRM_CHOICE_RE = re.compile(
+    r"^(?:"
+    r"(?:确认|确定)(?:一下)?(?:看)?(?:推荐|食材池?|菜单|这些|无误)?"
+    r"|(?:看|看看|看下|看一下|瞧一瞧|瞧一下|瞧)(?:看)?"
+    r"(?:推荐|能做什么菜?|能做什么|能做什么饭|吃什么|有啥吃的)"
+    r"|(?:开始|出|给|给我|帮我|要|来)(?:个|点|一下)?推荐(?:吧|一下|看看)?"
+    r"|推荐(?:一下|吧|一个|几个|个菜|点吃的)?"
+    r"|看看(?:吧)?|能做什么菜?|可以了|没问题|都对|对的|没错|"
+    r"这些|用这些|按这些|食材没问题|食材都对|就这些|就用这些|就按这些|这样就行|行了|好了"
+    r")$"
 )
+_CHANGE_DISH_PHRASES = tuple(_CHANGE_DISH_PHRASES)  # 兼容旧引用，实际真源见文件顶部
+
+
+def _choice_ordinal(text: str) -> int | None:
+    """从「我选第一个 / 1号 / 第二道菜 / 就做第一个」抽出 0-based 序号。"""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    # 循环剥掉选择动词/垫词，让「帮我选第2道菜」「就做1号」都落到序数。
+    for _ in range(4):
+        new = _CHOICE_LEAD.sub("", s)
+        if new == s:
+            break
+        s = new
+    s = _CHOICE_TAIL.sub("", s)
+    m = _ORDINAL.match(s)
+    if not m:
+        return None
+    n = cooking._cn_to_int(m.group(1))
+    return (n - 1) if isinstance(n, int) and n > 0 else None
+
+
+def _choice_name_index(rest: str, names) -> int | None:
+    for i, name in enumerate(names):
+        if not name:
+            continue
+        if name in rest or (len(rest) >= 2 and rest in name):
+            return i
+    return None
 
 
 def is_change_dish_command(text: str) -> bool:
@@ -332,15 +434,18 @@ def is_change_dish_command(text: str) -> bool:
     喊「换一道」会被当成回头重做第 1 步（真声学回环探针 C6 抓到的回归）。
     """
     t = _normalize(text)
-    if not t or not any(k in t for k in _CHANGE_DISH_PHRASES):
+    if not t:
+        return False
+    if not (any(k in t for k in _CHANGE_DISH_PHRASES) or _CHANGE_DISH_RE.search(t)):
         return False
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "status", "negated"):
         return False
     # 去掉换菜短语后若仍剩「第N步 / N步」，才算显式切步纠错；否则就是换菜
-    residual = t
+    residual = _CHANGE_DISH_RE.sub("", t)
     for k in sorted(_CHANGE_DISH_PHRASES, key=len, reverse=True):
         residual = residual.replace(k, "")
+    residual = residual.strip("，,。.!！ ")
     if "步" in residual or re.search(r"第[0-9零一两二三四五六七八九十]+", residual):
         return False
     return True
@@ -361,45 +466,60 @@ def classify_recipe_choice(text: str, names) -> tuple[str, int | None] | None:
     t = _normalize(raw)
     if not t:
         return None
-    clean_names = []
-    for n in (names or []):
-        s = str(n or "").strip()
-        if s:
-            clean_names.append(s)
-    if t in _CONFIRM_CHOICE:
+    clean_names = _clean_names([str(n or "").strip() for n in (names or []) if str(n or "").strip()])
+    if t in _CONFIRM_CHOICE or _CONFIRM_CHOICE_RE.match(t):
         return ("confirm", None)
+
+    # 1) 否定：前置「不要/别做/不吃…」与后置「第一个不要了」
     neg = _CHOOSE_NEG.match(t)
     if neg:
-        rest = t[neg.end():].strip() or ""
-        idx = None
-        m = _ORDINAL.match(rest)
-        if m:
-            n = cooking._cn_to_int(m.group(1))
-            if isinstance(n, int) and n > 0:
-                idx = n - 1
-        if idx is None and rest:
-            for i, name in enumerate(clean_names):
-                if name and (name in rest or rest in name):
-                    idx = i
-                    break
+        rest = _CHOICE_TAIL.sub("", t[neg.end():].strip() or "")
+        idx = _choice_ordinal(rest)
+        if idx is None:
+            idx = _choice_name_index(rest, clean_names)
         if idx is not None and not (0 <= idx < len(clean_names)):
             idx = None
-        if idx is not None or rest in ("", "了", "这个", "它", "这个菜", "这道", "这道菜") or any(
-                w in t for w in ("不要", "别做", "不吃", "不做", "不选")):
+        if (idx is not None or rest in ("", "这个", "它", "这个菜", "这道", "这道菜")
+                or any(w in t for w in ("不要", "别做", "不吃", "不做", "不选"))):
             return ("reject", idx)
-    if any(k in t for k in _CHANGE_DISH_PHRASES):
+    sm = _REJECT_SUFFIX_RE.match(t)
+    if sm:
+        prefix = _CHOICE_TAIL.sub("", sm.group(1).strip())
+        idx = _choice_ordinal(prefix)
+        if idx is None:
+            idx = _choice_name_index(prefix, clean_names)
+        if idx is not None and not (0 <= idx < len(clean_names)):
+            idx = None
+        if idx is not None or prefix in ("这个", "它", "这个菜", "这道", "这道菜") \
+                or "第" in prefix:
+            return ("reject", idx)
+
+    # 2) 换一批 / 还有别的菜吗 / 再推荐一道
+    if is_change_dish_command(raw):
         return ("change", None)
-    m = _ORDINAL.match(t)
-    if m:
-        n = cooking._cn_to_int(m.group(1))
-        if isinstance(n, int) and n > 0:
-            return ("choose", n - 1)
+
+    # 3) 选菜序号：我选第一个 / 1号 / 第二道菜 / 就做第一个
+    ord_idx = _choice_ordinal(t)
+    if ord_idx is not None:
+        return ("choose", ord_idx)
+
+    # 4) 菜名：原句或去掉选择垫词后的核心句
+    stripped = t
+    for _ in range(4):
+        new = _CHOICE_LEAD.sub("", stripped)
+        if new == stripped:
+            break
+        stripped = new
+    stripped = _CHOICE_TAIL.sub("", stripped)
     for i, name in enumerate(clean_names):
-        if name and (name in t or (len(t) >= 2 and t in name)):
+        if name and (name in t or name in stripped
+                     or (len(stripped) >= 2 and stripped in name)):
             return ("choose", i)
-    if t in _START_CHOICE:
+
+    # 5) 开做：开始做这个 / 开炒 / 做吧 / 就它了
+    if t in _START_CHOICE or _START_CHOICE_RE.match(t):
         return ("start", None)
-    if classify_intent(raw) == "cook_start":
+    if _looks_like_cook_start(raw, t):
         return ("recommend", None)
     return None
 
@@ -585,12 +705,19 @@ class VoiceFlow:
         return self._result("cook_start", msg, dishes=dishes, inventory=inv)
 
     def _ordinal(self, t: str) -> int | None:
-        m = _ORDINAL.match(t)
-        if not m:
-            return None
-        digit = m.group(1)
-        n = cooking._cn_to_int(digit) if digit.isdigit() else cooking._cn_to_int(digit)
-        return (n - 1) if isinstance(n, int) and n > 0 else None
+        return _choice_ordinal(t)
+
+    def _start_dish_index(self, idx: int, now: float | None = None) -> dict:
+        dish = self.dishes[idx]
+        self.cook = cooking.CookSession(dish, self.sinks, ledger=self.ledger)
+        # now 必须穿透到 CookSession.start：dev/测试注入的时钟仿真锚点
+        # 若在这里丢掉，后续 timer 的 armed_at 会对不上，过点提醒永不触发。
+        out = self.cook.start(now=now)
+        self.phase = "cooking"
+        self._offer_idx = idx
+        self.resume_offer = None
+        return {"intent": "choose", "phase": self.phase,
+                "dish": cooking.dish_name(dish), **out}
 
     def _back_to_pool(self, *, undo: bool = False) -> dict:
         """从推荐态退回食材核对（SOTA 对话修复）：不把“改食材/上一步”当未知或开做。"""
@@ -648,52 +775,40 @@ class VoiceFlow:
                 msg += f"（已按你的忌口避开{pref_note}）"
             self._emit(msg)
             return self._result("explain", msg, dish=cooking.dish_name(dish))
-        t = _normalize(text)
-        neg = _CHOOSE_NEG.match(t)
-        if neg:
-            rest = t[neg.end():]
-            rejected = None
-            ridx = self._ordinal(rest)
-            if ridx is not None and 0 <= ridx < len(self.dishes):
-                rejected = cooking.dish_name(self.dishes[ridx])
-            elif rest:
-                for d in self.dishes:
-                    name = cooking.dish_name(d)
-                    if name and (name in rest or rest in name):
-                        rejected = name
-                        break
-            if rejected:
-                msg = f"好，不做{rejected}——说别的菜名或「换一道」。"
-            else:
-                msg = "好，先不选——说别的菜名或「换一道」。"
+        names = [cooking.dish_name(d) for d in self.dishes]
+        choice = classify_recipe_choice(text, names) if self.dishes else None
+        if choice is None:
+            msg = "没听清做哪道——说「第一个」或直接报菜名。"
             self._emit(msg)
             return self._result("choose", msg)
-        idx = self._ordinal(t)
-        if idx is None and t:
-            for i, d in enumerate(self.dishes):
-                name = cooking.dish_name(d)
-                if name and (name in t or t in name):
-                    idx = i
-                    break
-        if idx is not None and 0 <= idx < len(self.dishes):
-            dish = self.dishes[idx]
-            self.cook = cooking.CookSession(dish, self.sinks, ledger=self.ledger)
-            # now 必须穿透到 CookSession.start：dev/测试注入的时钟仿真锚点
-            # 若在这里丢掉，后续 timer 的 armed_at 会对不上，过点提醒永不触发。
-            out = self.cook.start(now=now)
-            self.phase = "cooking"
-            self.resume_offer = None
-            return {"intent": "choose", "phase": self.phase,
-                    "dish": cooking.dish_name(dish), **out}
-        if any(k in t for k in _CHANGE):
+        action, arg = choice
+        if action == "choose":
+            if arg is not None and 0 <= arg < len(self.dishes):
+                return self._start_dish_index(arg, now=now)
+            msg = f"只有 {len(self.dishes)} 道菜，说第1到第{len(self.dishes)}个。"
+            self._emit(msg)
+            return self._result("choose", msg)
+        if action == "start":
+            idx = self._offer_idx if 0 <= self._offer_idx < len(self.dishes) else cur
+            return self._start_dish_index(idx, now=now)
+        if action == "reject":
+            rejected = None
+            if arg is not None and 0 <= arg < len(self.dishes):
+                rejected = cooking.dish_name(self.dishes[arg])
+            msg = (f"好，不做{rejected}——说别的菜名或「换一道」。"
+                   if rejected else "好，先不选——说别的菜名或「换一道」。")
+            self._emit(msg)
+            return self._result("choose", msg)
+        if action == "change":
             self._offer_idx = (self._offer_idx + 1) % len(self.dishes)
             dish = self.dishes[self._offer_idx]
             msg = f"那看看{cooking.dish_name(dish)}，做这道吗？"
             self._emit(msg)
             return self._result("choose", msg, dish=cooking.dish_name(dish))
-        msg = "没听清做哪道——说「第一个」或直接报菜名。"
+        names_txt = "、".join(names[:self.top_k])
+        msg = f"可以做{names_txt}。说第几个或菜名，我直接开始。"
         self._emit(msg)
-        return self._result("choose", msg)
+        return self._result("choose", msg, dishes=self.dishes)
 
     def handle(self, text: str, now: float | None = None) -> dict:
         """吃一句 ASR 文本，返回本轮结果；sinks 已播报 voice。"""
@@ -870,9 +985,28 @@ class VoiceFlow:
             self._emit(msg)
             return self._result("empty", msg)
         if intent == "cook_start":
+            if self.phase == "cooking" and self.cook is not None:
+                # 做菜中被「今晚吃什么 / 开始做菜」打断：只报当前进度，不重置在做的菜
+                msg = self._cooking_progress_text(now=now)
+                self._emit(msg)
+                return self._result("cook_start", msg,
+                                    dish=cooking.dish_name(self.cook.dish))
+            if self.phase == "choosing" and self.dishes:
+                names = [cooking.dish_name(d) for d in self.dishes]
+                choice = classify_recipe_choice(text, names)
+                if choice and choice[0] == "start":
+                    idx = (self._offer_idx if 0 <= self._offer_idx < len(self.dishes)
+                           else 0)
+                    return self._start_dish_index(idx, now=now)
             return self._start()
         if intent == "choose":
             if self.phase == "choosing":
+                return self._choose(text, now=now)
+            if (self.phase == "cooking" and self.dishes
+                    and is_change_dish_command(text)):
+                # 与 UI next_dish 对齐：做菜中换一道 → 终止当前菜，回到选菜态
+                self.cook = None
+                self.phase = "choosing"
                 return self._choose(text, now=now)
             msg = "还没推荐菜呢——说「今天吃什么」看看。"
             self._emit(msg)
@@ -884,6 +1018,11 @@ class VoiceFlow:
                     self.phase = "idle"
                     self.cook = None
                 return {"intent": "cook_cmd", "phase": self.phase, **out}
+            if self.phase == "choosing" and self.dishes:
+                names = [cooking.dish_name(d) for d in self.dishes]
+                choice = classify_recipe_choice(text, names)
+                if choice and choice[0] in ("start", "choose"):
+                    return self._choose(text, now=now)
             msg = "还没开始做菜——说「今天吃什么」先挑一道。"
             self._emit(msg)
             return self._result("cook_cmd", msg)

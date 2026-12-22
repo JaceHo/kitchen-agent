@@ -1219,17 +1219,24 @@ def fmt_duration(sec) -> str:
 # CookSession 动作；未知指令如实回 unknown，绝不静默猜测。
 _CMD_WORDS = {
     "下一步": "next", "下一个": "next", "继续": "next", "开始": "next",
-    "重复": "repeat", "再说一遍": "repeat", "没听清": "repeat",
+    "接着来": "next", "继续下一步": "next",
+    "重复": "repeat", "再说一遍": "repeat", "再说一次": "repeat", "没听清": "repeat",
+    "再讲一遍": "repeat", "重新说一遍": "repeat", "重说一遍": "repeat",
+    "重复一下": "repeat",
     "状态": "status", "做到哪": "status", "到哪一步": "status",
-    "还要多久": "status", "然后呢": "status", "然后": "status",
+    "进度": "status", "进度怎么样": "status", "进度如何": "status",
+    "还要多久": "status", "还剩多久": "status", "需要多久": "status",
+    "然后呢": "status", "然后": "status",
     "接下来呢": "status", "接下来": "status",
     "接下来做什么": "status", "下一步做什么": "status",
     "几步": "status", "总共几步": "status", "还有几步": "status",
 }
 _CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-# 「换到第3步」与「换第3步」都要认（探针 N2：口语里「到」字最常见）
-_NUM_CMD = re.compile(r"^(?:换到?|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?$")
+# 「换到第3步」与「换第3步」都要认（探针 N2：口语里「到」字最常见）；
+# 「回到第1步 / 重做第一步 / 改到第三步」同属显式切步，不能落 unknown。
+_SWITCH_VERB = r"(?:换到?|跳到?|切到?|回到|重做|改到)"
+_NUM_CMD = re.compile(rf"^{_SWITCH_VERB}(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?$")
 # 否定前缀：用户喊「先别继续 / 不要下一步 / 别重复了」不能被当成前进口令
 _NEG_PREFIX = re.compile(r"^(?:先?别|不要|不用|不想|停止|取消|停下|不许)")
 
@@ -1265,7 +1272,7 @@ _TAIL_FILLER = re.compile(r"(?:吧|啊|呀|呢|吗|嘛|哦|谢谢|谢了|好吗|
 _LEAD_FILLER = re.compile(
     r"^(?:那就|那|我们|帮我|麻烦|请你?|直接|要不|还是|我|先|暂时|现在|今晚|今天|这一步)")
 _NUM_PREFIX = re.compile(
-    r"^(?:换到?|跳到?|切到?)(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?")
+    rf"^{_SWITCH_VERB}(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?")
 
 
 def parse_command(text: str) -> tuple[str, int | None]:
@@ -1294,7 +1301,7 @@ def parse_command(text: str) -> tuple[str, int | None]:
         if n is not None:
             return ("switch", n)
     # 复合句「换到第三步再说一遍」：句首数字步数优先于句尾关键词
-    if t[0] in "换跳切":
+    if t[0] in "换跳切回重改":
         mp = _NUM_PREFIX.match(t)
         if mp:
             n = _cn_to_int(mp.group(1))

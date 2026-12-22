@@ -36,7 +36,7 @@ from typing import Callable
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
-from . import continuity, cooking, interaction, social
+from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, social
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
@@ -52,7 +52,7 @@ BG = (13, 18, 29)
 CARD = (24, 32, 46)
 CARD_LIGHT = (34, 44, 62)
 FG = (244, 249, 255)
-COOK_DONE_NOTICE = "开饭啦 · 慢慢享用，今天也辛苦啦"
+COOK_DONE_NOTICE = "开饭啦 · 慢慢享用，今天也辛苦啦（说「开饭」记下这顿）"
 MUTED = (136, 150, 168)
 ACCENT = (41, 174, 152)
 BLUE = (110, 180, 255)
@@ -61,11 +61,13 @@ DANGER = (235, 84, 92)
 GREY = (55, 66, 78)
 ORANGE = (255, 150, 90)
 
-AUDIT_FILTERS = ("all", "patrol", "recipe")
-AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱"}
+AUDIT_FILTERS = ("all", "patrol", "recipe", "diet")
+AUDIT_FILTER_LABELS = {"all": "全部", "patrol": "巡检", "recipe": "菜谱", "diet": "饮食"}
 POOL_PAGE_SIZE = 8
-AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜"}
-AUDIT_KIND_COLORS = {"patrol": BLUE, "pool": ACCENT, "select": WARN, "cook": ORANGE}
+AUDIT_KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜",
+                     "cook": "做菜", "diet": "饮食"}
+AUDIT_KIND_COLORS = {"patrol": BLUE, "pool": ACCENT, "select": WARN,
+                     "cook": ORANGE, "diet": ACCENT}
 
 RISK_TEXT = {
     "safe": ("安全", ACCENT),
@@ -2376,9 +2378,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         else:
             handled = False
             cooking = bool(ui.cook is not None and ui.cook_step)
-            smart_start = (classify_intent(text) == "cook_start"
-                           and (is_food_tendency(text)
-                                or any(k in str(text or "") for k in ("吃", "推荐"))))
+            smart_start = classify_intent(text) == "cook_start"
             if smart_start:
                 if cooking:
                     # 正在做菜：只答进度，不把当前菜/步骤重置掉；屏上也继续显示做菜进度，
@@ -2388,17 +2388,25 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.recipe_status = str(out.get("voice") or "")[:44]
                     handled = True
                 elif ui.dishes:
-                    names = "、".join(
-                        str(d.get("name", "")) for d in ui.dishes[:3]
-                        if isinstance(d, dict) and str(d.get("name", "")).strip())
-                    msg = (f"可以做{names}。说「第一个」或菜名，我直接开始做。"
-                           if names else "说「第一个」或菜名就开始做。")
-                    ui.recipe_status = f"可以做{names[:20]}" if names else "请说第几个或菜名"
-                    ui.set_notice("已进入菜谱模式 · 说「第一个」或菜名", seconds=4.0)
-                    _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
-                                     source=source)
-                    _speak(msg)
-                    handled = True
+                    names = [str(d.get("name", "")) for d in ui.dishes
+                             if isinstance(d, dict) and str(d.get("name", "")).strip()]
+                    choice = classify_recipe_choice(text, names)
+                    if choice and choice[0] in ("start", "choose"):
+                        idx = choice[1] if (choice[0] == "choose"
+                                            and choice[1] is not None) else ui.dish_idx
+                        _voice_start_dish(idx, text, source)
+                        handled = True
+                    else:
+                        names_txt = "、".join(names[:3])
+                        msg = (f"可以做{names_txt}。说「第一个」或菜名，我直接开始做。"
+                               if names_txt else "说「第一个」或菜名就开始做。")
+                        ui.recipe_status = (f"可以做{names_txt[:20]}" if names_txt
+                                            else "请说第几个或菜名")
+                        ui.set_notice("已进入菜谱模式 · 说「第一个」或菜名", seconds=4.0)
+                        _append_ui_event(ui_log, "voice_recipe_prompt", text=text,
+                                         source=source)
+                        _speak(msg)
+                        handled = True
                 elif ui.pool_confirm and ui.pool.active_names():
                     # 语音「今天吃什么」= 明确确认当前食材池 → 直接出推荐，不绕过确认门
                     ui.set_notice("", seconds=0)
@@ -2436,7 +2444,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             msg = (f"好嘞，已进入菜谱模式。{hint}"
                                    "把食材放到镜头下面，我帮你看看今晚能做啥；"
                                    "也可以直接跟我说还有哪些食材。")
-                        elif any(k in str(text or "") for k in ("吃", "推荐")):
+                        elif is_food_tendency(text):
                             msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
                                    "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
                         else:
@@ -3309,7 +3317,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if (ui.pool_confirm and ui.pool.active_names()
                 and not ui.dishes and ui.cook is None):
             choice = classify_recipe_choice(text, [])
-            if choice and choice[0] in ("confirm", "start", "recommend"):
+            if choice and choice[0] in ("confirm", "start", "recommend", "change"):
                 _confirm_and_recommend(source="voice", trigger_text=text)
                 return "confirm"
         # 3) 随口增/删食材：否定分句去掉池内对应项，肯定分句并入 voice 来源
