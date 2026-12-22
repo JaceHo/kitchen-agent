@@ -231,6 +231,19 @@ def test_recipe_voice_diet_flow_log_query_gap_correct_clear(tmp_path):
     assert store.members() == ["adult_general"]
 
 
+def test_recipe_voice_multi_turn_dish_clarification(tmp_path):
+    ui = _recipe_ui()  # 无做菜会话，所以「开饭」需要追问菜名
+    spoken = _run_with_turns(
+        tmp_path, ui, ["开饭", "西红柿炒鸡蛋"],
+        expect_end=lambda spoken, ui: any("记下了：西红柿炒鸡蛋" in s for s in spoken))
+    assert any("要记哪一道" in s for s in spoken), spoken
+    assert any("记下了：西红柿炒鸡蛋" in s and "粗估" in s for s in spoken), spoken
+    store = diet_memory.DietMemory(tmp_path / "diet_log.jsonl")
+    rows = store.entries()
+    assert len(rows) == 1 and rows[0]["dish"] == "西红柿炒鸡蛋"
+    assert store.verify()["ok"] is True
+
+
 def test_cook_done_gates_eat_finished_but_kai_fan_logs_current_dish(tmp_path):
     ui = _recipe_ui()
     dish = _recipe()

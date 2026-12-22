@@ -55,48 +55,113 @@ def _has(text: str, *phrases: str) -> bool:
     return any(p in text for p in phrases)
 
 
-_CLEAR_RE = re.compile(r"(?:清空|清除|删掉全部|删除全部|忘掉|重置)(?:今天|今日)?(?:的)?(?:饮食|营养)(?:记录|日志|历史)")
+_CLEAR_RE = re.compile(
+    r"(?:清空|清除|清掉|删光|删除全部|删掉全部|忘掉|重置)(?:今天|今日|今儿)?(?:的)?(?:饮食|营养)(?:记录|日志|历史)?|"
+    r"(?:把)?(?:今天|今日|今儿)?(?:的)?(?:饮食|营养)(?:记录|日志|历史)?(?:都|全部|全)?"
+    r"(?:清空|清除|删掉|删除|删了|清掉|忘掉)")
 _REMOVE_LAST_RE = re.compile(
-    r"(?:删除|删掉|撤销|取消|去掉)(?:上一顿|刚才那顿|刚才那餐|最后一顿|上一条饮食)")
+    r"(?:把)?(?:上一顿|刚才那顿|刚才那餐|最后一顿|刚才那条|刚才记录|上一条饮食|上一条记录|上一顿饮食)"
+    r"(?:记录)?(?:删掉|删除|删了|撤销|撤回|去掉|取消)|"
+    r"(?:删除|删掉|删了|撤销|撤回|取消|去掉)"
+    r"(?:上一顿|刚才那顿|刚才那餐|最后一顿|上一条饮食|上一条记录|刚才那条|刚才记录|刚才的饮食|上一顿饮食)")
 _MEALS_QUERY_RE = re.compile(
-    r"(?:今天|今日)(?:吃了什么|吃什么了|的饮食记录|吃了啥|的饮食)|"
-    r"(?:最近|这几天)(?:吃了什么|吃了啥|的饮食记录|的饮食)")
+    r"(?:今天|今日|今儿|今晚|中午|早上|晚上)(?:都|一共|总共)?(?:吃了什么|吃什么了|吃啥|吃了啥|"
+    r"吃的什么|吃的啥|有哪些菜|吃了哪些菜|吃了几顿|的饮食记录|的饮食)|"
+    r"(?:最近|这几天|这周|本周|这一周)(?:都|一共)?(?:吃了什么|吃了啥|吃啥了|吃的什么|的饮食记录|的饮食)|"
+    r"我(?:今天|今儿|这周|最近)?(?:吃了什么|吃了啥|吃了哪些菜)")
 _SUMMARY_QUERY_RE = re.compile(
-    r"(?:今天|今日)?(?:的)?(?:营养|饮食)(?:怎么样|如何|情况|够不够|够吗|咋样)|"
-    r"(?:今天|今日)(?:摄入|缺什么|缺啥|营养够不够|营养够吗)|"
-    r"(?:最近|这周|这一周|本周)(?:的)?营养(?:怎么样|如何|情况|汇总)|"
-    r"(?:今天|今日)(?:蛋白|蛋白质|钙|铁|维C|维生素C|膳食纤维|盐|钠)(?:够|多少|怎么样)")
+    r"(?:今天|今日|今儿)?(?:的)?(?:营养|饮食)(?:怎么样|如何|情况|够不够|够吗|咋样|咋地|好不好|行不行)|"
+    r"(?:今天|今日|今儿)(?:吃得|吃的)(?:怎么样|如何|咋样|好不好)|"
+    r"(?:今天|今日|今儿)(?:摄入|缺什么|缺啥|缺点啥|缺点什么|营养够不够|营养够吗).*|"
+    r"(?:最近|这周|这一周|本周)(?:的)?营养(?:怎么样|如何|情况|汇总|够不够|够吗)|"
+    r"(?:今天|今日|今儿)?(?:蛋白|蛋白质|钙|铁|维C|维生素C|维生素|膳食纤维|盐|钠|热量|脂肪|碳水)"
+    r"(?:够|够不够|够吗|多少|多不多|高不高|高吗|超标|怎么样|咋样)|"
+    r"(?:今天|今日|今儿)(?:吃了多少(?:卡|千卡|大卡|热量)?|摄入(?:了)?多少|热量(?:是)?多少)|"
+    r"我今天(?:摄入|吃了多少).*")
 _GAP_QUERY_RE = re.compile(
-    r"还能吃什么|下一顿(?:吃什么|吃啥|怎么吃)|按(?:今天|今日)?(?:的)?缺口(?:推荐|来|吃)|"
-    r"(?:补什么|吃什么补|缺点什么|今天缺什么).*|"
-    r"(?:推荐|来)(?:点)?(?:适合|能补|补缺口)")
+    r"还能吃(?:什么|啥|点什么|点啥)|还能(?:来|做|推荐)(?:点)?(?:什么|啥)|"
+    r"下一顿(?:吃什么|吃啥|怎么吃|吃点啥|来点啥)|"
+    r"按(?:今天|今日|今儿)?(?:的)?缺口(?:推荐|来|吃|来点|给点)?|"
+    r"(?:今天)?(?:缺(?:什么|啥|点啥|点什么)|补(?:什么|点啥|点什么)|吃什么补).*|"
+    r"(?:推荐|来)(?:点|些)?(?:适合|能补|补缺口|补钙|补铁|补蛋白|补维C|补维生素|补纤维)|"
+    r"有什么(?:推荐|菜|吃的).*(?:补|适合)|"
+    r"吃什么(?:能)?补(?:钙|铁|蛋白|维C|维生素|纤维)")
 _PROFILE_QUERY_RE = re.compile(
-    r"(?:营养|饮食)(?:档案|目标|参考)|每天需要多少|每日需要|家里几口人|按谁算")
+    r"(?:营养|饮食)(?:档案|目标|参考)|每天(?:需要|该吃|要吃)?多少|每日需要|"
+    r"每天(?:要|该)吃多少|家里几口人|按谁算")
 _PROFILE_RESET_RE = re.compile(r"(?:清空|重置|恢复默认)(?:的)?(?:饮食|营养)?档案")
-_PROFILE_ONE_RE = re.compile(r"只有我一个|我一个人吃|一个人吃|单身|就我一个人")
-_HOUSEHOLD_RE = re.compile(r"(?:家里|全家|我们)?([0-9一二两三四五六七八九十]+)口人|"
-                           r"([0-9一二两三四五六七八九十]+)个人吃")
+_PROFILE_ONE_RE = re.compile(r"只有我一个|我一个人吃|一个人吃|单身|就我一个人住?|就我一个")
+_HOUSEHOLD_RE = re.compile(
+    r"(?:我家|家里|全家|我们)?([0-9一二两三四五六七八九十]+)\s*"
+    r"(?:口人|口(?:之家)?|个人|人(?!份))(?:吃饭|吃|一起|怎么算|也算)?")
 _SERVINGS_RE = re.compile(
-    r"(?:改成|改到|改为|这顿是|这顿|份量改成|份量改到|记成|改成?)\s*"
-    r"([0-9一二两三四五六七八九十]+)\s*(?:人份|份|个人吃)")
+    r"(?:改成|改到|改为|改|算|按|记成|记成?|记作|当作)\s*"
+    r"([0-9一二两三四五六七八九十]+)\s*(?:人份|份|个人吃|个人|人的量)|"
+    r"(?:这顿是|这顿|这餐|刚才那顿|刚刚那顿|份量是|份量改成|份量改到)\s*"
+    r"([0-9一二两三四五六七八九十]+)\s*(?:人份|份|个人吃|个人|人的量)|"
+    r"([0-9一二两三四五六七八九十]+)\s*人份|"
+    r"(?:我)?(?:就)?吃了?\s*([0-9一二两三四五六七八九十]+)\s*份(?!量)|"
+    r"(?:这顿|这餐|刚才那顿).{0,8}(?:我)?(?:就)?一个人吃")
 _SERVINGS_ANY_RE = re.compile(r"(?:改一下|改改|调整|修改)(?:这顿)?(?:的)?份量")
 _LOG_RE = re.compile(
     r"(?:开饭|吃完了|吃好了|记一下这顿|记录这顿|记下这顿|记一下饮食|"
-    r"记录饮食|这顿记一下|帮我记一下这顿|记一顿|我吃了|这顿吃了)")
+    r"记录饮食|这顿记一下|帮我记一下这顿|记一顿|我吃了|这顿吃了|我吃的是)")
 _LOG_NAME_STRIP_RE = re.compile(
     r"(?:帮我|请|麻烦)?(?:记一下这顿|记录这顿|记下这顿|记一下饮食|记录饮食|"
-    r"这顿记一下|记一顿|开饭|吃完了|吃好了|我吃了|这顿吃了)")
+    r"这顿记一下|记一顿|开饭|吃完了|吃好了|我吃了|这顿吃了|我吃的是|"
+    r"记一下|记下|记录|补记|今天|今日|今儿|中午|早上|晚上|刚才|的)")
+_QUESTION_RE = re.compile(r"吗|呢|了没|没有\s*$")
+_LOG_VERB_RE = re.compile(r"记一下|记下|记录|帮我记|补记|记这顿|这顿记")
+_LOG_OBJECT_RE = re.compile(r"这顿|这餐|开饭|吃了|吃的|吃完了|吃好了|饮食")
 
 _MEMBER_ADD = (
-    (re.compile(r"(?:加|添加|还有|再算上?)(?:一个|个|位)?老人|家里有老人"),
+    (re.compile(r"(?:加|添加|还有|再算上?|带上|加上|我家)?(?:一个|个|位)?(?:老人|老年人|长辈)|"
+                r"(?:家里|我家)有?老人|(?:老人|爸妈|父母)(?:也吃|也算|一起|在)"),
      "older_adult", "老人（65+）"),
-    (re.compile(r"(?:加|添加|还有|再算上?)(?:一个|个|位)?(?:孩子|小孩|小朋友)|家里有孩子"),
+    (re.compile(r"(?:加|添加|还有|再算上?|带上|加上|我家)?(?:一个|个|位)?"
+                r"(?:孩子|小孩|小朋友|宝宝|儿子|女儿)|(?:家里|我家)有?(?:孩子|小孩|小朋友)"),
      "school_child", "学龄儿童"),
-    (re.compile(r"(?:加|添加|还有|再算上?)(?:一个|个|位)?(?:成年男性|男人|老公)|还有老公"),
+    (re.compile(r"(?:加|添加|还有|再算上?|带上|加上|我家)?(?:一个|个|位)?"
+                r"(?:成年男性|男人|男的|男生|老公|丈夫)|(?:家里|我家)有?(?:男人|老公)|"
+                r"(?:老公|丈夫)(?:也吃|也算|一起)"),
      "adult_male", "成年男性"),
-    (re.compile(r"(?:加|添加|还有|再算上?)(?:一个|个|位)?(?:成年女性|女人|老婆)|还有老婆"),
+    (re.compile(r"(?:加|添加|还有|再算上?|带上|加上|我家)?(?:一个|个|位)?"
+                r"(?:成年女性|女人|女的|女生|老婆|妻子|媳妇)|(?:家里|我家)有?(?:女人|老婆)|"
+                r"(?:老婆|妻子|媳妇)(?:也吃|也算|一起)"),
      "adult_female", "成年女性"),
 )
+
+
+def _gender_profile(t: str) -> str | None:
+    male = _has(t, "我是成年男性", "按成年男性算", "设成成年男性", "按男性算",
+                "我是男的", "我是个男的", "我男的", "我是男性", "按男性", "按男的", "按男人")
+    female = _has(t, "我是成年女性", "按成年女性算", "设成成年女性", "按女性算",
+                  "我是女的", "我是个女的", "我女的", "我是女性", "按女性", "按女的", "按女人")
+    if male and not female:
+        return "adult_male"
+    if female and not male:
+        return "adult_female"
+    return None
+
+
+def _servings_number(t: str) -> int | None:
+    if re.search(r"(?:这顿|这餐|刚才那顿).{0,8}(?:我)?(?:就)?一个人吃", t):
+        return 1
+    m = _SERVINGS_RE.search(t)
+    if not m:
+        return None
+    for g in m.groups():
+        if g:
+            n = _cn_int(g)
+            if n is not None:
+                return n
+    return None
+
+
+def _is_question(raw: str) -> bool:
+    r = str(raw or "").strip()
+    return bool(re.search(r"[?？]", r) or _QUESTION_RE.search(r.replace(" ", "")))
+
 
 _DISH_NAMES_CACHE: list[str] | None = None
 
@@ -141,11 +206,16 @@ def _pref_filters(preferences) -> tuple[tuple, tuple]:
 
 
 def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
-    """只做意图分类；无法确认的“吃完了”不抢原有非做菜语义。"""
-    t = _clean(text)
+    """只做意图分类；支持常见口语改写，无法确认的“吃完了”不抢原有非做菜语义。"""
+    raw = str(text or "")
+    t = _clean(raw)
     if not t:
         return "none"
-    if _CLEAR_RE.search(t):
+    # 带“档案”的只走档案重置，绝不能误清饮食记录。
+    if "档案" in t:
+        if _PROFILE_RESET_RE.search(t):
+            return "diet_profile_reset"
+    elif _CLEAR_RE.search(t):
         return "diet_clear"
     if _REMOVE_LAST_RE.search(t):
         return "diet_remove_last"
@@ -153,10 +223,16 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
         return "diet_profile_reset"
     if _PROFILE_QUERY_RE.search(t):
         return "diet_profile_query"
-    if _has(t, "我是成年男性", "按成年男性算", "设成成年男性", "按男性算"):
+    # 显式记账（带“记一下/记录/帮我记”且说到这顿/菜名/吃）优先于档案与份数，
+    # 避免“记一下这顿 西红柿炒鸡蛋 1人份”被误当成改上一顿份数。
+    if _LOG_VERB_RE.search(t) and (_LOG_OBJECT_RE.search(t) or extract_dish(t)):
+        return "none" if _is_question(raw) else "diet_log"
+    if extract_dish(t) and _has(t, "我吃了", "这顿吃了", "吃的是", "吃了"):
+        return "none" if _is_question(raw) else "diet_log"
+    if _gender_profile(t):
         return "diet_profile_set"
-    if _has(t, "我是成年女性", "按成年女性算", "设成成年女性", "按女性算"):
-        return "diet_profile_set"
+    if _servings_number(t) is not None:
+        return "diet_correct_servings"
     if _PROFILE_ONE_RE.search(t):
         return "diet_profile_set"
     if _HOUSEHOLD_RE.search(t):
@@ -164,8 +240,6 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
     for pat, _mid, _label in _MEMBER_ADD:
         if pat.search(t):
             return "diet_profile_add"
-    if _SERVINGS_RE.search(t) and _has(t, "人份", "份", "个人吃"):
-        return "diet_correct_servings"
     if _SERVINGS_ANY_RE.search(t):
         return "diet_servings_ask"
     if _MEALS_QUERY_RE.search(t):
@@ -176,7 +250,9 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
         return "diet_gap"
     if _LOG_RE.search(t):
         # “吃完了/吃好了”既可能是开饭记录也可能是否定继续做；只在明确做菜完成
-        # 或口令里带“记一下/记录这顿”时拦截，避免抢既有语义。
+        # 或口令里带“记一下/记录这顿”时拦截，避免抢既有语义；疑问句不记账。
+        if _is_question(raw):
+            return "none"
         if _has(t, "吃完了", "吃好了") and not cooking_done and not _has(
                 t, "记一下", "记录", "这顿记"):
             return "none"
@@ -190,6 +266,7 @@ class DietDialogue:
     def __init__(self, memory, *, recipes=None):
         self.memory = memory
         self.recipes = recipes
+        self._pending_log: dict | None = None
 
     def _dish_names(self) -> list[str]:
         return _known_dish_names(self.recipes)
@@ -206,15 +283,31 @@ class DietDialogue:
     def handle(self, text: str, *, current_dish: str = "",
                cooking_done: bool = False, servings: float = 2.0,
                ingredients=None, preferences=None, recipes=None) -> dict:
-        t = _clean(text)
+        raw = str(text or "")
+        t = _clean(raw)
         if not t:
             return self._reply_result("none", "", event="")
         if recipes is not None:
             self.recipes = recipes
         try:
-            return self._handle(t, current_dish=current_dish,
-                                cooking_done=cooking_done, servings=servings,
-                                ingredients=ingredients, preferences=preferences)
+            # 多轮追问：上一句说“记一下这顿/开饭”但没带菜名，下一句只回菜名也能接上。
+            if self._pending_log is not None:
+                pending = self._pending_log
+                self._pending_log = None
+                dish = extract_dish(t, self.recipes)
+                other_cmd = _has(t, "删", "清空", "营养", "档案", "还能", "缺",
+                                 "记一下", "记录", "改一下", "份量", "多少")
+                if dish and not other_cmd and not _is_question(raw):
+                    return self._log_meal(
+                        t, current_dish="", raw=raw,
+                        servings=float(pending.get("servings", servings) or servings))
+            res = self._handle(t, current_dish=current_dish,
+                               cooking_done=cooking_done, servings=servings,
+                               ingredients=ingredients, preferences=preferences,
+                               raw=raw)
+            self._pending_log = ({"servings": float(servings)}
+                                 if res.get("intent") == "diet_log_need_dish" else None)
+            return res
         except Exception as e:  # noqa: BLE001 — 对话层永不把异常抛给 UI
             return self._reply_result(
                 "diet_error",
@@ -222,9 +315,9 @@ class DietDialogue:
                 event="diet_error")
 
     def _handle(self, t: str, *, current_dish: str, cooking_done: bool,
-                servings: float, ingredients, preferences) -> dict:
+                servings: float, ingredients, preferences, raw: str = "") -> dict:
         # 1) 清空 / 删除上一顿
-        if _CLEAR_RE.search(t):
+        if "档案" not in t and _CLEAR_RE.search(t):
             n = self.memory.clear()
             return self._reply_result(
                 "diet_clear", f"已清空饮食记录（{n}顿）；家庭营养档案保留。",
@@ -251,15 +344,25 @@ class DietDialogue:
                 extra={"members": keys})
         if _PROFILE_QUERY_RE.search(t) and not _HOUSEHOLD_RE.search(t):
             return self._profile_query_result()
-        if _has(t, "我是成年男性", "按成年男性算", "设成成年男性", "按男性算"):
-            return self._set_profile(["adult_male"])
-        if _has(t, "我是成年女性", "按成年女性算", "设成成年女性", "按女性算"):
-            return self._set_profile(["adult_female"])
+        # 显式记账优先于档案/份数，保证“记一下这顿 西红柿炒鸡蛋 1人份”直接记这顿。
+        if (_LOG_VERB_RE.search(t)
+                and (_LOG_OBJECT_RE.search(t) or extract_dish(t, self.recipes))
+                and not _is_question(raw or t)):
+            return self._log_meal(t, current_dish=current_dish,
+                                  servings=servings, raw=raw or t)
+        if (extract_dish(t, self.recipes)
+                and _has(t, "我吃了", "这顿吃了", "吃的是", "吃了")
+                and not _is_question(raw or t)):
+            return self._log_meal(t, current_dish=current_dish,
+                                  servings=servings, raw=raw or t)
+        g = _gender_profile(t)
+        if g:
+            return self._set_profile([g])
         if _PROFILE_ONE_RE.search(t):
             return self._set_profile([str(nd.DEFAULT_MEMBERS[0])])
         m = _HOUSEHOLD_RE.search(t)
         if m:
-            n = _cn_int(m.group(1) or m.group(2))
+            n = _cn_int(m.group(1))
             if n is not None:
                 n = max(1, min(12, n))
                 return self._set_profile([str(nd.DEFAULT_MEMBERS[0])] * n)
@@ -273,9 +376,8 @@ class DietDialogue:
                     extra={"members": keys})
 
         # 3) 改份数 / 份数追问
-        if _SERVINGS_RE.search(t) and _has(t, "人份", "份", "个人吃"):
-            m = _SERVINGS_RE.search(t)
-            n = _cn_int(m.group(1)) if m else None
+        if _servings_number(t) is not None:
+            n = _servings_number(t)
             if n is not None:
                 rec = self.memory.correct_servings(n)
                 if rec is None:
@@ -297,7 +399,10 @@ class DietDialogue:
 
         # 4) 餐次查询
         if _MEALS_QUERY_RE.search(t):
-            if _has(t, "最近", "这几天"):
+            if _has(t, "这周", "本周", "这一周"):
+                rows = self.memory.recent(7)
+                reply = "最近7天" + nutrition.format_meals(rows)
+            elif _has(t, "最近", "这几天"):
                 rows = self.memory.recent(3)
                 reply = "最近3天" + nutrition.format_meals(rows)
             else:
@@ -340,37 +445,42 @@ class DietDialogue:
                 extra={"recommendations": recs})
 
         # 7) 记一顿（必须是明确确认）
-        if classify_diet_intent(t, cooking_done=cooking_done) == "diet_log":
-            dish = extract_dish(t, self.recipes)
-            if not dish and current_dish:
-                dish = str(current_dish).strip()
-            if not dish:
-                return self._reply_result(
-                    "diet_log_need_dish",
-                    "要记哪一道？说「记一下这顿 西红柿炒鸡蛋」；做完菜说到最后一步再说「开饭」也行。",
-                    event="diet_log_blocked")
-            # 从口令里解析“N人份/份”
-            serv = servings
-            m = re.search(r"([0-9一二两三四五六七八九十]+)\s*人份", t)
-            if m:
-                n = _cn_int(m.group(1))
-                if n is not None:
-                    serv = n
-            try:
-                rec = self.memory.log_meal(dish, servings=serv, source="voice")
-            except ValueError as e:
-                return self._reply_result(
-                    "diet_log_blocked", f"没记上：{e}。可以说「记一下这顿 西红柿炒鸡蛋」。",
-                    event="diet_log_blocked")
-            sm = self.memory.summary()
-            total = (rec.get("nutrition") or {}).get("totals") or {}
-            reply = (f"记下了：{dish} {rec.get('servings'):g}人份，粗估约"
-                     f"{int(round(total.get('kcal', 0)))}千卡（±30%）。"
-                     + nutrition.format_summary(sm))
-            return self._reply_result("diet_log", reply, changed=True, log=rec,
-                                      summary=sm, event="diet_logged")
+        if classify_diet_intent(raw or t, cooking_done=cooking_done) == "diet_log":
+            return self._log_meal(t, current_dish=current_dish,
+                                  servings=servings, raw=raw or t)
 
         return self._reply_result("none", "", event="")
+
+    def _log_meal(self, t: str, *, current_dish: str, servings: float,
+                  raw: str) -> dict:
+        dish = extract_dish(t, self.recipes)
+        if not dish and current_dish:
+            dish = str(current_dish).strip()
+        if not dish:
+            return self._reply_result(
+                "diet_log_need_dish",
+                "要记哪一道？直接说菜名就行，比如「西红柿炒鸡蛋」；"
+                "也可以说「记一下这顿 西红柿炒鸡蛋」，刚做完菜说「开饭」我就记当前这道。",
+                event="diet_log_blocked")
+        serv = servings
+        sn = _servings_number(t)
+        if sn is not None:
+            serv = sn
+        elif re.search(r"(?:我)?(?:就)?一个人吃", t):
+            serv = 1
+        try:
+            rec = self.memory.log_meal(dish, servings=serv, source="voice")
+        except ValueError as e:
+            return self._reply_result(
+                "diet_log_blocked", f"没记上：{e}。可以说「记一下这顿 西红柿炒鸡蛋」。",
+                event="diet_log_blocked")
+        sm = self.memory.summary()
+        total = (rec.get("nutrition") or {}).get("totals") or {}
+        reply = (f"记下了：{dish} {rec.get('servings'):g}人份，粗估约"
+                 f"{int(round(total.get('kcal', 0)))}千卡（±30%）。"
+                 + nutrition.format_summary(sm))
+        return self._reply_result("diet_log", reply, changed=True, log=rec,
+                                  summary=sm, event="diet_logged")
 
     def _profile_query_result(self) -> dict:
         keys = self.memory.members()

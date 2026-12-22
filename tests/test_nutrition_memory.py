@@ -501,3 +501,118 @@ def test_dialogue_default_meals_and_ingredients_arguments(tmp_path):
     r = d.handle("开饭", current_dish="青椒土豆丝", cooking_done=True, servings=3)
     assert r["log"]["servings"] == 3.0
     assert r["summary"]["meals"] == 1
+
+# ---------------------------------------------------------------------------
+# 口语交互审计：常见改写、疑问句防误记、多轮追问与档案/记录隔离
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("text,expected", [
+    # 记一顿
+    ("今晚吃完了", "diet_log"),
+    ("帮我记录一下 西红柿炒鸡蛋", "diet_log"),
+    ("记一下今天中午吃的西红柿炒鸡蛋", "diet_log"),
+    ("帮我记一下 西红柿炒鸡蛋", "diet_log"),
+    ("我吃了西红柿炒鸡蛋 1人份", "diet_log"),
+    # 看今日营养
+    ("今天营养咋样", "diet_query"),
+    ("今天吃得怎么样", "diet_query"),
+    ("今天蛋白够吗", "diet_query"),
+    ("今天盐多不多", "diet_query"),
+    ("今天吃了多少卡", "diet_query"),
+    ("这周营养怎么样", "diet_query"),
+    # 看吃了什么
+    ("今天吃了啥", "diet_meals"),
+    ("我今儿吃了什么", "diet_meals"),
+    ("最近都吃啥了", "diet_meals"),
+    ("这周吃了什么", "diet_meals"),
+    # 缺口推荐
+    ("还能吃啥", "diet_gap"),
+    ("还能吃点什么", "diet_gap"),
+    ("下一顿吃啥", "diet_gap"),
+    ("补点什么好", "diet_gap"),
+    ("有什么推荐能补钙的", "diet_gap"),
+    ("推荐点补铁的", "diet_gap"),
+    # 改份数
+    ("算一人份吧", "diet_correct_servings"),
+    ("我就吃了一份", "diet_correct_servings"),
+    ("这顿就我一个人吃的", "diet_correct_servings"),
+    ("份量改成3人份", "diet_correct_servings"),
+    # 家庭档案
+    ("我是男的", "diet_profile_set"),
+    ("我是女的", "diet_profile_set"),
+    ("我家有老人", "diet_profile_add"),
+    ("家里老人也吃", "diet_profile_add"),
+    ("我家三个人", "diet_profile_set"),
+    ("三口之家", "diet_profile_set"),
+    ("每天需要多少营养", "diet_profile_query"),
+    # 删除 / 清空
+    ("删了上一顿", "diet_remove_last"),
+    ("把上一顿删了", "diet_remove_last"),
+    ("撤销刚才记录", "diet_remove_last"),
+    ("清空今天饮食", "diet_clear"),
+    ("把饮食记录都删了", "diet_clear"),
+    ("忘掉今天的饮食记录", "diet_clear"),
+])
+def test_dialogue_colloquial_intent_recognition(text, expected):
+    assert diet_dialogue.classify_diet_intent(text, cooking_done=True) == expected
+
+
+def test_dialogue_question_never_logs_or_steals_preference(tmp_path):
+    m = _memory(tmp_path)
+    d = diet_dialogue.DietDialogue(m)
+    for text in ("吃完了吗", "吃完了没有", "开饭了吗"):
+        r = d.handle(text, current_dish="西红柿炒鸡蛋", cooking_done=True)
+        assert r["intent"] == "none" and m.entries() == [], text
+    # “记一下我不吃辣”是忌口，不是记一顿
+    r = d.handle("记一下我不吃辣", current_dish="西红柿炒鸡蛋", cooking_done=True)
+    assert r["intent"] == "none" and m.entries() == []
+
+
+def test_dialogue_log_colloquial_and_servings(tmp_path):
+    m = _memory(tmp_path)
+    d = diet_dialogue.DietDialogue(m)
+    r = d.handle("记一下今天中午吃的西红柿炒鸡蛋 我就一个人吃的")
+    assert r["intent"] == "diet_log" and r["log"]["servings"] == 1.0
+    r2 = d.handle("我吃了西红柿炒鸡蛋 2人份")
+    assert r2["intent"] == "diet_log" and r2["log"]["servings"] == 2.0
+    assert len(m.entries()) == 2
+
+
+def test_dialogue_multi_turn_dish_clarification(tmp_path):
+    m = _memory(tmp_path)
+    d = diet_dialogue.DietDialogue(m)
+    r = d.handle("开饭", cooking_done=True)
+    assert r["intent"] == "diet_log_need_dish" and m.entries() == []
+    r2 = d.handle("西红柿炒鸡蛋")
+    assert r2["intent"] == "diet_log" and r2["log"]["dish"] == "西红柿炒鸡蛋"
+    assert len(m.entries()) == 1
+    # 未接续的追问会被别的口令清掉，不会在下一次随口提菜名时乱记
+    r3 = d.handle("记一下这顿")
+    assert r3["intent"] == "diet_log_need_dish"
+    assert d.handle("换一道")["intent"] == "none"
+    assert d.handle("西红柿炒鸡蛋")["intent"] == "none"
+    assert len(m.entries()) == 1
+
+
+def test_dialogue_clear_never_touches_profile_archive(tmp_path):
+    m = _memory(tmp_path)
+    m.log_meal("西红柿炒鸡蛋", 2, ts=T0)
+    m.set_members(["adult_female", "older_adult"])
+    d = diet_dialogue.DietDialogue(m)
+    r = d.handle("清空饮食档案")
+    assert r["intent"] == "diet_profile_reset"
+    assert m.members() == ["adult_general"]
+    assert len(m.entries()) == 1  # 档案重置不能清饮食记录
+    r2 = d.handle("把饮食记录都删了")
+    assert r2["intent"] == "diet_clear" and m.entries() == []
+    assert m.members() == ["adult_general"]
+
+
+def test_dialogue_colloquial_profile_updates(tmp_path):
+    m = _memory(tmp_path)
+    d = diet_dialogue.DietDialogue(m)
+    assert d.handle("我是女的")["intent"] == "diet_profile_set"
+    assert m.members() == ["adult_female"]
+    assert d.handle("我家有老人")["intent"] == "diet_profile_add"
+    assert "older_adult" in m.members()
+    assert d.handle("我家三个人")["intent"] == "diet_profile_set"
+    assert len(m.members()) == 3
