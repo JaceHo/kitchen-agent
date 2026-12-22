@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from . import board, cooking
+from . import board, cooking, social
 
 # 进入技能二的口语（ normalize 后精确匹配 + 原文子串兜底）
 _COOK_START = {
@@ -439,6 +439,12 @@ class VoiceFlow:
             # 交回主流程；不在这里改安全状态机、不动当前会话。
             return {"intent": "safety", "phase": self.phase, "handled": False,
                     "voice": "", "raw": str(text)}
+        if social.is_social_ack(text):
+            phase = ("done" if (self.phase == "cooking" and self.cook is not None
+                               and self.cook.done) else self.phase)
+            msg = social.ack_reply(phase)
+            self._emit(msg)
+            return self._result("social", msg, handled=True)
         if intent == "exit":
             self.phase = "idle"
             self.dishes = []

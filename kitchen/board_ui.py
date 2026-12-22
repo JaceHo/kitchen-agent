@@ -36,6 +36,7 @@ from typing import Callable
 from . import audit_log as audit_mod
 from . import board
 from . import camera as camera_mod
+from . import social
 from .cooking import CookSession
 from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
                               parse_spoken_ingredients, parse_spoken_removals)
@@ -2033,7 +2034,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.recipe_busy = False
             ui.pool_confirm = True
             ui.recipe_confirmed = False
-            ui.recipe_status = f"推荐失败：{type(e).__name__}——可改食材或补图重试"
+            ui.recipe_status = social.recommend_error_message()
             _append_ui_event(ui_log, "pool_confirm_failed",
                              error=type(e).__name__, source=source)
             _record_audit("select", "recommend_failed",
@@ -2123,13 +2124,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if changed:
                         ui.set_notice("已切到菜谱模式 · 放食材到镜头下，或直接说",
                                       seconds=4.0)
-                        if any(k in str(text or "") for k in ("吃", "推荐")):
+                        hint = social.continuity_line(
+                            getattr(ui, "audit_entries", []))
+                        if hint:
+                            msg = (f"好嘞，已进入菜谱模式。{hint}"
+                                   "把食材放到镜头下面，我帮你看看今晚能做啥；"
+                                   "也可以直接跟我说还有哪些食材。")
+                        elif any(k in str(text or "") for k in ("吃", "推荐")):
                             msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
                                    "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
                         else:
                             msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"
                                    "也可以直接跟我说还有哪些食材，或者点确认看推荐。")
-                        ui.recipe_status = "已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材"
+                        ui.recipe_status = social.recipe_landing_status(
+                            getattr(ui, "audit_entries", []),
+                            default="已进入菜谱模式 · 放食材到镜头下，或直接说还有哪些食材")
                     else:
                         ui.set_notice("已在菜谱模式 · 放食材到镜头下或直接说", seconds=4.0)
                         msg = "我们在菜谱模式呢。把食材放镜头下，或者直接告诉我还有啥。"
@@ -2227,6 +2236,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             before_idx, before_done = ui.cook.idx, bool(ui.cook.done)
             res = ui.cook.handle(text)
             _sync_cook_ui(res)
+            if res.get("social"):
+                _append_ui_event(ui_log, "voice_social", text=text,
+                                 source=source,
+                                 context=("cook_done" if ui.cook.done
+                                          else "cooking"))
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "social"
             _append_ui_event(ui_log, "voice_cook_cmd", text=text, source=source,
                              idx=ui.cook.idx, done=bool(ui.cook.done),
                              deduped=bool(res.get("deduped")))
@@ -2253,6 +2271,20 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "cook"
+        # 0.5) 非做菜态收到纯感谢/夸奖：回一句人话，不误判成食材/未知指令
+        if manual and social.is_social_ack(text):
+            phase = ("choosing" if ((ui.dishes and ui.recipe_confirmed)
+                                   or (ui.pool_confirm and ui.pool.active_names()))
+                     else "idle")
+            msg = social.ack_reply(phase)
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_social", text=text, source=source,
+                             context=phase)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "social"
         # 1) 推荐态：语音选菜/换菜/拒绝/开做，和点击走同一状态机
         if ui.dishes and ui.recipe_confirmed:
             names = [str(d.get("name", "")) for d in ui.dishes
@@ -2435,9 +2467,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _voice_capture(source: str) -> None:
         if listen_fn is None:
             if ui.page == "recipe":
-                ui.recipe_status = "随口说未配置：没有可用语音输入"
+                ui.recipe_status = "语音输入还没准备好——放食材到镜头下，或点「手机补图」"
             else:
-                ui.set_status("语音未配置：没有可用语音输入")
+                ui.set_status("语音输入还没准备好——先用屏幕按钮操作")
             _append_ui_event(ui_log, "voice_unavailable")
             ui.render()
             return
@@ -2478,9 +2510,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         except Exception as e:  # noqa: BLE001 — 语音失败不崩 UI
             ui.voice_state = ""
             if ui.page == "recipe":
-                ui.recipe_status = f"语音识别失败：{type(e).__name__}——可用手机补图"
+                ui.recipe_status = social.voice_error_message("recipe")
             else:
-                ui.set_status(f"语音识别失败：{type(e).__name__}——可用手机补图")
+                ui.set_status(social.voice_error_message("patrol"))
             _append_ui_event(ui_log, "voice_failed", error=type(e).__name__)
         ui.voice_state = ""
         ui.recipe_busy = False
@@ -2799,6 +2831,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         last_cam_sig["sig"] = None
                         last_cam_sig["frame"] = None
                         next_live = 0.0
+                        entries = getattr(ui, "audit_entries", [])
+                        if (social.continuity_line(entries)
+                                and not ui.pool.active_names()
+                                and not ui.dishes and ui.cook is None):
+                            ui.recipe_status = social.recipe_landing_status(entries)
                     _append_ui_event(ui_log, "page_view", page=page, source="tab",
                                      layout=LAYOUT_VERSION)
                 ui.render()
@@ -2857,7 +2894,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             elif act == "recipe_upload_btn":
                 if not ui.upload_waiting:
                     if request_upload_fn is None and collect_upload_fn is None:
-                        ui.recipe_status = "手机补图未配置：没有可用收件箱"
+                        ui.recipe_status = "手机补图还没准备好——先用「随口说」告诉我还有哪些食材"
                         _append_ui_event(ui_log, "upload_unavailable")
                         ui.render()
                         continue
@@ -2873,14 +2910,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                              ingredients=len(ui.pool.active_names()))
                         except Exception as e:  # noqa: BLE001 — 请求失败不假装已发
                             ui.upload_waiting = False
-                            ui.recipe_status = f"补图请求没发出去：{type(e).__name__}"
+                            ui.recipe_status = social.upload_request_error_message()
                             _append_ui_event(ui_log, "upload_request_failed",
                                              error=type(e).__name__)
                             ui.render()
                             continue
                     if collect_upload_fn is None:
                         ui.upload_waiting = False
-                        ui.recipe_status = "已发补图请求，但本机不能收图（未配置收件箱）"
+                        ui.recipe_status = "已请手机拍照，但板子还没接好收件箱——先用「随口说」补充食材"
                     else:
                         ui.upload_waiting = True
                         ui.recipe_status = "已发补图请求：手机拍冰箱/橱柜上传，好了点「收补图」"
@@ -2891,7 +2928,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 else:
                     if collect_upload_fn is None:
                         ui.upload_waiting = False
-                        ui.recipe_status = "本机不能收手机补图（未配置收件箱）"
+                        ui.recipe_status = "手机补图还没接好收件箱——先用「随口说」告诉我还有哪些食材"
                         ui.render()
                         continue
                     ui.recipe_busy = True
@@ -2934,7 +2971,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                              added=0, failed=failed)
                     except Exception as e:  # noqa: BLE001 — 合并失败如实显示，不崩 UI
                         ui.upload_waiting = True
-                        ui.recipe_status = f"补拍合并失败：{type(e).__name__}——再点「收补图」或「随口说」"
+                        ui.recipe_status = social.upload_merge_error_message()
                         _append_ui_event(ui_log, "upload_merge_failed",
                                          error=type(e).__name__)
                     ui.recipe_busy = False

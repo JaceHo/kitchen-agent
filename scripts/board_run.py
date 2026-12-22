@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from kitchen import board, local_cv, omni_realtime, settings, vision  # noqa: E402
+from kitchen import board, local_cv, omni_realtime, settings, social, vision  # noqa: E402
 from kitchen.patrol import KITCHEN_TARGETS, patrol  # noqa: E402
 from kitchen.prefilter import PrefilterState  # noqa: E402
 from kitchen.state import KitchenState  # noqa: E402
@@ -51,14 +51,15 @@ def load_env_file(path: str | Path) -> dict[str, str]:
     return loaded
 
 
-READY_GREETING = "我在呢，说「今晚吃什么」或「开始巡检」"
+READY_GREETING = social.BASE_GREETING
 
 
-def _greet_ready(ui, seconds: float = 6.0) -> bool:
-    """语音监听就绪后的社交化开场：状态栏 + 高对比提示，告诉用户怎么开口。"""
+def _greet_ready(ui, seconds: float = 6.0, now: float | None = None) -> bool:
+    """语音监听就绪后的社交化开场：按时段问候 + 两个高频口令。"""
+    greeting = social.ready_greeting(now)
     try:
-        ui.set_status(READY_GREETING)
-        ui.set_notice(READY_GREETING, seconds=seconds)
+        ui.set_status(greeting)
+        ui.set_notice(greeting, seconds=seconds)
         ui.render()
         return True
     except Exception as e:  # noqa: BLE001 — 屏上问候失败不能拦住主循环

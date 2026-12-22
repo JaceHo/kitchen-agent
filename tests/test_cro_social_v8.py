@@ -225,11 +225,13 @@ def test_board_run_ready_greeting_sets_status_notice_and_renders(monkeypatch):
         def render(self):
             self.renders += 1
 
+    from datetime import datetime
     ui = UI()
-    assert br._greet_ready(ui) is True
-    assert ui.status == br.READY_GREETING
+    fixed = datetime(2026, 12, 22, 19, 0).timestamp()
+    assert br._greet_ready(ui, now=fixed) is True
+    assert ui.status == "晚上好，我在呢，说「今晚吃什么」或「开始巡检」"
     assert "我在呢" in ui.status and "今晚吃什么" in ui.status
-    assert ui.notice == br.READY_GREETING and ui.seconds == 6.0
+    assert ui.notice == ui.status and ui.seconds == 6.0
     assert ui.renders == 1
 
     class Broken(UI):

@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import settings
+from . import settings, social
 from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -741,8 +741,7 @@ class CookSession:
             self.done = False
         if self.idx >= len(self.steps):
             self.done = True
-            msg = (f"{dish_name(self.dish)}做好了，趁热吃。"
-                   "今天也辛苦啦，慢慢享用；明天想吃什么，再来叫我。")
+            msg = social.completion_voice(dish_name(self.dish))
             self._emit(msg, "完成")
             return {"voice": msg, "screen": "完成", "done": True, "step": None}
         step = self.steps[self.idx]
@@ -991,6 +990,12 @@ class CookSession:
         else:
             injected = False
             now = _t.time()
+        if social.is_social_ack(text):
+            msg = social.ack_reply("done" if self.done else
+                                   ("cooking" if self.idx >= 1 else "idle"))
+            self._emit(msg)
+            return {"voice": msg, "screen": msg, "done": self.done,
+                    "step": None, "social": True}
         act, arg = parse_command(text)
         # 没 start 就喊「开始/换第N步」：用指令时刻做计时锚点（可注入 now，确定性）
         if act in ("next", "switch") and self._t0 is None:
@@ -1024,7 +1029,8 @@ class CookSession:
             return self.status(now=now)
         if act == "switch" and arg is not None:
             return self.switch(arg, now=now)
-        msg = "没听懂，叫「下一步 / 重复 / 换第几步」试试。"
+        msg = social.cook_unknown_reply(dish_name(self.dish), self.idx,
+                                         len(self.steps), self.done)
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None}
 
