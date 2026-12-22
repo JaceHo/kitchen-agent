@@ -394,3 +394,37 @@ def test_claims_lint_guards_new_rules_and_repo_passes():
     assert mod.lint_test_counts({"README.md": "全量收集 1842 例"}, 1842) == []
     repo = mod.lint(ROOT)
     assert repo["ok"] is True, repo["violations"][:5]
+
+
+# ---------------------------------------------------------------- unified deploy
+def test_deploy_zaoling_covers_all_components_and_is_idempotent():
+    import os
+    import subprocess
+
+    script = ROOT / "scripts" / "deploy_zaoling.sh"
+    assert script.exists() and os.access(script, os.X_OK)
+    subprocess.run(["bash", "-n", str(script)], check=True)
+    text = script.read_text(encoding="utf-8")
+    for needle in (
+        "rsync",
+        "board_app/",
+        "/maixapp/kitchen-agent",
+        'APP_ID="kitchen_agent"',
+        "APPS_DIR}/${APP_ID}",
+        "kitchen-console.service",
+        "kitchen-photo-inbox.service",
+        "systemctl enable --now",
+        "systemctl restart kitchen-console.service kitchen-photo-inbox.service",
+        "Restart=always",
+        "switch_app",
+        "fn('kitchen_agent')",
+        "CONSOLE_OK",
+        "PHOTO_INBOX_OK",
+        "--apply",
+        "PHOTO_INBOX_TOKEN",
+    ):
+        assert needle in text, needle
+    # 每次 apply 都可替换：先 stop/占端口清理，再 enable --now + restart
+    assert "ss -ltnp" in text and "kill" in text
+    wrapper = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
+    assert "deploy_zaoling.sh" in wrapper and "exec" in wrapper

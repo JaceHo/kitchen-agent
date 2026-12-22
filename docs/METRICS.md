@@ -1,14 +1,14 @@
 # 灶灵 ZaoLing · 硬数字与口径清账（唯一真源）
 
-> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-22 23:26:16。
+> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-22 23:39:04。
 > 对外材料（README / PITCH / 提交材料）不再手写散落计数，统一引用本页并由 `scripts/claims_lint.py` 守门。
 
 ## 1. 代码与测试
 
 | 指标 | 数值 | 复算命令 / 说明 |
 |---|---|---|
-| 分支 / 提交 | `main` @ `5911797` | `git rev-parse --short HEAD` |
-| 全量 pytest 收集用例 | 1855 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
+| 分支 / 提交 | `main` @ `066b236` | `git rev-parse --short HEAD` |
+| 全量 pytest 收集用例 | 1856 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
 | claims 口径守门 | `python3 scripts/claims_lint.py` | 禁词 + 必含口径 + 数字对齐 `data/metrics.json` |
 
 ## 2. 菜谱库与覆盖率（本地确定性检索）

@@ -349,8 +349,10 @@ def test_qa_profile_wires_maix_adapter_and_deploy_install():
     assert cfg["camera"]["warmup_frames"] >= 3
     assert cfg["device"]["ssh"].endswith("root@10.8.161.1}")
     assert cfg["sinks"]["audio_device"] == "plughw:0,1"
-    sh = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
+    sh = (ROOT / "scripts" / "deploy_zaoling.sh").read_text(encoding="utf-8")
     assert "board_app" in sh and "gen_app_info.py" in sh
+    qa = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
+    assert "deploy_zaoling.sh" in qa
     assert (ROOT / "board_app" / "main.py").exists()
     assert (ROOT / "board_app" / "app.yaml").exists()
 
@@ -377,7 +379,7 @@ def test_deploy_app_id_and_icon_match_launcher_contract():
     assert lottie["op"] > lottie["ip"] and lottie["layers"]
     assert lottie.get("assets", []) == []             # rlottie 纯 shape，不依赖位图 image layer
     assert all(layer.get("ty") == 4 for layer in lottie["layers"])
-    sh = (ROOT / "scripts" / "deploy_qa.sh").read_text(encoding="utf-8")
+    sh = (ROOT / "scripts" / "deploy_zaoling.sh").read_text(encoding="utf-8")
     assert 'APP_ID="kitchen_agent"' in sh       # 目录名必须等于 app id，launcher 才能找到图标/入口
 
 

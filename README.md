@@ -136,7 +136,14 @@ python3 scripts/review_packet.py                      # 评审证据包 docs/REV
 python3 scripts/board_preflight.py                    # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
 ```
 
-板端（真机 qa）：
+板端一键部署（后端 + 前屏 App + systemd 管理台 8770 + 手机补拍 8765，自动重启 App；可反复 apply 覆盖升级）：
+
+```bash
+./scripts/deploy_zaoling.sh --apply
+# 手机入口：管理台 http://192.168.31.186:8770/ · 补拍上传 http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>
+```
+
+板端（真机 qa 冒烟）：
 
 ```bash
 ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \

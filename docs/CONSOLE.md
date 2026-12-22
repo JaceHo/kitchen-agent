@@ -4,6 +4,17 @@
 > 代码真源：`kitchen/console.py`（后端 + 内嵌页面）、`scripts/console.py`（CLI 启动器）。
 > **纯标准库、零第三方依赖、无 CDN/框架/外链资源**；板端（Linux/maixcam2）与 Mac dev 同一套代码。
 
+## 0. 手机入口（板端局域网，当前实测可访问）
+
+| 用途 | 地址 | 说明 |
+|---|---|---|
+| 手机查看 / 管理台 | **http://192.168.31.186:8770/** | 今日看板 / 场景预设 / 菜谱与食材 / 通知与硬件 / 模拟灶灵 |
+| 手机补拍上传 / 回看 | **http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>** | 补拍上传页（拍照/选图 → 上传 → 回板子点「收补图」），也看状态与历史；token 在板端 `/root/.config/kitchen-agent/photo_inbox.env`（同网段防误入口令，勿公开外传） |
+| 板载前屏 App | launcher 里的 **灶灵 ZaoLing** | 真正的前端交互（640×480 触屏 + 语音 + 补光灯 + 屏幕） |
+
+> 一键部署（推荐，等价安装/替换/升级）：`./scripts/deploy_zaoling.sh --apply`
+> 会同时替换后端、前屏 App、systemd 管理台 `kitchen-console.service`、systemd 手机补拍 `kitchen-photo-inbox.service`，并重启 launcher 拉起新版 App；可反复执行。`scripts/deploy_qa.sh` 是同一脚本的兼容入口。
+
 ## 1. 启动
 
 ```bash
@@ -20,6 +31,11 @@ python3 scripts/console.py --lan --token "$KITCHEN_CONSOLE_TOKEN"
 ssh camai 'cd /maixapp/kitchen-agent && python3 scripts/console.py --lan --port 8770 \
   --data-dir /maixapp/kitchen-agent/data'
 ```
+
+板端正式运行由 systemd 托管（不靠手工 nohup）：
+`/etc/systemd/system/kitchen-console.service`（`--lan --port 8770 --data-dir /maixapp/kitchen-agent/data`，`Restart=always`），
+手机补拍为 `/etc/systemd/system/kitchen-photo-inbox.service`（`8765`）；
+两者由 `./scripts/deploy_zaoling.sh --apply` 自动安装/刷新/重启并做健康检查。
 
 参数与优先级：
 

@@ -1,5 +1,27 @@
 # 板端部署 preflight 清单（松果CAM · D0-D1 执行，2026-12-18 立）
 
+## 0.3 灶灵一键部署（推荐；后端 + 前屏 App + 管理台 + 手机补拍）
+
+```bash
+./scripts/deploy_zaoling.sh --apply                    # 可反复执行：每次替换为新版并重启服务/App
+./scripts/deploy_zaoling.sh                            # dry-run，只打印将执行的动作
+./scripts/deploy_zaoling.sh --apply --no-restart-app   # 只换代码与服务，不动正在跑的 App
+```
+
+一次 `--apply` 幂等完成 6 件事：
+1. **后端**：rsync 仓库 → `/maixapp/kitchen-agent`（排除 `data/`、`.git/`、缓存，不碰板端数据）；
+2. **前屏 App**：rsync `board_app/` → `/maixapp/apps/kitchen_agent/`，并用 `gen_app_info.py` 注册 launcher；
+3. **管理台**：写入并启用 `kitchen-console.service`（systemd，`Restart=always`，端口 8770），自动清掉旧的 nohup 管理台进程；
+4. **手机补拍**：写入并重启 `kitchen-photo-inbox.service`（systemd，端口 8765，沿用已有 token）；
+5. **App 重启**：重启 `launcher.service` → `maix.app.switch_app("kitchen_agent")` 拉起新版；
+6. **健康检查**：本机回环验证 `/api/dashboard`、`/health`，打印手机入口 URL。
+
+板端手机入口（实测）：
+- 管理台/查看：`http://192.168.31.186:8770/`
+- 手机补拍上传/回看：`http://192.168.31.186:8765/?token=<PHOTO_INBOX_TOKEN>`（token 见板端 `/root/.config/kitchen-agent/photo_inbox.env`）
+
+> 旧的 `./scripts/deploy_qa.sh --apply` 已改为委托本脚本（不再只同步仓库）。
+
 > 来源：群内高频故障（相机占用/o5 权限 404/黑屏/首启报错/NTP 竞态）+ CPM Harness 文档 +
 > 松伴 SongBan 被批评的「首装链路长」。板到后**先过本清单再跑第一条判定**。
 
