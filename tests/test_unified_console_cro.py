@@ -92,8 +92,7 @@ def test_unified_admin_and_independent_phone_capture_page(tmp_path):
         assert "<title>灶灵 ZaoLing · 管理台</title>" in html
         assert 'class="logo"><img id="brandLogo" src="data:image/png;base64,' in html
         assert "<h1>灶灵 ZaoLing <span>管理台</span></h1>" in html
-        assert "灶台哨兵（巡检）+ 灶台私厨" in html
-        assert "后台 / 接口 / 数据 / 多端页面（手机补拍）· 同一个入口" in html
+        assert "灶台哨兵（巡检）+ 灶台私厨（烹饪） & 后台 / 接口 / 数据 / 多端页面（手机补拍）· 同一个入口" in html
         assert "家庭站" not in html and "离开厨房也盯着灶台" not in html
         assert 'id="quickCapture"' not in html and "📷 手机补拍" not in html
         assert "手机补拍是独立页面" in html
