@@ -27,7 +27,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from kitchen import board_ui, console, feedback, household_presets, patrol as patrol_mod, state as state_mod  # noqa: E402
+from kitchen import board_ui, console, feedback, household_presets, notifier, patrol as patrol_mod, state as state_mod  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -260,8 +260,9 @@ def test_console_http_tabs_dashboard_recipes_notify_and_exports(tmp_path):
         st, _, body = srv.get("/api/notify")
         n = json.loads(body)
         assert len(n["feedback_spec"]) == 9
-        assert {c["id"] for c in n["channels"]} >= {"serverchan", "wxpusher", "wecom"}
+        assert {c["id"] for c in n["channels"]} >= {"feishu", "serverchan", "wxpusher", "wecom"}
         assert "WX_SENDKEY=" not in json.dumps(n)  # 不暴露密钥
+        assert "FEISHU_APP_SECRET=" not in json.dumps(n)
 
         st, headers, body = srv.get("/api/export.csv")
         assert body.startswith(b"\xef\xbb\xbf")
@@ -271,6 +272,40 @@ def test_console_http_tabs_dashboard_recipes_notify_and_exports(tmp_path):
         st, _, body = srv.get("/api/export.html")
         d2 = json.loads(body) if False else body.decode("utf-8")
         assert "灶灵" in d2 and "<html" in d2.lower()
+    finally:
+        srv.close()
+
+
+def test_console_notify_test_uses_feishu_and_never_leaks_credentials(monkeypatch, tmp_path):
+    monkeypatch.setenv("WX_CHANNEL", "feishu")
+    monkeypatch.setenv("FEISHU_APP_ID", "cli_test_only")
+    monkeypatch.setenv("FEISHU_APP_SECRET", "secret_test_only")
+    monkeypatch.setenv("FEISHU_OPEN_ID", "ou_test_only")
+    calls = []
+    monkeypatch.setattr(notifier, "send_wechat",
+                        lambda channel=None, title="", content="":
+                        calls.append((channel, title, content)) or True)
+    srv = _Server(tmp_path, now_fn=lambda: 1766380000.0)
+    try:
+        st, _, body = srv.get("/api/notify")
+        n = json.loads(body)
+        assert n["channel"] == "feishu"
+        feishu = next(c for c in n["channels"] if c["id"] == "feishu")
+        assert feishu["ready"] is True and feishu.get("default") is True
+        raw = json.dumps(n, ensure_ascii=False)
+        assert "cli_test_only" not in raw and "secret_test_only" not in raw
+        assert "ou_test_only" not in raw
+
+        st, out = srv.post("/api/notify/test", {})
+        assert st == 200 and out["ok"] is True and out["channel"] == "feishu"
+        assert calls and calls[0][0] == "feishu" and "通知自检" in calls[0][1]
+
+        # 未配置/不支持的通道如实失败，不伪装已发送
+        st, out = srv.post("/api/notify/test", {"channel": "wecom"})
+        assert st == 400 and out["ok"] is False
+        monkeypatch.delenv("FEISHU_OPEN_ID", raising=False)
+        st, out = srv.post("/api/notify/test", {"channel": "feishu"})
+        assert st == 400 and out["ok"] is False
     finally:
         srv.close()
 

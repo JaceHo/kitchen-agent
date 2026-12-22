@@ -53,8 +53,10 @@ omni:
   poll_s: 0.2
   audio_settle_s: 0.25
 notify:
-  channel: serverchan
+  channel: feishu
 log: ./data/events.jsonl
 recipes: kitchen/recipes.json
 secrets_required:
-  - WX_SENDKEY
+  - FEISHU_APP_ID
+  - FEISHU_APP_SECRET
+  - FEISHU_OPEN_ID

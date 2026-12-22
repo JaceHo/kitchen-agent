@@ -268,6 +268,8 @@ def test_unified_site_token_covers_pages_photo_and_upload(tmp_path):
         assert st == 200 and "家庭日报" in body.decode("utf-8")
         st, out = srv.post_json("/api/review/mark", {"hash": "x", "status": "reviewed"})
         assert st == 401
+        st, out = srv.post_json("/api/notify/test", {})
+        assert st == 401
         # 旧 8765 X-Token 不是新统一站的通行证
         st, _, _ = srv.get("/api/photo/status", headers={"X-Token": "camai0defefa2"})
         assert st == 401

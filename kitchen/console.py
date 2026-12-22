@@ -2,7 +2,7 @@
 """灶灵 ZaoLing 统一家庭站：单文件 HTML + Python 标准库 HTTP 服务。
 
 一个端口（默认 8770）、一个入口、一套鉴权与品牌：
-  今日看板 · 菜谱与食材（内含「家里的食材本」与拍照入本） · 场景预设 · 通知与硬件 · 模拟灶灵
+  今日看板 · 记录与报告 · 菜谱与食材（内含「家里的食材本」与拍照入本） · 场景预设 · 通知与硬件 · 模拟灶灵
   `/` 是管理台；`/capture` 是独立的手机补拍页（与管理台同一品牌/上传界面/同源 API/同一 `--token`，
   但不含管理台导航与看板；拍照入本不单独占 Tab，管理台只在「菜谱与食材 → 家里的食材本」保留入口与状态）。
 
@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kitchen import audit_log as audit_mod  # noqa: E402
+from kitchen import brand as brand_mod  # noqa: E402
 from kitchen import feedback as feedback_mod  # noqa: E402
 from kitchen import household_presets as presets_mod  # noqa: E402
 from kitchen import state as state_mod  # noqa: E402
@@ -1449,26 +1450,28 @@ class ConsoleApp:
         }
 
     def notify_payload(self) -> dict:
-        env = os.environ
-        settings_notify = {}
-        try:
-            from kitchen import settings as settings_mod
-            settings_notify = settings_mod.get("notify", {})
-        except Exception:  # noqa: BLE001
-            settings_notify = {}
-        if not isinstance(settings_notify, dict):
-            settings_notify = {}
-        channel = str(env.get("WX_CHANNEL") or settings_notify.get("channel") or "").strip().lower()
+        from kitchen import notifier
+        channel = notifier.normalize_channel()
+        f_id, f_secret, f_open = notifier.feishu_config()
+        f_missing = [name for name, val in (
+            ("FEISHU_APP_ID", f_id), ("FEISHU_APP_SECRET", f_secret),
+            ("FEISHU_OPEN_ID", f_open)) if not val]
+        feishu_ready = not f_missing
         channels = [
+            {"id": "feishu", "label": "飞书机器人",
+             "ready": feishu_ready,
+             "detail": ("机器人私聊凭据已配置（环境变量注入，不回显）" if feishu_ready
+                        else "缺少 " + " / ".join(f_missing)),
+             "default": channel == "feishu"},
             {"id": "serverchan", "label": "Server酱",
-             "ready": bool(env.get("WX_SENDKEY", "").strip()),
-             "detail": "WX_SENDKEY 已配置" if env.get("WX_SENDKEY", "").strip() else "未配置 WX_SENDKEY"},
+             "ready": notifier.channel_ready("serverchan"),
+             "detail": "WX_SENDKEY 已配置" if notifier.channel_ready("serverchan") else "未配置 WX_SENDKEY",
+             "default": channel == "serverchan"},
             {"id": "wxpusher", "label": "WxPusher",
-             "ready": bool(env.get("WXPUSHER_APP_TOKEN", "").strip()
-                           and env.get("WXPUSHER_UID", "").strip()),
+             "ready": notifier.channel_ready("wxpusher"),
              "detail": "WXPUSHER_APP_TOKEN + WXPUSHER_UID 已配置"
-             if (env.get("WXPUSHER_APP_TOKEN", "").strip()
-                 and env.get("WXPUSHER_UID", "").strip()) else "未配置 WxPusher 凭据"},
+             if notifier.channel_ready("wxpusher") else "未配置 WxPusher 凭据",
+             "default": channel == "wxpusher"},
             {"id": "wecom", "label": "企业微信",
              "ready": False, "detail": "预留接口位（未实现，不冒充已接通）"},
             {"id": "hardware", "label": "屏幕 + 语音 + 补光灯",
@@ -1503,6 +1506,29 @@ class ConsoleApp:
             "feedback_spec": feedback_mod.spec_rows(),
             "feedback_note": "声光电屏规范由板端主进程执行并写入 audit_log 的 feedback 元数据；页面只展示规范与设备状态。",
         }
+
+    def notify_test(self, channel: str | None = None) -> dict:
+        """从管理台发一条真实测试消息（复用 notifier 同一通道逻辑，失败如实返回）。"""
+        from kitchen import notifier
+        ch = notifier.normalize_channel(channel or None)
+        labels = {"feishu": "飞书机器人", "serverchan": "Server酱", "wxpusher": "WxPusher"}
+        if not ch:
+            return {"ok": False, "channel": None, "error": "未配置通知通道"}
+        if ch not in labels:
+            return {"ok": False, "channel": ch, "error": "不支持的通知通道"}
+        if not notifier.channel_ready(ch):
+            return {"ok": False, "channel": ch, "label": labels[ch],
+                    "error": "通道凭据未配置，未发送"}
+        ok = bool(notifier.send_wechat(
+            channel=ch, title=f"{brand_mod.BRAND_TITLE} · 通知自检",
+            content="管理台通知通道测试：当前通道已接通，告警推送将默认走这里。"))
+        if ok:
+            msg = ("测试消息已发送，请查看飞书私聊" if ch == "feishu"
+                   else "测试消息已发送")
+            return {"ok": True, "channel": ch, "label": labels[ch], "message": msg}
+        err = "发送失败：请检查机器人凭据、机主 Open ID 或网络"
+        return {"ok": False, "channel": ch, "label": labels[ch],
+                "error": err, "message": err}
 
     def app_root(self) -> Path:
         return ROOT
@@ -2038,7 +2064,11 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
       <div class="card">
         <h2 class="sec" style="margin-top:0">通知通道 <small id="notifyChannel"></small></h2>
         <div id="notifyChannels" class="grid" style="gap:8px"></div>
-        <div class="notice">密钥只从环境变量读取，管理台不回显明文。未配置的通道如实标灰，不冒充已接通。</div>
+        <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          <button class="btn primary" id="btnNotifyTest" onclick="sendNotifyTest()">发送通知测试</button>
+          <span class="chip muted" id="notifyTestState">飞书为默认推送通道</span>
+        </div>
+        <div class="notice">密钥只从环境变量读取（FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_OPEN_ID 或旧的 WX_* 凭据），管理台不回显明文；未配置的通道如实标灰，不冒充已接通。</div>
       </div>
       <div class="card">
         <h2 class="sec" style="margin-top:0">硬件状态与参数</h2>
@@ -2777,12 +2807,24 @@ async function removePantryItem(name){
 async function loadNotify(){
   try{
     const n = await api('/api/notify'); S.notify = n;
-    document.getElementById('notifyChannel').textContent = n.channel ? '当前通道：' + n.channel : '当前未配置通道';
+    const labelOf = id => ({feishu:'飞书机器人', serverchan:'Server酱', wxpusher:'WxPusher', wecom:'企业微信', hardware:'屏幕+语音+补光灯'}[id] || id || '');
+    document.getElementById('notifyChannel').textContent = n.channel ? '当前通道：' + labelOf(n.channel) + '（默认）' : '当前未配置通道';
     document.getElementById('notifyChannels').innerHTML = (n.channels || []).map(c =>
       '<div class="row spread" style="padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:rgba(7,28,27,.4)">' +
-      '<div><b>' + esc(c.label) + '</b><div style="font-size:11.5px;color:var(--muted)">' + esc(c.detail) + '</div></div>' +
+      '<div><b>' + esc(c.label) + '</b>' + (c.default ? ' <span class="chip amber">默认</span>' : '') +
+      '<div style="font-size:11.5px;color:var(--muted)">' + esc(c.detail) + '</div></div>' +
       '<span class="chip ' + (c.ready ? 'teal' : 'muted') + '">' + (c.ready ? '已就绪' : '未配置/预留') + '</span></div>'
     ).join('');
+    const active = (n.channels || []).find(c => c.id === n.channel);
+    const testBtn = document.getElementById('btnNotifyTest');
+    if(testBtn){
+      testBtn.disabled = !(active && active.ready);
+      testBtn.textContent = active && active.id === 'feishu' ? '发送飞书测试' : '发送通知测试';
+    }
+    const testState = document.getElementById('notifyTestState');
+    if(testState) testState.textContent = active
+      ? (active.ready ? '默认通道：' + active.label + ' · 已就绪' : active.label + ' 未配置，无法测试')
+      : '当前未配置通知通道';
     const st = n.device || {}, wake = n.wake_preview || {};
     const wakeTxt = Object.keys(wake).length ? Object.entries(wake).map(([k,v]) => k + ' ' + v + 'ms').join(' · ') : '见板端测试数据';
     document.getElementById('hardwareInfo').innerHTML =
@@ -2801,6 +2843,23 @@ async function loadNotify(){
     ).join('');
     document.getElementById('feedbackNote').textContent = n.feedback_note || '';
   }catch(err){ toast('读取通知与硬件失败：' + err.message); }
+}
+
+async function sendNotifyTest(){
+  const n = S.notify || {};
+  const ch = n.channel || 'feishu';
+  const btn = document.getElementById('btnNotifyTest');
+  const state = document.getElementById('notifyTestState');
+  if(btn) btn.disabled = true;
+  if(state) state.textContent = '正在发送测试消息…';
+  try{
+    const r = await api('/api/notify/test', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({channel: ch})});
+    if(state) state.textContent = r.message || (r.ok ? '测试消息已发送' : (r.error || '发送失败'));
+    toast(r.ok ? '测试消息已发送，请查看飞书私聊' : (r.error || r.message || '发送失败'));
+  }catch(err){
+    if(state) state.textContent = '发送失败：' + err.message;
+    toast('发送失败：' + err.message);
+  }finally{ if(btn) btn.disabled = false; }
 }
 
 async function loadSim(){
@@ -3939,6 +3998,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                                            str(body.get("status") or ""),
                                            str(body.get("note") or ""))
                 code = int(out.pop("_code", 200 if out.get("ok") else 400))
+                self._json(code, out)
+            elif path == "/api/notify/test":
+                out = self.app.notify_test(str(body.get("channel") or ""))
+                code = 200 if out.get("ok") else (400 if out.get("error") else 502)
                 self._json(code, out)
             elif path == "/api/photo/delete":
                 name = str(body.get("name") or "")

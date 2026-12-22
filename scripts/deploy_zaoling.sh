@@ -175,6 +175,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${APP_DIR}
+Environment=KITCHEN_ENV=qa
+EnvironmentFile=-/root/.config/zaoling/map.env
 ExecStart=/usr/bin/env python3 ${APP_DIR}/scripts/console.py --lan --port ${CONSOLE_PORT} --data-dir ${APP_DIR}/data
 Restart=always
 RestartSec=2

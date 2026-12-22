@@ -44,7 +44,7 @@ sinks:
   tts_fallback_beep: true                    # TTS 失败时本地短提示音兜底（不开静默失败）
   audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
-  push: wxpusher
+  push: feishu                               # 默认推送：飞书自建应用机器人私聊
 voice:
   # MAP VoxCPM2 同款 Voice Design 文本前缀；巡检男声 / 菜谱女声
   model: VoxCPM2
@@ -60,7 +60,7 @@ voice:
       gender: female
       instruction: "(温柔亲切的成年女声，声音清晰明亮，语气自然温暖，语速适中)"
 notify:
-  channel: serverchan
+  channel: feishu                            # 默认飞书机器人；WX_CHANNEL 可临时覆盖
 log: ./data/events.jsonl                     # 正式证据链（须 NTP 同步后开写）
 state:
   stove_hot_threshold: 0.5
@@ -70,6 +70,8 @@ state:
 recipes: kitchen/recipes.json
 secrets_required:
   - MAP_API_KEY                             # 个人 API Key（Bearer），仅环境变量
-  - WX_SENDKEY                              # Server酱 key，仅环境变量
+  - FEISHU_APP_ID                            # 飞书自建应用机器人 appId
+  - FEISHU_APP_SECRET                        # 飞书自建应用机器人 appSecret（只走环境变量）
+  - FEISHU_OPEN_ID                           # 机主飞书 open_id（机器人私聊目标）
 deploy_script: scripts/deploy_qa.sh
 preflight_doc: docs/DEPLOY.md

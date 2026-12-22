@@ -6,7 +6,7 @@
 | profile | 跑在哪 | 相机 | 模型 | 推送 | 用途 |
 |---|---|---|---|---|---|
 | **dev**（默认） | Mac 本机 | 夹具帧 `tests/fixtures/` | 全部走本机替身：llama.cpp `:8081`（MiniCPM-V-4.6）+ 本机 SenseVoice/VoxCPM2（`:8095`）+ 本机 MiniCPM-o `:19080`；本地人形预筛用 OpenCV HOG / 确定性 mimic；可 `DEV_MODEL_API` 切官方 MAP | 无（console） | 开发、单测、演示兜底；日志与真机隔离 |
-| **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 板端本地小模型（SenseVoice ASR、YOLO11 Pose 人在场旁证）+ 官方 MAP API（MiniCPM-V 判定、MiniCPM-o 实时、VoxCPM2 告警 TTS） | Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
+| **qa** | 松果CAM 实机 | CPM Harness（拍完先 `close()`） | 板端本地小模型（SenseVoice ASR、YOLO11 Pose 人在场旁证）+ 官方 MAP API（MiniCPM-V 判定、MiniCPM-o 实时、VoxCPM2 告警 TTS） | 飞书机器人（默认）/Server酱/WxPusher | 板上演进：外设、busy 锁、NTP、真实证据链 |
 | **prod** | 评审现场（Mac 也可直接跑） | 同 qa | 同 qa（板端本地小模型 + 官方 MAP API）；契约更严格：缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动，阈值/状态机/话术冻结 | 冻结 | DEMO 视频/评委演示：阈值、state、隐私口径全部锁定，禁 OTA |
 
 ## Mac mini dev mimic 一键就绪
@@ -97,7 +97,7 @@ python3 scripts/verify_env.py prod     # 锁一致性（阈值 vs actions.py、s
 python3 scripts/verify_env.py all
 ```
 
-密钥只走环境变量（`WX_SENDKEY`、`MAP_API_KEY`/`MODELBEST_API_KEY` 等），配置里用 `${VAR}` 占位展开；`env/local.yaml` 不入库（rsync 已排除）。
+密钥只走环境变量（`FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_OPEN_ID`、`WX_SENDKEY`、`MAP_API_KEY`/`MODELBEST_API_KEY` 等），配置里用 `${VAR}` 占位展开；`env/local.yaml` 不入库（rsync 已排除）。
 qa 走官方 MAP 时：`MAP_API_BASE=https://api.modelbest.cn/v1`（或完整 `/v1/chat/completions`，代码自动归一）、`MAP_MODEL` 以 `GET /v1/models` 为准、`MAP_API_KEY` 为个人 Key（Bearer）；`verify_env.py qa` 会做真实 `/v1/models` 验权。详见 `docs/COMPETITION-AUDIT-2026-12-20.md` §4。
 
 ## 部署到实机（qa）

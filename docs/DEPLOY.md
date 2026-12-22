@@ -91,7 +91,12 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
 
 ```bash
 /root/.config/zaoling/map.env   # MAP_API_BASE / MAP_MODEL / MAP_API_KEY
+                                # + FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_OPEN_ID（默认推送）
 ```
+
+`zaoling-console.service` 通过 `Environment=KITCHEN_ENV=qa` 与
+`EnvironmentFile=-/root/.config/zaoling/map.env` 读取同一份凭据；板端 App 也从该文件加载。
+`env/qa.yaml` 的 `notify.channel: feishu` 是默认通道，`WX_CHANNEL` 可临时覆盖。
 
 板端适配层（`kitchen/board.py`）实测口径：
 
@@ -108,7 +113,9 @@ USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可�
   灶灵（`kitchen_agent`）应用时正常；SSH 冒烟可加 `--no-screen`，或短暂 `systemctl stop launcher`
   验证后 `systemctl start launcher`（实测停/起正常，`SHOW: True`）。屏幕失败返回 `False`，
   不把 `screen_alert` 记为已执行。
-- **推送**：`WX_SENDKEY` 缺失时 push sink 返回 `False`（不记为已执行）。
+- **推送**：默认 `feishu`（飞书自建应用机器人私聊，`FEISHU_APP_ID` + `FEISHU_APP_SECRET` + `FEISHU_OPEN_ID`）；
+  回退通道 Server酱 `WX_SENDKEY` / WxPusher。当前通道凭据缺失或业务 code 非成功时 push sink 返回 `False`
+  （不记为已执行）；管理台「通知与硬件 → 发送飞书测试」可实测同一投递链路。
 
 板上冒烟（一轮单目标）：
 

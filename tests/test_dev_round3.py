@@ -126,22 +126,26 @@ def test_v1_verify_list_normalizes_kitchen_env_and_rejects_invalid():
 
 
 def test_v1_secrets_required_actually_checked_and_never_echoed():
-    """qa 的 secrets_required 含 WX_SENDKEY：旧自检漏查它；现在缺=SKIP，有=PASS且不回显。"""
+    """qa 的 secrets_required 含飞书机器人凭据：缺=SKIP，有=PASS且不回显。"""
     clean = {"KITCHEN_ENV": "qa", "MAP_API_BASE": "", "MAP_MODEL": "",
-             "MAP_API_KEY": "", "WX_SENDKEY": "", "MODELBEST_API_KEY": ""}
+             "MAP_API_KEY": "", "FEISHU_APP_ID": "", "FEISHU_APP_SECRET": "",
+             "FEISHU_OPEN_ID": "", "MODELBEST_API_KEY": ""}
     r = _run_verify(clean, "qa")
     out = r.stdout + r.stderr
     assert "SKIP [qa] 环境变量 MAP_API_KEY" in out
-    assert "SKIP [qa] 环境变量 WX_SENDKEY" in out
+    assert "SKIP [qa] 环境变量 FEISHU_APP_ID" in out
+    assert "SKIP [qa] 环境变量 FEISHU_APP_SECRET" in out
+    assert "SKIP [qa] 环境变量 FEISHU_OPEN_ID" in out
 
     secret_key = "sk-very-secret-v1-test"
-    secret_wx = "SCT-very-secret-wx-test"
+    secret_feishu = "fs-very-secret-v1-test"
     r2 = _run_verify({**clean, "MAP_API_KEY": secret_key,
-                      "WX_SENDKEY": secret_wx}, "qa")
+                      "FEISHU_APP_ID": "cli_test", "FEISHU_APP_SECRET": secret_feishu,
+                      "FEISHU_OPEN_ID": "ou_test"}, "qa")
     out2 = r2.stdout + r2.stderr
     assert "PASS [qa] 环境变量 MAP_API_KEY" in out2
-    assert "PASS [qa] 环境变量 WX_SENDKEY" in out2
-    assert secret_key not in out2 and secret_wx not in out2
+    assert "PASS [qa] 环境变量 FEISHU_APP_SECRET" in out2
+    assert secret_key not in out2 and secret_feishu not in out2
 
 
 # ══════════════════════════════════════════════════════════════════════

@@ -544,12 +544,13 @@ def make_voice_sink(*, tmp_dir: str | None = None, cache_dir: str | None = None,
 
 # ---------------------------------------------------------------- 推送 / sinks
 def make_push_sink():
-    """Server酱推送 sink；未配 WX_SENDKEY 返回 False（不伪装成已执行）。"""
+    """多通道推送 sink（默认飞书机器人）；当前通道凭据缺失返回 False（不伪装成已执行）。"""
     from . import notifier
 
     def push(msg: str) -> bool:
-        if not os.environ.get("WX_SENDKEY", "").strip():
-            print("[kitchen] 推送未配置（WX_SENDKEY 缺失），跳过", file=sys.stderr)
+        if not notifier.channel_ready():
+            ch = notifier.normalize_channel() or "未设置"
+            print(f"[kitchen] 推送未配置（通道 {ch} 凭据缺失），跳过", file=sys.stderr)
             return False
         try:
             return bool(notifier.send_wechat(msg))

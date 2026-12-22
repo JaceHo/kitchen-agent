@@ -113,7 +113,9 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 - 安全/休眠/音色参数在板端 App 下次启动或运行时应用（`state.apply_runtime_limits` + 预设音色 instruction）；模拟灶灵会立刻按当前预设宽限演算。
 
 ### ⑤ 通知与硬件
-- 通知通道状态：Server酱 / WxPusher / 企业微信（预留）——只显示是否配置，不回显密钥；
+- 通知通道状态：**飞书机器人（默认）** / Server酱 / WxPusher / 企业微信（预留）——只显示是否配置与默认标记，不回显密钥或 open_id；
+- **发送飞书测试**按钮：`POST /api/notify/test` 复用 `kitchen.notifier` 的真实投递逻辑（`tenant_access_token` → `im/v1/messages`，业务 `code==0` 才算成功），失败如实提示；
+- 飞书凭据只从环境变量读取：`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_OPEN_ID`（板端 `/root/.config/zaoling/map.env`，600；`FEISHU_OWNER` 作为兼容别名）；
 - 设备状态摘要（与看板同源）；
 - 语音（巡检沉稳男声 / 菜谱亲切女声）、安全宽限、闲时省电参数；
 - **声光电屏反馈规范表**：直接读取 `kitchen.feedback.spec_rows()`，与 `docs/FEEDBACK-SPEC.md` 同源；
@@ -160,7 +162,8 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 | POST | `/api/presets/apply` | body `{preset}` → 应用并备份 |
 | POST | `/api/presets/restore` | 恢复上一套 |
 | GET | `/api/recipes?q=` | 菜谱列表/搜索、覆盖、体积 |
-| GET | `/api/notify` | 通知通道、设备、音色、安全、省电、反馈规范 |
+| GET | `/api/notify` | 通知通道（含默认飞书与就绪状态）、设备、音色、安全、省电、反馈规范 |
+| POST | `/api/notify/test` | body `{channel?}` → 发送一条真实测试通知（默认当前通道；凭据缺失/发送失败返回非 200） |
 | GET | `/api/sim` | 模拟器当前快照（含按钮/回答/历史/日志时钟） |
 | POST | `/api/sim/action` | body `{action, ingredients?}` → 推进状态机并返回快照 |
 | POST | `/api/sim/reset` | 重置模拟器 |
