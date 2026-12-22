@@ -901,12 +901,14 @@ class KitchenUI:
             return "未计时"
         remain = view.get("remaining")
         if remain is None:
-            return "未计时"
+            return "已暂停" if state == "paused" else "未计时"
         try:
             sec = max(0, int(math.ceil(float(remain))))
         except (TypeError, ValueError, OverflowError):
             return ""
         m, s = divmod(sec, 60)
+        if state == "paused":
+            return f"已暂停 {m}:{s:02d}"
         return f"计时 {m}:{s:02d}"
 
     def _draw_timer_chip(self, c, image, right_x: int, right_w: int,
@@ -916,7 +918,8 @@ class KitchenUI:
         if not label:
             return
         state = str((view or {}).get("state") or "")
-        color = {"running": WARN, "due": WARN, "fired": ACCENT}.get(state, MUTED)
+        color = {"running": WARN, "paused": WARN, "due": WARN,
+                 "fired": ACCENT}.get(state, MUTED)
         tw = self._text_width(label, 0.58)
         cw = tw + 18
         x = right_x + right_w - 10 - cw
@@ -2754,7 +2757,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.cook_idx = cook.idx
             ui.cook_step = (cook.steps[cook.idx - 1]
                             if 1 <= cook.idx <= len(cook.steps) else "")
-            if isinstance(res, dict) and res.get("prev_info"):
+            if isinstance(res, dict) and res.get("timer_cmd"):
+                ui.recipe_status = str(
+                    res.get("screen") or res.get("voice")
+                    or ui.recipe_status)[:44]
+            elif isinstance(res, dict) and res.get("prev_info"):
                 ui.recipe_status = str(res.get("screen") or res.get("voice")
                                        or ui.recipe_status)
             else:
@@ -3324,6 +3331,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if view.get("state") == "running" and view.get("remaining") is not None:
                         left = max(1, int(view["remaining"] + 0.999))
                         msg += f"本步计时还有约{cooking.fmt_duration(left)}。"
+                    elif view.get("state") == "paused":
+                        _rem = view.get("remaining")
+                        if _rem is not None and float(_rem) > 0:
+                            left = max(1, int(float(_rem) + 0.999))
+                            msg += (f"本步计时已暂停，还剩约"
+                                    f"{cooking.fmt_duration(left)}。"
+                                    "说「继续计时」恢复。")
+                        else:
+                            msg += ("本步计时已暂停，暂停时已经到点了。"
+                                    "说「继续计时」我马上提醒。")
                     elif view.get("state") == "fired":
                         msg += "本步计时已经响过了。"
             elif had_offer:
@@ -3528,6 +3545,26 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "preference"
+        # 第八轮：计时暂停/恢复只在做菜中有效；未开做时诚实回话（与 VoiceFlow 同口径）
+        if (interaction.is_timer_pause_request(text)
+                or interaction.is_timer_resume_request(text)):
+            if not (ui.cook is not None and ui.cook_step):
+                _is_pause = interaction.is_timer_pause_request(text)
+                msg = ("现在没有正在做的菜，没有可暂停的计时。"
+                       if _is_pause else
+                       "现在没有正在做的菜，也没有暂停中的计时。")
+                ui.recipe_status = msg
+                _append_ui_event(
+                    ui_log, "cook_timer_pause" if _is_pause
+                    else "cook_timer_resume",
+                    text=str(text or ""), source=source, ok=False,
+                    reason="not_cooking", remaining=None, paused_for=None,
+                    stale=False)
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "cook_timer"
         # 0) 做菜中：换一道优先；其余交给 CookSession（下一步/重复/换第N步/进度）
         if ui.cook is not None and ui.cook_step:
             if interaction.is_pool_edit_request(text):
@@ -3561,7 +3598,43 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              deduped=bool(res.get("deduped")),
                              undo=bool(res.get("undo")),
                              prev_info=bool(res.get("prev_info")),
-                             recap=bool(res.get("recap")))
+                             recap=bool(res.get("recap")),
+                             timer_paused=bool(res.get("timer_paused")),
+                             timer_resumed=bool(res.get("timer_resumed")))
+            if res.get("timer_cmd"):
+                _timer_cmd = str(res.get("timer_cmd"))
+                _timer_ev = ("cook_timer_pause" if _timer_cmd == "pause"
+                             else "cook_timer_resume")
+                _append_ui_event(ui_log, _timer_ev, text=str(text or ""),
+                                 source=source, ok=bool(res.get("ok")),
+                                 reason=str(res.get("reason") or ""),
+                                 remaining=res.get("remaining"),
+                                 paused_for=res.get("paused_for"),
+                                 stale=bool(res.get("stale")))
+                if res.get("ok"):
+                    _tdish = ui.dishes[ui.dish_idx] if ui.dishes else {}
+                    _tname = (str(_tdish.get("name", ""))
+                              if isinstance(_tdish, dict) else "") or "这道菜"
+                    _tmeta = {"dish": _tname, "idx": ui.cook_idx,
+                              "total": ui.cook_total, "via": "voice",
+                              "source": source,
+                              "text": str(text or "")[:60],
+                              "reason": str(res.get("reason") or "")}
+                    for _k in ("remaining", "paused_for"):
+                        if res.get(_k) is not None:
+                            try:
+                                _tmeta[_k] = round(float(res[_k]), 1)
+                            except (TypeError, ValueError, OverflowError):
+                                pass
+                    if res.get("stale"):
+                        _tmeta["stale"] = True
+                    _record_audit(
+                        "cook", "timer_pause" if _timer_cmd == "pause"
+                        else "timer_resume",
+                        title=("暂停计时" if _timer_cmd == "pause"
+                               else "继续计时"),
+                        summary=str(res.get("voice") or "")[:80],
+                        meta=_tmeta, recipe_photo=True)
             if ui.cook.idx != before_idx or bool(ui.cook.done) != before_done:
                 dish = ui.dishes[ui.dish_idx] if ui.dishes else {}
                 dname = str(dish.get("name", "") if isinstance(dish, dict) else "") or "这道菜"

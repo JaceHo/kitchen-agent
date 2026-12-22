@@ -392,7 +392,8 @@ def classify_intent(text: str) -> str:
         return "choose"
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "switch", "status", "negated",
-               "undo", "prev_info", "recap"):
+               "undo", "prev_info", "recap",
+               "pause_timer", "resume_timer"):
         return "cook_cmd"
     choice = classify_recipe_choice(text, [])
     if choice and choice[0] in ("choose", "change", "reject", "confirm", "start"):
@@ -708,6 +709,15 @@ class VoiceFlow:
             if view.get("state") == "running" and view.get("remaining") is not None:
                 left = max(1, int(view["remaining"] + 0.999))
                 msg += f"本步计时还有约{cooking.fmt_duration(left)}。"
+            elif view.get("state") == "paused":
+                rem = view.get("remaining")
+                if rem is not None and float(rem) > 0:
+                    left = max(1, int(float(rem) + 0.999))
+                    msg += (f"本步计时已暂停，还剩约{cooking.fmt_duration(left)}。"
+                            "说「继续计时」恢复。")
+                else:
+                    msg += ("本步计时已暂停，暂停时已经到点了。"
+                            "说「继续计时」我马上提醒。")
             elif view.get("state") == "fired":
                 msg += "本步计时已经响过了。"
         return msg
@@ -1049,6 +1059,18 @@ class VoiceFlow:
             except Exception:  # noqa: BLE001 — 外设异常不中断编排
                 pass
             return {**self._result("stop", "", handled=True), "screen": msg}
+        # 第八轮：计时暂停/恢复只在做菜中有意义；未开做时诚实说明，不误动旧语义
+        if (interaction.is_timer_pause_request(text)
+                or interaction.is_timer_resume_request(text)):
+            if not (self.phase == "cooking" and self.cook is not None):
+                is_pause = interaction.is_timer_pause_request(text)
+                msg = ("现在没有正在做的菜，没有可暂停的计时。"
+                       if is_pause else
+                       "现在没有正在做的菜，也没有暂停中的计时。")
+                self._emit(msg)
+                return self._result(
+                    "cook_cmd", msg, handled=True, reason="not_cooking",
+                    timer_cmd=("pause" if is_pause else "resume"))
         if interaction.is_recap_request(text):
             msg = interaction.recap_reply(self.ledger.last())
             self._emit(msg, record=False)

@@ -662,6 +662,8 @@ class CookSession:
 
     # ASR 防抖窗口：同一指令 N 秒内重复到达视为识别重复（实测 ASR 常见）
     DEBOUNCE_SEC = 1.2
+    # 第八轮：暂停计时超过该时长，恢复时提醒先确认食材和火候（只提醒，不重置剩余时间）
+    TIMER_PAUSE_STALE_SEC = 10 * 60
 
     def __init__(self, dish: dict, sinks: dict, servings: int = 2, *, ledger=None):
         self.dish = dish
@@ -703,6 +705,10 @@ class CookSession:
         self._t0: float | None = None         # 会话起点：timer 到点由此起算
         self._t0_synthetic = False            # start/next 是否用注入时钟（探针 J2）
         self._armed_at: dict[int, float] = {}  # timer at → 相对 _t0 的挂锚偏移（探针 L4）
+        # 第八轮：本步计时暂停（不持久化；重启续做按第六/七轮边界由用户确认后重挂）
+        self._paused: dict[int, float] = {}       # at → 暂停时冻结的剩余秒数
+        self._paused_offset: dict[int, float] = {}  # at → 原挂锚点 - 暂停时刻
+        self._paused_at: float | None = None       # 暂停时刻（算已暂停多久，脏时钟不猜）
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
@@ -764,6 +770,16 @@ class CookSession:
                 print(f"[kitchen] sink {key} 失败：{type(e).__name__}: {e}",
                       file=sys.stderr)
 
+    def _now_pair(self, now: float | None) -> tuple[float, bool]:
+        """统一解析计时时钟：返回 (now, synthetic)。脏值/省略按现有口径回退。"""
+        import time as _t
+        parsed_now = _clean_clock(now)
+        if parsed_now is not None:
+            return parsed_now, True
+        if self._t0 is not None and self._t0_synthetic:
+            return self._t0, True
+        return _t.time(), False
+
     @_locked
     def start(self, now: float | None = None) -> dict:
         mins = self.dish.get("mins", 15) if isinstance(self.dish, dict) else 15
@@ -777,6 +793,9 @@ class CookSession:
         # 旧实现让第二遍的计时器永远沉默、首条指令被上一遍的防抖吞掉）
         self._fired.clear()
         self._armed_at.clear()
+        self._paused.clear()
+        self._paused_offset.clear()
+        self._paused_at = None
         self._last_cmd = None
         parsed_now = _clean_clock(now)
         self._t0 = parsed_now if parsed_now is not None else _t.time()   # 可注入时钟：dev 演练/探针
@@ -839,12 +858,22 @@ class CookSession:
             if at > target:
                 self._fired.discard(at)
                 self._armed_at.pop(at, None)
+                self._paused.pop(at, None)
+                self._paused_offset.pop(at, None)
         out = self.switch(target, now=now)
         out["undo"] = True
         return out
 
     @_locked
     def next(self, now: float | None = None) -> dict:
+        # 第八轮：离开暂停中的本步 = 本步计时作废，不补响旧闹钟；之后重做/切回
+        # 该步时由 switch/next 按此刻重新计满（避免暂停很久后一进下一步反而补响）。
+        old_idx = self.idx
+        if old_idx in self._paused:
+            self._fired.add(old_idx)
+        self._paused.clear()
+        self._paused_offset.clear()
+        self._paused_at = None
         if self.done:
             # 探针 T6：完成后又 next/switch 进来 = 用户回头重做某步，会话应复活；
             # 旧实现 done 永锁死、status 出现「做到第1步 + done」的自相矛盾读数。
@@ -895,6 +924,10 @@ class CookSession:
         """
         if self.done:
             return None
+        # 续做/重挂是重新计满：不继承断电前的暂停态（暂停本就不持久化）
+        self._paused.clear()
+        self._paused_offset.clear()
+        self._paused_at = None
         cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
         pending = [t for t in cur if int(t["at"]) not in self._fired]
         if not pending:
@@ -943,6 +976,14 @@ class CookSession:
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
         i = step_i
+        # 第八轮：切步/重做先清暂停。离开暂停中的步 -> 旧计时作废；切回同一步
+        # 或任何带计时步 -> 走下面的重挂逻辑从此刻重新计满。
+        old_idx = self.idx
+        if old_idx in self._paused:
+            self._fired.add(old_idx)
+        self._paused.clear()
+        self._paused_offset.clear()
+        self._paused_at = None
         self.idx = i - 1
         # 回头重做带计时的步（探针 L4）：旧实现已响集合不让它再响、口播却说
         # 「计时 N，到点我叫你」——承诺落空。重挂锚点从此刻重新计满时长。
@@ -991,6 +1032,8 @@ class CookSession:
         cur_pending = []
         for t in self.timers:
             at = int(t.get("at", 0))
+            if at in self._paused:
+                continue
             anchor = (self._t0 + self._armed_at.get(at, 0.0)
                       if self._t0 is not None else None)
             if at <= self.idx and at not in self._fired and anchor is not None:
@@ -999,7 +1042,21 @@ class CookSession:
                     due.append(t)
                 elif at == self.idx:
                     cur_pending.append(remain)
-        if due:
+        paused_rem = self._paused.get(self.idx) if not self.done else None
+        if paused_rem is not None:
+            if paused_rem <= 0:
+                msg += ("本步计时已暂停，暂停时已经到点了；"
+                        "说「继续计时」我马上提醒。")
+            else:
+                sec = max(1, int(math.ceil(paused_rem)))
+                msg += (f"本步计时已暂停，还剩约{fmt_duration(sec)}。"
+                        "说「继续计时」恢复。")
+            if self._paused_at is not None:
+                paused_for = now - self._paused_at
+                if paused_for >= self.TIMER_PAUSE_STALE_SEC:
+                    msg += (f"已经暂停约{fmt_pause_span(paused_for)}，"
+                            "继续前先确认食材和火候。")
+        elif due:
             msg += "有计时已过点还没播报——我马上看。"
         elif cur_timers and not self.done:
             if any(int(t.get("at", 0)) in self._fired for t in cur_timers):
@@ -1012,7 +1069,152 @@ class CookSession:
         elif 1 <= self.idx <= n and not self.done:
             msg += "这步没设计时，做完说「下一步」。"
         self._emit(msg)
-        return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        return {"voice": msg, "screen": msg, "done": self.done, "step": None,
+                "timer_paused": bool(paused_rem is not None)}
+
+    @_locked
+    def pause_timer(self, now: float | None = None) -> dict:
+        """用户时序（第八轮）：暂停本步计时，冻结剩余秒数；tick 不再响。"""
+        tnow, _synthetic = self._now_pair(now)
+        if self.done:
+            msg = "菜已经做好了，没有正在走的计时。"
+            self._emit(msg, "没有要暂停的计时")
+            return {"voice": msg, "screen": "没有要暂停的计时", "done": True,
+                    "step": None, "timer_cmd": "pause", "timer_paused": False,
+                    "ok": False, "reason": "done"}
+        if self.idx <= 0:
+            msg = "还没开始做菜，没有正在走的计时；说「下一步」开始后再叫我暂停。"
+            self._emit(msg, "还没开始计时")
+            return {"voice": msg, "screen": "还没开始计时", "done": False,
+                    "step": None, "timer_cmd": "pause", "timer_paused": False,
+                    "ok": False, "reason": "not_started"}
+        cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        if not cur:
+            msg = f"第{self.idx}步没有计时，不用暂停。"
+            self._emit(msg, f"第{self.idx}步没有计时")
+            return {"voice": msg, "screen": f"第{self.idx}步没有计时",
+                    "done": False, "step": None, "timer_cmd": "pause",
+                    "timer_paused": False, "ok": False, "reason": "no_timer"}
+        pending = [t for t in cur if int(t["at"]) not in self._fired]
+        if not pending:
+            msg = "本步计时已经响过了，不用暂停。"
+            self._emit(msg, "计时已响过")
+            return {"voice": msg, "screen": "计时已响过", "done": False,
+                    "step": None, "timer_cmd": "pause", "timer_paused": False,
+                    "ok": False, "reason": "already_fired"}
+        if self.idx in self._paused:
+            rem = float(self._paused[self.idx])
+            if rem <= 0:
+                msg = ("本步计时已经暂停着，暂停时已经到点了。"
+                       "说「继续计时」我马上提醒。")
+                screen = "计时已暂停 · 已到点"
+            else:
+                sec = max(1, int(math.ceil(rem)))
+                msg = (f"本步计时已经暂停着，还剩约{fmt_duration(sec)}。"
+                       "说「继续计时」接着走。")
+                screen = f"计时已暂停 · 剩约{fmt_duration(sec)}"
+            self._emit(msg, screen)
+            return {"voice": msg, "screen": screen, "done": False,
+                    "step": None, "timer_cmd": "pause", "timer_paused": True,
+                    "ok": True, "reason": "already_paused",
+                    "already_paused": True, "remaining": rem}
+        if self._t0 is None or self.idx not in self._armed_at:
+            msg = "本步计时还没开始，不用暂停。"
+            self._emit(msg, "计时还没开始")
+            return {"voice": msg, "screen": "计时还没开始", "done": False,
+                    "step": None, "timer_cmd": "pause", "timer_paused": False,
+                    "ok": False, "reason": "idle"}
+        anchor = self._t0 + self._armed_at[self.idx]
+        remain_min = max(0.0, min(
+            anchor + float(t.get("sec", 0)) - tnow for t in pending))
+        self._paused[self.idx] = remain_min
+        self._paused_offset[self.idx] = anchor - tnow
+        self._paused_at = tnow
+        if remain_min <= 0:
+            msg = ("好，本步计时先暂停——暂停时已经到点了；"
+                   "说「继续计时」我马上提醒你。")
+            screen = "计时暂停 · 已到点"
+        else:
+            sec = max(1, int(math.ceil(remain_min)))
+            msg = (f"好，本步计时先暂停，还剩约{fmt_duration(sec)}。"
+                   "回来说「继续计时」接着走。")
+            screen = f"计时暂停 · 剩约{fmt_duration(sec)}"
+        self._emit(msg, screen)
+        return {"voice": msg, "screen": screen, "done": False, "step": None,
+                "timer_cmd": "pause", "timer_paused": True, "ok": True,
+                "reason": "paused", "remaining": remain_min,
+                "paused_at": tnow}
+
+    @_locked
+    def resume_timer(self, now: float | None = None) -> dict:
+        """系统时序（第八轮）：从冻结的剩余秒数继续，而不是重新计满。"""
+        tnow, synthetic = self._now_pair(now)
+        if self.done:
+            msg = "菜已经做好了，没有暂停中的计时。"
+            self._emit(msg, "没有暂停中的计时")
+            return {"voice": msg, "screen": "没有暂停中的计时", "done": True,
+                    "step": None, "timer_cmd": "resume",
+                    "timer_resumed": False, "timer_paused": False,
+                    "ok": False, "reason": "done"}
+        if self.idx <= 0 or self.idx not in self._paused:
+            cur = [t for t in self.timers
+                   if int(t.get("at", 0)) == self.idx
+                   and int(t["at"]) not in self._fired]
+            running = (self.idx >= 1 and bool(cur) and self._t0 is not None
+                       and self.idx in self._armed_at)
+            if running:
+                msg = "本步计时正在走，没有暂停，不用恢复。"
+                screen = "计时正在走"
+                reason = "running"
+            else:
+                msg = "现在没有暂停中的计时。"
+                screen = "没有暂停的计时"
+                reason = "not_paused"
+            self._emit(msg, screen)
+            return {"voice": msg, "screen": screen, "done": False,
+                    "step": None, "timer_cmd": "resume",
+                    "timer_resumed": False, "timer_paused": False,
+                    "ok": False, "reason": reason}
+        remaining = float(self._paused[self.idx])
+        offset = self._paused_offset.get(self.idx)
+        paused_at = self._paused_at
+        self._paused.clear()
+        self._paused_offset.clear()
+        self._paused_at = None
+        if offset is None:
+            cur_sec = next(
+                (float(t.get("sec", 0)) for t in self.timers
+                 if int(t.get("at", 0)) == self.idx
+                 and int(t["at"]) not in self._fired), remaining)
+            offset = remaining - cur_sec
+        # 还原挂锚：新 _t0 让「此刻 + 原剩余」成为新到点时刻，保留多计时器相对差
+        self._t0 = tnow + float(offset)
+        self._t0_synthetic = bool(synthetic)
+        self._armed_at[self.idx] = 0.0
+        paused_for: float | None = None
+        if paused_at is not None:
+            elapsed = tnow - paused_at
+            if elapsed >= 0:
+                paused_for = float(elapsed)   # 时钟回拨 -> None，不猜已暂停多久
+        stale = (paused_for is not None
+                 and paused_for >= self.TIMER_PAUSE_STALE_SEC)
+        if remaining <= 0:
+            msg = "好，继续计时——本步计时已经到点，我马上提醒你。"
+            screen = "计时继续 · 已到点"
+        else:
+            sec = max(1, int(math.ceil(remaining)))
+            msg = f"好，继续计时，还剩约{fmt_duration(sec)}，到点我叫你。"
+            screen = f"计时继续 · 剩约{fmt_duration(sec)}"
+        if stale:
+            msg += (f"已经暂停约{fmt_pause_span(paused_for)}，"
+                    "先确认食材和火候。")
+            screen += " · 先确认火候"
+        self._emit(msg, screen)
+        return {"voice": msg, "screen": screen, "done": False, "step": None,
+                "timer_cmd": "resume", "timer_resumed": True,
+                "timer_paused": False, "ok": True, "reason": "resumed",
+                "remaining": remaining, "paused_for": paused_for,
+                "stale": stale}
 
     @_locked
     def timer_view(self, now: float | None = None) -> dict | None:
@@ -1021,6 +1223,7 @@ class CookSession:
         返回 None 表示当前步没有计时；有计时时：
         - state="idle"    尚未挂锚（还没开始计时）
         - state="running" remaining 为剩余秒数（向上取整由 UI 负责）
+        - state="paused"  用户暂停中，remaining 为冻结的剩余秒数（tick 不响）
         - state="due"     已到点但 tick 还没播报
         - state="fired"   已经播报过（tick 幂等标记）
         """
@@ -1045,6 +1248,12 @@ class CookSession:
             if at in self._fired:
                 item = {"at": at, "sec": sec, "state": "fired",
                         "remaining": 0.0, "count": len(cur)}
+            elif at in self._paused:
+                item = {"at": at, "sec": sec, "state": "paused",
+                        "remaining": float(self._paused[at]),
+                        "count": len(cur)}
+                if self._paused_at is not None:
+                    item["paused_for"] = max(0.0, now - self._paused_at)
             elif self._t0 is None or at not in self._armed_at:
                 item = {"at": at, "sec": sec, "state": "idle",
                         "remaining": None, "count": len(cur)}
@@ -1059,7 +1268,7 @@ class CookSession:
             if best is None:
                 best = item
                 continue
-            order = {"running": 0, "due": 1, "idle": 2, "fired": 3}
+            order = {"running": 0, "paused": 1, "due": 2, "idle": 3, "fired": 4}
             if order.get(item["state"], 9) < order.get(best["state"], 9):
                 best = item
             elif (item["state"] == best["state"] == "running"
@@ -1091,7 +1300,7 @@ class CookSession:
         out = []
         for t in self.timers:
             at = int(t["at"])
-            if at in self._fired or at > self.idx:
+            if at in self._fired or at in self._paused or at > self.idx:
                 continue
             anchor = self._t0 + self._armed_at.get(at, 0.0)
             if now >= anchor + float(t.get("sec", 0)):
@@ -1168,6 +1377,10 @@ class CookSession:
             msg = "好，先不往下走——需要时叫「下一步」。"
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        if act == "pause_timer":
+            return self.pause_timer(now=now)
+        if act == "resume_timer":
+            return self.resume_timer(now=now)
         if act == "prev_info":
             return self.previous_step()
         if act == "undo":
@@ -1214,6 +1427,19 @@ def fmt_duration(sec) -> str:
     return f"{m}分钟" if not r else f"{m}分{r}秒"
 
 
+def fmt_pause_span(sec) -> str:
+    """暂停时长口播：短时用「X分Y秒」，超过 1 小时用「X小时Y分钟」更自然。"""
+    try:
+        s = max(1, int(math.ceil(float(sec))))
+    except (TypeError, ValueError, OverflowError):
+        return fmt_duration(sec)
+    if s < 3600:
+        return fmt_duration(s)
+    h, rest = divmod(s, 3600)
+    m = rest // 60
+    return f"{h}小时" if m == 0 else f"{h}小时{m}分钟"
+
+
 # —— 全双工指令解析（mimic 核心件，2026-12-18 探针 P3）：
 # 板上由 MiniCPM-o/CPM Harness 出 ASR 文本，这里把口语指令确定性映射到
 # CookSession 动作；未知指令如实回 unknown，绝不静默猜测。
@@ -1230,6 +1456,15 @@ _CMD_WORDS = {
     "接下来呢": "status", "接下来": "status",
     "接下来做什么": "status", "下一步做什么": "status",
     "几步": "status", "总共几步": "status", "还有几步": "status",
+    # 第八轮：暂停/恢复本步计时（带「计时」才收，裸「暂停」「继续」语义不变）
+    "暂停计时": "pause_timer", "暂停本步计时": "pause_timer",
+    "暂停当前计时": "pause_timer", "暂停一下计时": "pause_timer",
+    "暂停倒计时": "pause_timer", "暂停定时": "pause_timer",
+    "停止计时": "pause_timer", "停一下计时": "pause_timer",
+    "继续计时": "resume_timer", "恢复计时": "resume_timer",
+    "接着计时": "resume_timer", "继续本步计时": "resume_timer",
+    "恢复本步计时": "resume_timer", "继续倒计时": "resume_timer",
+    "恢复倒计时": "resume_timer",
 }
 _CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -1291,6 +1526,11 @@ def parse_command(text: str) -> tuple[str, int | None]:
         return ("empty", None)
     if _is_negated(t):
         return ("negated", None)
+    # 第八轮：显式「暂停/继续本步计时」先于「继续=下一步」的旧语义
+    if interaction.is_timer_pause_request(t):
+        return ("pause_timer", None)
+    if interaction.is_timer_resume_request(t):
+        return ("resume_timer", None)
     if interaction.is_prev_step_question(t):
         return ("prev_info", None)
     if interaction.is_undo_request(t):
