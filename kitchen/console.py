@@ -914,6 +914,36 @@ class ConsoleApp:
             self.simulator._sync_preset()
             return res
 
+    def recipe_detail(self, name: str) -> dict | None:
+        """单道菜谱完整做法（供管理台点击卡片查看详情）。"""
+        target = str(name or "").strip()
+        if not target:
+            return None
+        for r in self.recipes():
+            if str(r.get("name") or "").strip() == target:
+                steps = [str(x) for x in (r.get("steps") or []) if str(x).strip()]
+                timers = []
+                for t in (r.get("timers") or []):
+                    if isinstance(t, dict):
+                        timers.append({
+                            "at": t.get("at"),
+                            "sec": t.get("sec"),
+                            "say": str(t.get("say") or ""),
+                        })
+                return {
+                    "name": str(r.get("name") or ""),
+                    "mins": r.get("mins") or 0,
+                    "tags": list(r.get("tags") or []),
+                    "needs": _recipe_needs(r),
+                    "primary_ingredients": list(r.get("primary_ingredients") or r.get("main_ingredients") or []),
+                    "extra_needs": list(r.get("extra_needs") or []),
+                    "steps": steps,
+                    "steps_count": len(steps),
+                    "timers": timers,
+                    "source": str(r.get("source") or ""),
+                }
+        return None
+
     def recipes_payload(self, query: str = "") -> dict:
         recs = self.recipes()
         q = str(query or "").strip().lower()
@@ -960,7 +990,7 @@ class ConsoleApp:
             "total": len(recs),
             "matched": len(matched),
             "query": query,
-            "items": matched[:80],
+            "items": matched[:500],
             "file_bytes": size_bytes,
             "file_kb": round(size_bytes / 1024.0, 1),
             "pool": pool_n,
@@ -1193,8 +1223,29 @@ input[type=text]:focus{border-color:var(--orange)}
 .recipe-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 @media (max-width:620px){.recipe-list{grid-template-columns:1fr}}
 .recipe{padding:12px;border:1px solid var(--line);border-radius:13px;background:rgba(7,28,27,.42)}
+.recipe-open{display:flex;flex-direction:column;width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s,background .15s}
+.recipe-open:hover,.recipe-open:focus-visible{border-color:var(--orange);background:rgba(242,154,74,.08);outline:none;transform:translateY(-1px)}
+.recipe-open:focus-visible{box-shadow:0 0 0 2px rgba(242,154,74,.35)}
 .recipe .rname{font-weight:700;font-size:14.5px;margin-bottom:4px;display:flex;justify-content:space-between;gap:8px}
 .recipe .rneed{color:var(--muted);font-size:12px;line-height:1.5}
+.recipe .ropen{margin-top:8px;color:var(--orange2);font-size:12px;font-weight:650;display:flex;align-items:center;gap:4px}
+.recipe-open:hover .ropen{color:#ffd0a0}
+.rmodal{position:fixed;inset:0;background:rgba(3,12,11,.86);display:none;align-items:center;justify-content:center;padding:18px;z-index:45}
+.rmodal.open{display:flex}
+.rsheet{width:min(640px,100%);max-height:86vh;overflow:auto;background:#0b2826;border:1px solid var(--line2);border-radius:18px;box-shadow:var(--shadow);padding:16px 18px 18px}
+.rhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:8px}
+.rhead h2{margin:0;font-size:20px;line-height:1.3}
+.rhead .rmeta{margin:6px 0 0;color:var(--muted);font-size:12.5px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.rclose{min-width:38px;min-height:38px;border-radius:50%;border:1px solid var(--line2);background:rgba(7,28,27,.6);color:var(--text);font-size:16px;cursor:pointer;flex:0 0 auto}
+.rclose:hover{border-color:var(--orange);color:var(--orange2)}
+.rblock{margin-top:12px}
+.rblock h3{margin:0 0 6px;font-size:13px;color:var(--orange2);letter-spacing:.02em}
+.rchips{display:flex;gap:6px;flex-wrap:wrap}
+.rsteps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.6}
+.rsteps li::marker{color:var(--orange);font-weight:700}
+.rtimers{margin:0;padding-left:18px;font-size:12.5px;color:var(--muted);line-height:1.6}
+.rnote{margin-top:12px;font-size:11.5px;color:var(--muted)}
+@media (max-width:560px){.rmodal{padding:10px}.rsheet{padding:14px;max-height:90vh}.rhead h2{font-size:18px}}
 .poolwrap{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
 table{border-collapse:collapse;width:100%;font-size:12.5px;min-width:620px}
@@ -1505,6 +1556,15 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   <button type="button" onclick="closeView()" aria-label="关闭">✕</button>
   <img id="viewerImg" alt="已并入照片大图">
 </div>
+<div id="recipeModal" class="rmodal" onclick="if(event.target===this)closeRecipe()">
+  <div class="rsheet" role="dialog" aria-modal="true" aria-labelledby="recipeTitle">
+    <div class="rhead">
+      <div><h2 id="recipeTitle">菜谱详情</h2><p class="rmeta" id="recipeMeta"></p></div>
+      <button type="button" class="rclose" id="recipeClose" onclick="closeRecipe()" aria-label="关闭菜谱详情">✕</button>
+    </div>
+    <div id="recipeBody"></div>
+  </div>
+</div>
 <script>
 const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, poolNames:[], pantry:null, pantryDetail:null, photoDetail:null, notify:null, sim:null, photoinbox:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
 function token(){ return new URLSearchParams(location.search).get('token') || ''; }
@@ -1747,9 +1807,11 @@ async function loadRecipes(q){
       metric('食材池覆盖', cov, '', r.metrics_source, 'teal') +
       metric('菜谱库体积', r.file_kb, 'KB', '单文件 JSON，无外部数据库', 'blue');
     document.getElementById('recipeList').innerHTML = (r.items || []).length ? r.items.map(x =>
-      '<div class="recipe"><div class="rname"><span>' + esc(x.name) + '</span><span class="chip muted">' + esc(x.mins) + ' 分钟 · ' + esc(x.steps_count) + ' 步</span></div>' +
-      '<div class="rneed">主料：' + esc((x.primary_ingredients || []).join('、') || '—') + '<br>食材：' + esc((x.needs || []).join('、')) + '</div>' +
-      '<div class="poolwrap">' + (x.tags || []).map(t => '<span class="chip muted">' + esc(t) + '</span>').join('') + '</div></div>'
+      '<button type="button" class="recipe recipe-open" data-name="' + esc(x.name) + '" onclick="openRecipeDetail(this.dataset.name)" aria-label="查看菜谱 ' + esc(x.name) + ' 的完整做法">' +
+      '<div class="rname"><span>' + esc(x.name) + '</span><span class="chip muted">' + esc(x.mins) + ' 分钟 · ' + esc(x.steps_count) + ' 步</span></div>' +
+      '<div class="rneed">' + ((x.primary_ingredients || []).length ? ('主料：' + esc(x.primary_ingredients.join('、')) + '<br>') : '') + '食材：' + esc((x.needs || []).join('、')) + '</div>' +
+      '<div class="poolwrap">' + (x.tags || []).map(t => '<span class="chip muted">' + esc(t) + '</span>').join('') + '</div>' +
+      '<div class="ropen">查看做法 <span aria-hidden="true">→</span></div></button>'
     ).join('') : '<div class="empty" style="grid-column:1/-1">没有匹配「' + esc(query) + '」的菜谱</div>';
     document.getElementById('poolMeta').textContent = r.pool ? (r.pool_names.length + ' 种常见食材，当前匹配 ' + r.matched + ' 道') : '';
     document.getElementById('poolWrap').innerHTML = (r.pool_names || []).map(n => '<span class="chip">' + esc(n) + '</span>').join('') || '<span class="chip muted">暂无食材池</span>';
@@ -1759,6 +1821,60 @@ async function loadRecipes(q){
 }
 document.getElementById('btnRecipeSearch').addEventListener('click', () => loadRecipes());
 document.getElementById('recipeSearch').addEventListener('keydown', e => { if(e.key === 'Enter') loadRecipes(); });
+
+let __recipeTrigger = null;
+async function openRecipeDetail(name){
+  const modal = document.getElementById('recipeModal');
+  if(!modal || !name) return;
+  __recipeTrigger = document.activeElement;
+  document.getElementById('recipeTitle').textContent = name;
+  document.getElementById('recipeMeta').innerHTML = '<span class="chip muted">读取做法中…</span>';
+  document.getElementById('recipeBody').innerHTML = '';
+  modal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  try{
+    const r = await api('/api/recipes/detail?name=' + encodeURIComponent(name));
+    if(!modal.classList.contains('open')) return;
+    document.getElementById('recipeTitle').textContent = r.name || name;
+    const tags = (r.tags || []).map(t => '<span class="chip muted">' + esc(t) + '</span>').join('');
+    document.getElementById('recipeMeta').innerHTML =
+      '<span class="chip orange">' + esc(r.mins || 0) + ' 分钟</span>' +
+      '<span class="chip">' + esc(r.steps_count || (r.steps || []).length) + ' 步</span>' + tags;
+    const chips = (arr) => arr && arr.length ? arr.map(x => '<span class="chip">' + esc(x) + '</span>').join('') : '<span class="chip muted">—</span>';
+    let body = '';
+    if((r.primary_ingredients || []).length){
+      body += '<div class="rblock"><h3>主料</h3><div class="rchips">' + chips(r.primary_ingredients) + '</div></div>';
+    }
+    body += '<div class="rblock"><h3>食材</h3><div class="rchips">' + chips(r.needs) + '</div></div>';
+    if((r.extra_needs || []).length){
+      body += '<div class="rblock"><h3>另需</h3><div class="rchips">' + chips(r.extra_needs) + '</div></div>';
+    }
+    body += '<div class="rblock"><h3>做法</h3><ol class="rsteps">' +
+      ((r.steps || []).length ? r.steps.map(st => '<li>' + esc(st) + '</li>').join('') : '<li>暂无步骤</li>') + '</ol></div>';
+    if((r.timers || []).length){
+      body += '<div class="rblock"><h3>灶灵定时提醒</h3><ul class="rtimers">' + r.timers.map(t =>
+        '<li>第 ' + esc(Number(t.at) + 1) + ' 步后 · ' + esc(t.sec) + ' 秒' + (t.say ? '：' + esc(t.say) : '') + '</li>').join('') + '</ul></div>';
+    }
+    body += '<div class="rnote">来自本地 kitchen/recipes.json 真值库' + (r.source ? (' · 来源：' + esc(r.source)) : '') + '；灶灵只按真值步骤教学，不自由编步骤。</div>';
+    document.getElementById('recipeBody').innerHTML = body;
+    const closeBtn = document.getElementById('recipeClose');
+    if(closeBtn) closeBtn.focus();
+  }catch(err){
+    document.getElementById('recipeMeta').innerHTML = '';
+    document.getElementById('recipeBody').innerHTML = '<div class="empty">读取菜谱失败：' + esc(err.message) + '</div>';
+  }
+}
+function closeRecipe(){
+  const modal = document.getElementById('recipeModal');
+  if(!modal) return;
+  modal.classList.remove('open');
+  document.body.style.overflow = '';
+  if(__recipeTrigger && __recipeTrigger.focus){ try{ __recipeTrigger.focus(); }catch(e){} }
+  __recipeTrigger = null;
+}
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && document.getElementById('recipeModal')?.classList.contains('open')) closeRecipe();
+});
 
 /* ---------- 家里的食材本：PC 管理 + 手机补拍链接 ---------- */
 function pantrySourceLabel(src){
@@ -2915,6 +3031,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app.presets_payload())
             elif path == "/api/recipes":
                 self._json(200, self.app.recipes_payload(first("q")))
+            elif path == "/api/recipes/detail":
+                det = self.app.recipe_detail(first("name"))
+                if det is None:
+                    self._err(404, "菜谱不存在")
+                else:
+                    self._json(200, {"ok": True, **det})
             elif path == "/api/pantry":
                 self._json(200, self.app.pantry_payload())
             elif path == "/api/notify":

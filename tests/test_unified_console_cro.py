@@ -313,6 +313,50 @@ def test_pantry_crud_and_photo_detail_delete_management(tmp_path):
         srv.close()
 
 
+def test_all_recipes_clickable_and_detail_modal(tmp_path):
+    srv = _Server(tmp_path)
+    try:
+        st, _, root_body = srv.get("/")
+        html = root_body.decode("utf-8")
+        assert st == 200
+        # 管理台菜谱卡片全部是按钮，点击打开统一详情弹层（含键盘可达）
+        assert 'class="recipe recipe-open"' in html
+        assert 'onclick="openRecipeDetail(this.dataset.name)"' in html
+        assert 'class="ropen">查看做法' in html
+        assert 'id="recipeModal" class="rmodal"' in html
+        assert 'role="dialog" aria-modal="true" aria-labelledby="recipeTitle"' in html
+        assert 'async function openRecipeDetail(name)' in html and 'function closeRecipe()' in html
+        assert "/api/recipes/detail?name=" in html
+        assert "Escape" in html
+        assert ".recipe-open:hover" in html and ".recipe-open:focus-visible" in html
+
+        st, _, body = srv.get("/api/recipes")
+        data = json.loads(body)
+        assert st == 200 and data["total"] == data["matched"] == len(data["items"])
+        assert data["total"] >= 163  # 不再静默截断为 80 道，全部可点开
+        names = [x["name"] for x in data["items"]]
+        assert len(names) == len(set(names)), "菜谱名应唯一，才能按名称稳定打开详情"
+        # 每一道列出的菜谱都可打开完整详情
+        for i, name in enumerate(names):
+            st, _, raw = srv.get("/api/recipes/detail?name=" + urllib.parse.quote(name))
+            det = json.loads(raw)
+            assert st == 200 and det["ok"] is True, (name, st, det)
+            assert det["name"] == name
+            assert isinstance(det["mins"], int) and det["mins"] > 0
+            assert len(det["steps"]) == det["steps_count"] and det["steps_count"] >= 1, name
+            assert all(isinstance(x, str) and x.strip() for x in det["steps"]), name
+            assert isinstance(det["needs"], list) and det["needs"], name
+            assert isinstance(det["timers"], list)
+            if i == 0:
+                assert "needs" in det and "tags" in det and "primary_ingredients" in det
+        # 不存在与空名称：404
+        for bad in ("不存在的菜", ""):
+            st, _, raw = srv.get("/api/recipes/detail?name=" + urllib.parse.quote(bad))
+            assert st == 404 and "菜谱不存在" in json.loads(raw)["error"]
+    finally:
+        srv.close()
+
+
 def test_deploy_zaoling_unifies_site_and_retires_photo_inbox_service():
     script = ROOT / "scripts" / "deploy_zaoling.sh"
     subprocess.run(["bash", "-n", str(script)], check=True)

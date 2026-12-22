@@ -82,3 +82,8 @@
 
 - 管理台 `/` 页头移除「📷 手机补拍」按钮；「菜谱与食材 → 家里的食材本」保留状态行、可点击/可复制的 `/capture` 链接、「复制手机上传链接」「刷新」、PC 食材本管理与本机选图导入。
 - `/capture` 改为独立手机补拍页（`CAPTURE_PHONE_HTML`）：仅保留品牌页头、家里的食材本状态、三步引导、拍照/选图上传、待收/历史照片（详情/大图/删除）与技术计数；不再渲染管理台 Tab/看板/菜谱/食材本管理。与管理台同品牌、同上传界面语言、同源 `/api/photo/*`、同 `--token`。
+
+## 2026-12-23 菜谱详情可达性
+
+- 「菜谱与食材」不再只展示摘要：全部 163 道菜谱均为 `<button class="recipe recipe-open">`，点击/键盘 Enter 打开 `#recipeModal` 详情弹层（完整步骤、主料/食材/另需、定时提醒）；`GET /api/recipes` 不再截断 80 道；新增 `GET /api/recipes/detail?name=`。
+- 验收：`tests/test_unified_console_cro.py::test_all_recipes_clickable_and_detail_modal` 逐一验证 163 道均可打开详情；ego-browser 桌面/390px 实测 163 张可点卡片、弹窗步骤/定时提醒渲染正常、Esc 可关、无横向溢出。

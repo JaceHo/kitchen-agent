@@ -73,7 +73,7 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 - 菜谱总数（163 道）、菜谱库文件体积（bytes / KiB）；
 - 实时调用 `cooking.coverage_stats()` 计算常见食材池覆盖（82/82，ratio 1.0）与演示高频 20 样覆盖；
 - 搜索菜名 / 食材；展示每道菜耗时、标签、需要食材、步骤数；
-- 常见食材池 chips（82 个），数据缺失时回退 `data/metrics.json`；
+- **全部菜谱可点开详情**：列表不截断（全部 163 道均渲染为可点击/键盘可达按钮，带「查看做法 →」提示）；点击打开同品牌详情弹层（`#recipeModal`，`role="dialog"`），显示耗时/步数/标签、主料、食材、另需、完整编号步骤与灶灵定时提醒，来源标注 `kitchen/recipes.json` 真值库；支持关闭按钮、点遮罩与 Esc 关闭，并把焦点还给原卡片；- 常见食材池 chips（82 个），数据缺失时回退 `data/metrics.json`；
 - **家里的食材本（原「拍照入本」Tab 已并入本页）**：与板端 App 同一套深青 + 暖橙视觉；页内提供「复制手机上传链接」（有 `--token` 自动带同一 token）和「刷新」。
   - **PC 本地管理食材本**：输入食材（支持逗号一次加多个，番茄→西红柿等别名自动归一、去重），点常见食材池 chips 快速加入；每个食材可「详情」查看来源/加入时间、编辑备注（如「还剩 2 个」）或「×」移除；数据落 `data_dir/pantry.json`（原子写，管理台独立真源）；
   - **PC 本地导入照片**：管理台「拍照入本 · 电脑端导入」直接选图上传；手机请打开独立补拍页 `/capture`（调用相机 `capture="environment"`），同一套三步流程 `拍一张 → 传给灶灵 → 回屏收下`、大图自动压缩（>2.5MB 压到 ≤1600px JPEG）、上传进度/中文错误提示/重复图提示；
@@ -121,6 +121,8 @@ ssh camai 'cd /maixapp/zaoling && python3 scripts/console.py --lan --port 8770 \
 | GET | `/` | 单文件内嵌 HTML 统一站（管理台视图；内嵌真实品牌 logo 与 favicon） |
 | GET | `/capture` | 独立的手机补拍页（`CAPTURE_PHONE_HTML`：同品牌/上传界面/同源 API/同 `--token`，不含管理台导航与看板） |
 | GET | `/favicon.ico` | 官方透明底灶灵 PNG 图标（`board_app/icon.png`） |
+| GET | `/api/recipes?q=` | 菜谱列表与食材池覆盖（`items` 返回全部匹配项，不再截断 80 道） |
+| GET | `/api/recipes/detail?name=...` | 单道菜谱完整详情（耗时 / 标签 / 食材 / 主料 / 另需 / 步骤 / 定时提醒；不存在返回 404） |
 | GET | `/api/photo/status` | 补拍收件箱状态（待收 / 已并入 / 请求 / 收到 / 重复 / 拒绝 / `waiting_rows`） |
 | GET | `/api/photo/history` | 最近 30 张已并入食材本的照片（只读；管理台已删除的按 `upload_deleted` 事件过滤） |
 | GET | `/api/photo/detail?name=...` | 单张照片详情（bytes / mtime / sha256 / waiting / merged；basename 校验） |
