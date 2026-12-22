@@ -38,7 +38,7 @@ from . import audit_log as audit_mod
 from . import board
 from . import brand
 from . import camera as camera_mod
-from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, relation_index, social
+from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
 from . import experience_memory
 from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
@@ -971,10 +971,15 @@ class KitchenUI:
             c.draw_string(tx, ry + 11, label, self._color(image, fg), scale=0.68)
         if "omni_btn" in rects:
             ox, oy, ow, oh = rects["omni_btn"]
-            # 顶栏次级入口默认深底亮字，不与底部主 CTA / 选中 Tab 抢注意力
-            obg = BLUE if self.pressed == "omni_btn" else CARD_LIGHT
-            ofg = BG if self.pressed == "omni_btn" else BLUE
+            # 顶栏次级入口：描边深底，不与「语音」主输入/选中 Tab 抢注意力。
+            # 问AI 是同一语音能力的显式快捷入口，不是与「语音」并列的第二套主流程。
+            pressed_omni = self.pressed == "omni_btn"
+            obg = BLUE if pressed_omni else CARD
+            ofg = BG if pressed_omni else BLUE
             c.draw_rect(ox, oy, ow, oh, self._color(image, obg), thickness=-1)
+            c.draw_rect(ox, oy, ow, oh,
+                        self._color(image, BLUE if pressed_omni else CARD_LIGHT),
+                        thickness=1)
             c.draw_string(self._centered_x(ox, ow, "问AI", 0.62),
                           oy + 13, "问AI", self._color(image, ofg), scale=0.62)
         if "voice_btn" in rects:
@@ -1383,12 +1388,12 @@ class KitchenUI:
         title = "正在听你说…" if listening else "正在识别语音…"
         c.draw_string(34, top + 16, title, self._color(image, ACCENT), scale=1.05)
         if page == "patrol":
-            prompt = self.voice_prompt or "请说：菜谱 / 开始巡检 / 今天吃什么"
-            hint = ("说完自动识别并切页（巡检 ⇄ 菜谱）"
+            prompt = self.voice_prompt or "请说：菜谱 / 开始巡检 / 或直接提问"
+            hint = ("口令切页；开放问题自动转问AI"
                     if listening else "识别中，稍等…")
         else:
-            prompt = self.voice_prompt or "请说：还有西红柿、鸡蛋；也可说「巡检」"
-            hint = ("说完自动识别：模式口令切页；食材并入食材池"
+            prompt = self.voice_prompt or "请说：还有西红柿、鸡蛋；也可直接提问"
+            hint = ("口令/食材本地处理；开放问题转问AI"
                     if listening else "识别中，稍等…")
         self._draw_text(c, image, 34, top + 62, prompt,
                         FG, scale=0.78, max_chars=24, max_lines=2, line_h=36)
@@ -1652,7 +1657,7 @@ class KitchenUI:
                 c.draw_string(right_x + 12, top + 12, "还没看到食材",
                               self._color(image, ACCENT), scale=0.84)
                 self._draw_text(c, image, right_x + 12, top + 52,
-                                "把食材放到镜头下，自动识别。\n识别后先由你核对，\n再点「确认看推荐」。\n做完说「开饭」记饮食。",
+                                "把食材放到镜头下，自动识别。\n识别后先由你核对，\n再点「确认看推荐」。\n做完说「开饭」记饮食。\n没认出：靠近/换角度，\n或手机补图。",
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
                 if self.camera_message:
@@ -2346,13 +2351,48 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     def _omni_context() -> dict:
         dish = ""
+        dish_obj: dict = {}
         if ui.dishes:
             idx = min(max(0, ui.dish_idx), len(ui.dishes) - 1)
             item = ui.dishes[idx]
             if isinstance(item, dict):
+                dish_obj = item
                 dish = str(item.get("name", "") or "")
-        return {"page": ui.page, "dish": dish, "step": str(ui.cook_step or ""),
-                "ingredients": list(ui.pool.active_names())}
+        if not dish_obj and ui.cook is not None:
+            cand = getattr(ui.cook, "dish", None)
+            if isinstance(cand, dict):
+                dish_obj = cand
+                dish = str(cand.get("name", "") or "")
+        steps = []
+        raw_steps = dish_obj.get("steps") if isinstance(dish_obj, dict) else None
+        if isinstance(raw_steps, (list, tuple)):
+            steps = [str(s or "").strip()[:80] for s in raw_steps[:12]
+                     if str(s or "").strip()]
+        ctx = {"page": ui.page, "dish": dish, "step": str(ui.cook_step or ""),
+               "ingredients": list(ui.pool.active_names()),
+               "steps": steps, "mins": (dish_obj.get("mins")
+                                        if isinstance(dish_obj, dict) else None)}
+        if ui.cook is not None and ui.cook_step:
+            try:
+                ctx["step_index"] = int(ui.cook.idx)
+                view = ui.cook.timer_view()
+            except Exception:  # noqa: BLE001 — 脏计时不拖累问答上下文
+                view = None
+            if isinstance(view, dict) and view.get("state"):
+                state = str(view.get("state") or "")
+                if state == "running" and view.get("remaining") is not None:
+                    try:
+                        left = max(1, int(float(view["remaining"]) + 0.999))
+                        ctx["timer"] = f"本步计时进行中，还剩约{cooking.fmt_duration(left)}"
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+                elif state == "paused":
+                    ctx["timer"] = "本步计时已暂停"
+                elif state == "idle":
+                    ctx["timer"] = "本步计时尚未开始"
+                elif state in ("due", "fired"):
+                    ctx["timer"] = "本步计时已到点/已响过"
+        return ctx
 
     def _omni_event(sid, kind: str, payload) -> None:
         omni_events.put((sid, kind, payload if isinstance(payload, dict) else {}))
@@ -2422,6 +2462,110 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # 巡检后台任务：VLM/MAP 判定可能 10–30s，绝不能阻塞 UI 主循环（否则启动即冻结实时预览）。
     patrol_job: dict = {"thread": None, "result": None, "error": None,
                         "alerts": [], "spawn_mode": mode}
+
+    def _start_omni_session(reason: str = "button", text: str = "") -> bool:
+        """进入「问AI/教学模式」：按钮、显式语音口令与开放问题自动升级共用入口。"""
+        voice_triggered = reason in ("voice", "voice_auto")
+        if patrol_job["thread"] is not None and patrol_job["thread"].is_alive():
+            msg = "巡检进行中，完成后再进实时问答"
+            _append_ui_event(ui_log, "omni_blocked", reason="patrol_running",
+                             trigger=reason)
+            if voice_triggered:
+                ui.recipe_status = msg
+                _speak(msg)
+            else:
+                ui.set_status(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return False
+        if ui.voice_state:
+            msg = "当前语音输入未结束，稍后再进实时问答"
+            _append_ui_event(ui_log, "omni_blocked", reason="voice_busy",
+                             trigger=reason)
+            if voice_triggered:
+                ui.recipe_status = msg
+                _speak(msg)
+            else:
+                ui.set_status(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return False
+        if not callable(omni_start_fn):
+            msg = "问AI还没配置好，先按步骤做；需要时点「问AI」"
+            _append_ui_event(ui_log, "omni_unavailable", error="not_configured",
+                             trigger=reason)
+            if voice_triggered:
+                ui.recipe_status = msg
+                _speak(msg)
+            else:
+                ui.omni_status = "实时问答未配置"
+                _omni_hint("实时问答未配置")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return False
+        ctx = _omni_context()
+        ctx["on_event"] = _omni_event
+        q_text = str(text or "").strip()
+        if q_text and (reason == "voice_auto"
+                       or (reason == "voice"
+                           and not recipe_qa.is_explicit_ai_request(q_text))):
+            ctx["initial_question"] = q_text[:160]
+        try:
+            res = omni_start_fn(ctx)
+        except Exception as e:  # noqa: BLE001 — 启动失败不崩 UI
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if not isinstance(res, dict):
+            res = {}
+        if res.get("ok"):
+            omni_session["id"] = res.get("session_id")
+            ui.omni_mode = str(res.get("mode") or "inline")
+            already = bool(res.get("already"))
+            ui.omni_state = "active" if already else "connecting"
+            ui.omni_status = "正在听你说…" if already else "正在连接 AI…"
+            ui.omni_reply = ""
+            _flush_voice_queue()
+            _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode,
+                             trigger=reason, text=str(text or "")[:60],
+                             has_initial_question=bool(ctx.get("initial_question")))
+            if reason == "voice_auto":
+                ui.recipe_status = "已切到问AI：可补充或直接问；点结束退出"
+            elif reason == "voice":
+                ui.recipe_status = "进入问AI：直接说话，可问这一步怎么做/火候；点结束退出"
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return True
+        if res.get("handoff"):
+            app = str(res["handoff"])
+            handoff_reason = str(res.get("reason") or "")
+            handoff_req["app"] = app
+            _append_ui_event(ui_log, "omni_fallback_handoff",
+                             reason=handoff_reason[:120], app=app,
+                             trigger=reason)
+            ui.omni_status = "正在切换到实时对话…"
+            _omni_hint("正在切换到实时对话…")
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return True
+        err = str(res.get("error") or "未知错误")
+        msg = f"实时问答不可用：{err[:22]}"
+        ui.omni_status = msg
+        _append_ui_event(ui_log, "omni_unavailable", error=err[:160],
+                         trigger=reason)
+        if voice_triggered:
+            ui.recipe_status = msg
+            _omni_hint(msg)
+            _speak(msg)
+        else:
+            _omni_hint(msg)
+        ui.render()
+        if snapshot_path:
+            ui.snapshot(snapshot_path)
+        return False
 
     def _live_grab() -> str | None:
         """实时抓一帧：优先用注入的轻量抓帧器，否则复用台面目标抓帧。"""
@@ -2777,9 +2921,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.recipe_status = str(
                     res.get("screen") or res.get("voice")
                     or ui.recipe_status)[:44]
-            elif isinstance(res, dict) and res.get("prev_info"):
+            elif isinstance(res, dict) and (res.get("prev_info")
+                                            or res.get("qa")):
                 ui.recipe_status = str(res.get("screen") or res.get("voice")
-                                       or ui.recipe_status)
+                                       or ui.recipe_status)[:80]
             else:
                 ui.recipe_status = f"{name} · 第{ui.cook_idx}/{ui.cook_total}步"
 
@@ -3282,6 +3427,24 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
         """菜谱页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
+        # SOTA 注意力门控：常驻监听只对「显式唤醒」放开非严格/修复链路；
+        # 纯环境声严格只认整句口令与锚定问句，未知直接沉默。
+        directed = manual
+        if not manual:
+            _woke, _wake_rest = voice_attention.strip_wake_word(text)
+            if _woke:
+                if not _wake_rest.strip(" ，,。.!！?？"):
+                    msg = "我在。说「下一步」「重复」，或者「问AI」。"
+                    ui.recipe_status = msg
+                    _append_ui_event(ui_log, "voice_wake", text=str(text or ""),
+                                     source=source, ok=True)
+                    _speak(msg)
+                    ui.render()
+                    if snapshot_path:
+                        ui.snapshot(snapshot_path)
+                    return "wake"
+                text = _wake_rest
+                directed = True
         # SOTA：用户叫停播报——清空未播队列 + 可选 sink stop 钩子；只给视觉反馈，不再 TTS
         if interaction.is_stop_request(text):
             cleared = _flush_spoken_queue()
@@ -3317,6 +3480,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "recap"
+        # P1 显式「问AI / 教学模式」：只有明确口令才进入生成式实时问答，
+        # 环境噪声/普通闲聊绝不会自动拉起模型。
+        if recipe_qa.is_explicit_ai_request(text):
+            if ui.omni_state:
+                msg = "已经在问AI模式里了，直接说就行。"
+                ui.recipe_status = msg
+                _speak(msg)
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return "ai"
+            _ok = _start_omni_session("voice", str(text or ""))
+            _append_ui_event(ui_log, "voice_ai_request", text=str(text or ""),
+                             source=source, ok=bool(_ok))
+            return "ai"
         # P1 关系索引：相似换菜 / 食材替代提示（窄口令）；先于营养、续做、偏好和普通换菜
         if is_similar_dish_command(text):
             return _voice_similar_dish(text, source)
@@ -3606,7 +3784,31 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _voice_change_dish(text, source)
                 return "change_dish"
             before_idx, before_done = ui.cook.idx, bool(ui.cook.done)
-            res = ui.cook.handle(text)
+            _auto_ai = (directed and recipe_qa.is_open_question(text)
+                        and callable(omni_start_fn) and not ui.omni_state)
+            res = ui.cook.handle(text,
+                                 allow_unknown_repair=(directed and not _auto_ai),
+                                 strict=not directed,
+                                 suppress_ai_deferral=_auto_ai)
+            if res.get("ignored") and _auto_ai:
+                # 手动/唤醒的开放问题：确定性问答没命中 → 自动升级问AI，
+                # 保持当前做菜步骤不前进；环境噪声(directed=False)永不自动拉起模型。
+                _ok = _start_omni_session("voice_auto", text)
+                _append_ui_event(ui_log, "voice_ai_request", text=text,
+                                 source=source, trigger="auto", ok=bool(_ok))
+                return "ai"
+            if res.get("ignored"):
+                # P0：环境噪声/空识别不播报、不改状态，只留日志（屏幕/复盘可查）
+                _append_ui_event(ui_log, "voice_cook_cmd", text=text, source=source,
+                                 idx=ui.cook.idx, done=bool(ui.cook.done),
+                                 deduped=False, undo=False, prev_info=False,
+                                 recap=False, timer_paused=False,
+                                 timer_resumed=False, timer_extended=False,
+                                 qa=False, intent="", ignored=True)
+                _append_ui_event(ui_log, "voice_ignored_noise", text=text,
+                                 source=source, idx=ui.cook.idx,
+                                 done=bool(ui.cook.done))
+                return "ignored"
             _sync_cook_ui(res)
             if res.get("social"):
                 _append_ui_event(ui_log, "voice_social", text=text,
@@ -3625,7 +3827,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              recap=bool(res.get("recap")),
                              timer_paused=bool(res.get("timer_paused")),
                              timer_resumed=bool(res.get("timer_resumed")),
-                             timer_extended=bool(res.get("timer_extended")))
+                             timer_extended=bool(res.get("timer_extended")),
+                             qa=bool(res.get("qa")),
+                             intent=str(res.get("intent") or ""),
+                             ignored=False)
             if res.get("timer_cmd"):
                 _timer_cmd = str(res.get("timer_cmd"))
                 _timer_ev = {
@@ -3926,6 +4131,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if snapshot_path:
                         ui.snapshot(snapshot_path)
                     return "summary"
+            # 推荐态开放问题（手动或显式唤醒）：确定性选择/理由都没命中 → 自动转问AI
+            if (directed and recipe_qa.is_open_question(text)
+                    and callable(omni_start_fn) and not ui.omni_state):
+                _ok = _start_omni_session("voice_auto", text)
+                _append_ui_event(ui_log, "voice_ai_request", text=text,
+                                 source=source, trigger="auto", ok=bool(_ok))
+                return "ai"
             # 已确认推荐后，常驻监听里的闲聊/插话不得静默改池或换菜
             if not manual:
                 _append_ui_event(ui_log, "voice_heard", text=text, source=source)
@@ -3939,6 +4151,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if choice and choice[0] in ("confirm", "start", "recommend", "change"):
                 _confirm_and_recommend(source="voice", trigger_text=text)
                 return "confirm"
+        # 2.5) 菜谱页开放问题：确定性口令/问答都没命中 → 自动升级问AI（带当前上下文）
+        if (directed and recipe_qa.is_open_question(text)
+                and callable(omni_start_fn) and not ui.omni_state):
+            _ok = _start_omni_session("voice_auto", text)
+            _append_ui_event(ui_log, "voice_ai_request", text=text,
+                             source=source, trigger="auto", ok=bool(_ok))
+            return "ai"
         # 3) 随口增/删食材：否定分句去掉池内对应项，肯定分句并入 voice 来源
         items = parse_spoken_ingredients(text)
         removals = parse_spoken_removals(text)
@@ -4016,6 +4235,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if target:
             _apply_voice_mode(text, target, source)
             return "mode"
+        if recipe_qa.is_explicit_ai_request(text):
+            _ok = _start_omni_session("voice", text)
+            _append_ui_event(ui_log, "voice_ai_request", text=text,
+                             source=source, trigger="explicit", ok=bool(_ok))
+            return "ai"
         if ui.page == "recipe":
             return _handle_recipe_voice(text, source, manual=True)
         # 巡检页常驻 only-output；但用户明确点的饮食口令（今天营养怎么样/记一下这顿）
@@ -4023,6 +4247,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _diet_intent = _handle_diet_voice(text, source, manual=True)
         if _diet_intent is not None:
             return _diet_intent
+        if (recipe_qa.is_open_question(text) and callable(omni_start_fn)
+                and not ui.omni_state):
+            _ok = _start_omni_session("voice_auto", text)
+            _append_ui_event(ui_log, "voice_ai_request", text=text,
+                             source=source, trigger="auto", ok=bool(_ok))
+            return "ai"
         # 巡检页 only-output：除模式切换外，手动语音不执行任何操作、不播报
         if text:
             ui.set_status(f"没听出模式：{text[:12]}——说「巡检/菜谱/今天吃什么」")
@@ -4052,6 +4282,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                       else classify_mode_command(text))
             if target:
                 _apply_voice_mode(text, target, "ambient")
+                continue
+            _woke_ai, _wake_ai_rest = voice_attention.strip_wake_word(text)
+            _ai_text = _wake_ai_rest if _woke_ai and _wake_ai_rest else text
+            if recipe_qa.is_explicit_ai_request(_ai_text):
+                _ok = _start_omni_session("voice", _ai_text)
+                _append_ui_event(ui_log, "voice_ai_request", text=text,
+                                 source="ambient", ok=bool(_ok))
                 continue
             # 饮食口令（查询/记账/缺口/清空/档案）是窄意图命令，任何页面都明确响应；
             # 其它闲聊仍遵守巡检页 only-output，只记 voice_heard 不执行/不播报。
@@ -4083,12 +4320,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ui.voice_state = "listening"
         ui.recipe_busy = True
         if ui.page == "patrol":
-            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 今天营养怎么样 / 结束菜谱模式"
+            ui.voice_prompt = "请说：菜谱 / 开始巡检 / 或直接提问"
             ui.set_status("正在听模式口令…")
             ui.recipe_status = "正在听…"
         else:
-            ui.voice_prompt = "请说：还有西红柿、鸡蛋；开饭 / 今天营养怎么样"
-            ui.recipe_status = "请说：还有…或「开饭」记这顿"
+            ui.voice_prompt = "请说：还有西红柿、鸡蛋；也可直接提问"
+            ui.recipe_status = "请说：食材、口令或问题"
         ui.render()
         if snapshot_path:
             ui.snapshot(snapshot_path)
@@ -4102,7 +4339,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
         try:
             raw = listen_fn(on_tick=_tick)
-            ui.voice_state = "recognizing"
+            # 手动录音已结束：先退出语音态，再交给路由/Omni 启动；
+            # 否则「语音」入口说「问AI」或开放问题会被 voice_busy 门禁拒绝。
+            ui.voice_state = ""
             ui.recipe_status = "正在识别语音…"
             if ui.page == "patrol":
                 ui.set_status("正在识别语音…")
@@ -4776,59 +5015,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.snapshot(snapshot_path)
                 continue
             if act == "omni_btn":
-                if patrol_job["thread"] is not None and patrol_job["thread"].is_alive():
-                    ui.set_status("巡检进行中，完成后再进实时问答")
-                    _append_ui_event(ui_log, "omni_blocked", reason="patrol_running")
-                    ui.render()
-                    continue
-                if ui.voice_state:
-                    ui.set_status("当前语音输入未结束，稍后再进实时问答")
-                    _append_ui_event(ui_log, "omni_blocked", reason="voice_busy")
-                    ui.render()
-                    continue
-                if not callable(omni_start_fn):
-                    ui.omni_status = "实时问答未配置"
-                    _omni_hint("实时问答未配置")
-                    _append_ui_event(ui_log, "omni_unavailable", error="not_configured")
-                    ui.render()
-                    continue
-                ctx = _omni_context()
-                ctx["on_event"] = _omni_event
-                try:
-                    res = omni_start_fn(ctx)
-                except Exception as e:  # noqa: BLE001 — 启动失败不崩 UI
-                    res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-                if not isinstance(res, dict):
-                    res = {}
-                if res.get("ok"):
-                    omni_session["id"] = res.get("session_id")
-                    ui.omni_mode = str(res.get("mode") or "inline")
-                    already = bool(res.get("already"))
-                    ui.omni_state = "active" if already else "connecting"
-                    ui.omni_status = "正在听你说…" if already else "正在连接 AI…"
-                    ui.omni_reply = ""
-                    _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode)
-                    ui.render()
-                    if snapshot_path:
-                        ui.snapshot(snapshot_path)
-                    continue
-                if res.get("handoff"):
-                    app = str(res["handoff"])
-                    reason = str(res.get("reason") or "")
-                    handoff_req["app"] = app
-                    _append_ui_event(ui_log, "omni_fallback_handoff",
-                                     reason=reason[:120], app=app)
-                    ui.omni_status = "正在切换到实时对话…"
-                    _omni_hint("正在切换到实时对话…")
-                    ui.render()
-                    if snapshot_path:
-                        ui.snapshot(snapshot_path)
-                    break
-                err = str(res.get("error") or "未知错误")
-                ui.omni_status = f"实时问答不可用：{err[:22]}"
-                _omni_hint(ui.omni_status)
-                _append_ui_event(ui_log, "omni_unavailable", error=err[:160])
-                ui.render()
+                _start_omni_session("button")
                 continue
             if act == "voice_btn":
                 _voice_capture("voice_btn")

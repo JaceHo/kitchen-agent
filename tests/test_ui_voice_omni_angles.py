@@ -556,7 +556,8 @@ def test_angle_f_noise_negation_and_duplicate_do_not_skip_steps(tmp_path):
     assert not ui.cook.done
     assert sum(1 for s in spoken if "第2步" in s) == 1, spoken
     assert not any("第3步" in s for s in spoken), spoken
-    assert any("没听懂" in s for s in spoken)
+    # P0：ambient「嗯啊」属环境噪声 → 不播报，只留 voice_ignored_noise 日志
+    assert not any("没听懂" in s for s in spoken), spoken
     assert any("先不往下走" in s for s in spoken)
     assert any("重复一遍" in s for s in spoken)
     ev = _events(tmp_path)
@@ -565,3 +566,6 @@ def test_angle_f_noise_negation_and_duplicate_do_not_skip_steps(tmp_path):
         "嗯啊", "先别继续", "还要多久", "重复", "下一步", "下一步"]
     dup = [c for c in cmds if c["text"] == "下一步"]
     assert dup[0]["deduped"] is False and dup[1]["deduped"] is True
+    ignored = [e for e in ev if e["event"] == "voice_ignored_noise"]
+    assert any(e.get("text") == "嗯啊" and e.get("source") == "ambient"
+               for e in ignored), ignored

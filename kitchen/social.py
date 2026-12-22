@@ -82,8 +82,13 @@ def completion_voice(dish: str) -> str:
             "今天也辛苦啦，慢慢享用；明天想吃什么，再来叫我。")
 
 
-def cook_unknown_reply(dish: str, idx: int, total: int, done: bool) -> str:
-    """做菜中没听清：保留「没听懂」诚实口径，同时告诉用户当前状态和出口。"""
+def cook_unknown_reply(dish: str, idx: int, total: int, done: bool,
+                       attempt: int = 1) -> str:
+    """做菜中没听懂：分级修复（第1次给状态+二选一，第2次收窄选项，第3次停止猜测）。
+
+    保留「没听懂」诚实口径与当前进度/出口；环境噪声由上层（ambient 静默）拦截，
+    只有显式手动/唤醒会话才走到这里。
+    """
     name = str(dish or "").strip() or "这道菜"
     try:
         i = int(idx)
@@ -93,13 +98,33 @@ def cook_unknown_reply(dish: str, idx: int, total: int, done: bool) -> str:
         n = int(total)
     except (TypeError, ValueError, OverflowError):
         n = 0
+    try:
+        tier = max(1, int(attempt))
+    except (TypeError, ValueError, OverflowError):
+        tier = 1
     if done:
-        return (f"我在呢，刚才没听懂——{name}已经做好啦，慢慢享用。"
-                "想再听一遍最后一步，说「重复」。")
+        if tier <= 1:
+            return (f"我在呢，刚才没听懂——{name}已经做好啦，慢慢享用。"
+                    "想再听一遍最后一步说「重复」，想问别的说「问AI」。")
+        if tier == 2:
+            return (f"还是没听懂——{name}已经做好啦。"
+                    "说「重复」听最后一步，或说「问AI」。")
+        return (f"我先不猜了——{name}已经做好，屏幕上有最后一步；"
+                "需要时说「重复」或「问AI」。")
     if i >= 1 and n >= 1:
-        return (f"我在呢，刚才没听懂——现在第{i}步，共{n}步。"
-                "说「下一步」或「重复」，问我「做到哪了」也行。")
-    return "我在呢，刚才没听懂——说「下一步」开始，或者问我「做到哪了」。"
+        if tier <= 1:
+            return (f"我在呢，刚才没听懂——现在第{i}步，共{n}步。"
+                    "你是问「这一步多久」，还是让我「下一步」？")
+        if tier == 2:
+            return (f"还是没听懂——还在第{i}步，共{n}步。"
+                    "直接说「下一步」或「重复」；问时长就说「这一步多久」。")
+        return (f"我先不猜了——还在第{i}步，共{n}步；看屏幕，"
+                "或者说「下一步」「重复」「问AI」。")
+    if tier <= 1:
+        return "我在呢，刚才没听懂——说「下一步」开始，或者问我「做到哪了」。"
+    if tier == 2:
+        return "还是没听懂——还没开始做。说「下一步」开始，或说「问AI」。"
+    return "我先不猜了——还没开始做；看屏幕，或者说「下一步」「问AI」。"
 
 
 def _dish_from_entry(entry: dict) -> str:

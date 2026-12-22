@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import interaction, settings, social
+from . import interaction, recipe_qa, settings, social, voice_attention
 from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -972,6 +972,7 @@ class CookSession:
         # 第九轮：计时加时/再等（不持久化；重启续做仍按第六/七轮边界重挂原始时长）
         self._extra_sec: dict[int, float] = {}     # at → 运行中累计追加秒数
         self._timer_override: dict[int, float] = {}  # at → snooze 后的本次计时秒数
+        self._unknown_streak = 0              # 连续没听懂次数：分级修复（P0）
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
     def to_dict(self) -> dict:
@@ -1071,6 +1072,7 @@ class CookSession:
         self._extra_sec.clear()
         self._timer_override.clear()
         self._last_cmd = None
+        self._unknown_streak = 0
         parsed_now = _clean_clock(now)
         self._t0 = parsed_now if parsed_now is not None else _t.time()   # 可注入时钟：dev 演练/探针
         self._t0_synthetic = parsed_now is not None
@@ -1715,6 +1717,31 @@ class CookSession:
                 best = item
         return best
 
+    def _lookup_recipe_question(self, text: str, *, intent: str | None = None,
+                                now: float | None = None) -> dict | None:
+        """上下文问答纯查询（不发声）：供 handle 判断是否属于有效菜谱问题。"""
+        try:
+            view = self.timer_view(now)
+        except Exception:  # noqa: BLE001 — 脏计时不能拖累问答
+            view = None
+        return recipe_qa.answer_recipe_question(
+            text, self.dish, self.idx, self.done,
+            timer_view=view, intent=intent)
+
+    @_locked
+    def recipe_question(self, text: str, *, intent: str | None = None,
+                        now: float | None = None) -> dict:
+        """L2 当前菜谱上下文问答：确定性优先，不编造没写的内容。"""
+        ans = self._lookup_recipe_question(text, intent=intent, now=now)
+        if ans is None:
+            return self.status(now=now)
+        msg = str(ans.get("voice") or ans.get("screen") or "").strip()
+        if not msg:
+            return self.status(now=now)
+        self._emit(msg)
+        return {"voice": msg, "screen": msg, "done": self.done, "step": None,
+                "qa": True, "intent": ans.get("kind") or intent or ""}
+
     @_locked
     def tick(self, now: float | None = None) -> list[dict]:
         """系统时序接口（探针 J3）：调度循环周期调用，到点计时器在此发声。
@@ -1759,11 +1786,17 @@ class CookSession:
         return out
 
     @_locked
-    def handle(self, text: str, now: float | None = None) -> dict:
+    def handle(self, text: str, now: float | None = None, *,
+               allow_unknown_repair: bool = True,
+               strict: bool = False,
+               suppress_ai_deferral: bool = False) -> dict:
         """全双工主入口：口语文本 -> 防抖 -> parse_command -> 派发（探针 J4）。
 
-        未知/空指令如实回话，不猜测；DEBOUNCE_SEC 内同指令去重
-        （ASR 重复识别是真实故障模式：连喊两次「下一步」不该跳两步）。
+        未知/空指令默认如实回话（分级修复）；常驻监听（ambient）传入
+        `allow_unknown_repair=False` 时，未知/空文本不下发 TTS、不改变状态，
+        只返回 `ignored=True`，由外层记 `voice_ignored_noise` 事件。
+        DEBOUNCE_SEC 内同指令去重（ASR 重复识别是真实故障模式：连喊两次
+        「下一步」不该跳两步）。
         """
         import time as _t
         parsed_now = _clean_clock(now)
@@ -1777,12 +1810,16 @@ class CookSession:
             injected = False
             now = _t.time()
         if social.is_social_ack(text):
+            self._unknown_streak = 0
             msg = social.ack_reply("done" if self.done else
                                    ("cooking" if self.idx >= 1 else "idle"))
             self._emit(msg)
             return {"voice": msg, "screen": msg, "done": self.done,
                     "step": None, "social": True}
-        act, arg = parse_command(text)
+        act, arg = parse_command(text, strict=strict)
+        if act not in ("unknown", "empty"):
+            # 任何被理解的动作/改口都重置连续没听懂计数
+            self._unknown_streak = 0
         if act == "recap":
             if self.last_utterance:
                 msg = interaction.recap_reply({"text": self.last_utterance})
@@ -1839,12 +1876,38 @@ class CookSession:
             return self.repeat()
         if act == "status":
             return self.status(now=arg_now)
+        if act in ("step_time", "recipe_time"):
+            return self.recipe_question(text, intent=act, now=arg_now)
         if act == "switch" and arg is not None:
             return self.switch(arg, now=arg_now)
-        msg = social.cook_unknown_reply(dish_name(self.dish), self.idx,
-                                         len(self.steps), self.done)
+        # L2 菜谱上下文问答：疑问句（这一步怎么做/火候/用量/为什么…）优先确定性回答
+        qa = (self._lookup_recipe_question(text, now=arg_now)
+              if act == "unknown" else None)
+        if qa is not None and suppress_ai_deferral:
+            # 上层已判断这是手动/唤醒的开放问题且 Omni 可用：
+            # 确定性菜谱没写答案时不要先播「可以说问AI」再让用户重复一遍。
+            _qmsg = str(qa.get("voice") or qa.get("screen") or "")
+            if "问AI" in _qmsg:
+                qa = None
+        if qa is not None:
+            msg = str(qa.get("voice") or qa.get("screen") or "").strip()
+            if msg:
+                self._unknown_streak = 0
+                self._emit(msg)
+                return {"voice": msg, "screen": msg, "done": self.done,
+                        "step": None, "qa": True,
+                        "intent": qa.get("kind") or ""}
+        if not allow_unknown_repair:
+            # ambient 噪声/空识别：沉默，不占 TTS、不改变任何状态
+            return {"voice": "", "screen": "", "done": self.done,
+                    "step": None, "ignored": True, "deduped": False}
+        self._unknown_streak += 1
+        msg = social.cook_unknown_reply(
+            dish_name(self.dish), self.idx, len(self.steps), self.done,
+            attempt=self._unknown_streak)
         self._emit(msg)
-        return {"voice": msg, "screen": msg, "done": self.done, "step": None}
+        return {"voice": msg, "screen": msg, "done": self.done, "step": None,
+                "unknown": True, "attempt": self._unknown_streak}
 
 
 def dish_name(dish: dict | None) -> str:
@@ -1893,7 +1956,8 @@ def fmt_pause_span(sec) -> str:
 # CookSession 动作；未知指令如实回 unknown，绝不静默猜测。
 _CMD_WORDS = {
     "下一步": "next", "下一个": "next", "继续": "next", "开始": "next",
-    "接着来": "next", "继续下一步": "next",
+    "接着来": "next", "继续下一步": "next", "继续做": "next",
+    "继续弄": "next", "接着做": "next", "接着弄": "next",
     "重复": "repeat", "再说一遍": "repeat", "再说一次": "repeat", "没听清": "repeat",
     "再讲一遍": "repeat", "重新说一遍": "repeat", "重说一遍": "repeat",
     "重复一下": "repeat",
@@ -1959,8 +2023,17 @@ _NUM_PREFIX = re.compile(
     rf"^{_SWITCH_VERB}(?:第)?([0-9零一两二三四五六七八九十]+)(?:步|个)?")
 
 
-def parse_command(text: str) -> tuple[str, int | None]:
-    t = re.sub(r"[\s，。！？!?]", "", str(text or ""))
+def parse_command(text: str, *, strict: bool = False) -> tuple[str, int | None]:
+    """口语 -> (动作, 参数)。
+
+    strict=True 用于常驻监听（ambient）：只接受整句口令/锚定问句，禁掉
+    「关键词在句中出现即命中」的子串兜底，避免环境对话里的「继续」被当成下一步。
+    """
+    raw_t = re.sub(r"[\s，。！？!?]", "", str(text or ""))
+    _woke, _wake_rest = voice_attention.strip_wake_word(raw_t)
+    if _woke and _wake_rest:
+        raw_t = re.sub(r"[\s，。！？!?]", "", _wake_rest)
+    t = raw_t
     if not t:
         return ("empty", None)
     # 探针 H4：ASR 口语常带礼貌/语气词（「换到第三步吧」「帮我跳到第二步好吗」
@@ -2004,8 +2077,18 @@ def parse_command(text: str) -> tuple[str, int | None]:
                 return ("switch", n)
     if interaction.is_recap_request(t):
         return ("recap", None)
+    if recipe_qa.is_step_scoped_duration(raw_t):
+        return ("step_time", None)
     if t in _CMD_WORDS:
         return (_CMD_WORDS[t], None)
+    # 0) 时长意图：「还要多久/需要多久」保留旧 status 映射；更具体的
+    # 「这一步需要做多久 / 这道菜要做多久」走 step_time / recipe_time 直接答时长。
+    _dur = recipe_qa.duration_intent(t)
+    if _dur:
+        return (_dur, None)
+    if strict:
+        # 常驻环境声：不做子串模糊匹配；只认整句口令、数字切步和锚定问句。
+        return ("unknown", None)
     for k in sorted(_CMD_WORDS, key=len, reverse=True):   # 长词优先，歧义可预期
         if k in t:
             return (_CMD_WORDS[k], None)
@@ -2036,7 +2119,7 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
                      avoid_ingredients=avoid_ingredients)
     if hits:
         # 单品菜是合法答案（2026-12-22 用户口径：不强制几个食材凑一道菜）。
-        # 排序已经在 recommend 内按「食材优先级 × 主料显著度」处理，这里不再
+        # 排序已经在 recommend 内按「食材顺序分组 + 组内等权无序匹配」处理，这里不再
         # 用「必须同时用上 ≥2 样」的裁剪把清炒胡萝卜丝/凉拌洋葱等单品菜删掉。
         return {"dishes": hits, "message": ""}
     blocked = []

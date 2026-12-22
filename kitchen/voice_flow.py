@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 
-from . import board, continuity, cooking, interaction, relation_index, social
+from . import board, continuity, cooking, interaction, relation_index, social, voice_attention
 
 # 进入技能二的口语（ normalize 后精确匹配 + 原文子串兜底）
 _COOK_START = {
@@ -1046,13 +1046,29 @@ class VoiceFlow:
         self._emit(msg)
         return self._result("choose", msg, dishes=self.dishes)
 
-    def handle(self, text: str, now: float | None = None) -> dict:
-        """吃一句 ASR 文本，返回本轮结果；sinks 已播报 voice。"""
+    def handle(self, text: str, now: float | None = None, *,
+               ambient: bool = False) -> dict:
+        """吃一句 ASR 文本，返回本轮结果；sinks 已播报 voice。
+
+        ambient=True 表示常驻监听来源：未知/空文本沉默（不播报「没听懂」），
+        CookSession 走 strict 整句命令匹配；显式唤醒可解除限制。
+        """
+        if ambient:
+            _woke, _rest = voice_attention.strip_wake_word(text)
+            if _woke:
+                if not _rest.strip(" ，,。.!！?？"):
+                    return {"intent": "wake", "phase": self.phase,
+                            "handled": True, "voice": "", "raw": str(text)}
+                text = _rest
+                ambient = False
         intent = classify_intent(text)
         if intent == "safety":
             # 交回主流程；不在这里改安全状态机、不动当前会话。
             return {"intent": "safety", "phase": self.phase, "handled": False,
                     "voice": "", "raw": str(text)}
+        if ambient and intent in ("unknown", "empty"):
+            return {"intent": intent, "phase": self.phase, "handled": True,
+                    "voice": "", "ignored": True, "raw": str(text)}
         if interaction.is_stop_request(text):
             # 用户明确叫停：只给屏幕视觉反馈，不再继续播报语音
             msg = "好，后面的先不播了。"
@@ -1283,7 +1299,9 @@ class VoiceFlow:
             return self._result("choose", msg)
         if intent == "cook_cmd":
             if self.phase == "cooking" and self.cook is not None:
-                out = self.cook.handle(text, now=now)
+                out = self.cook.handle(text, now=now,
+                                       allow_unknown_repair=not ambient,
+                                       strict=ambient)
                 if out.get("done"):
                     self.phase = "idle"
                     self.cook = None

@@ -447,11 +447,36 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     step = str(ctx.get("step", "") or "").strip()[:160]
     if step:
         parts.append(f"当前步骤：{step}。")
+    raw_mins = ctx.get("mins")
+    if raw_mins not in (None, "") and not isinstance(raw_mins, bool):
+        try:
+            mins_v = float(raw_mins)
+            if math.isfinite(mins_v) and mins_v > 0:
+                mins_txt = (str(int(mins_v)) if abs(mins_v - round(mins_v)) < 1e-6
+                            else f"{mins_v:g}")
+                parts.append(f"整道菜约{mins_txt}分钟。")
+        except (TypeError, ValueError, OverflowError):
+            pass
+    raw_steps = ctx.get("steps")
+    if isinstance(raw_steps, (list, tuple)):
+        cleaned_steps = [str(s or "").strip()[:60] for s in raw_steps[:8]]
+        cleaned_steps = [s for s in cleaned_steps if s]
+        if cleaned_steps:
+            parts.append("菜谱步骤：" + "；".join(
+                f"{i + 1}.{s}" for i, s in enumerate(cleaned_steps)) + "。")
+    timer_txt = str(ctx.get("timer", "") or "").strip()[:80]
+    if timer_txt:
+        parts.append(f"计时状态：{timer_txt}。")
     ingredients = ctx.get("ingredients") or []
     if isinstance(ingredients, (list, tuple)):
         names = [str(x).strip()[:20] for x in ingredients if str(x).strip()][:8]
         if names:
             parts.append("食材池：" + "、".join(names) + "。")
+    initial_q = str(ctx.get("initial_question", "") or "").strip()[:160]
+    if initial_q:
+        parts.append(
+            f"用户刚通过语音问了：{initial_q}。请结合上述上下文直接回答；"
+            "若实时会话尚未开始，等用户开口后再答，不要复述问题。")
     extra_text = str(extra or "").strip()
     if extra_text:
         parts.append(extra_text[:400])
