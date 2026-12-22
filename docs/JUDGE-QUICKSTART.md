@@ -1,6 +1,6 @@
 # 评委复现一页纸（JUDGE QUICKSTART）
 
-> 一条主线：**同一块松果CAM = 灶台哨兵 + 今晚吃什么**；机制 = 双模式时序状态机 + 决策时序（先盘点后推荐）
+> 一条主线：**同一块松果CAM = 灶台哨兵 + 灶台私厨**；机制 = 双模式时序状态机 + 决策时序（先盘点后推荐）
 > + 多模态证据链 + 本地 MiniCPM/预筛降本。所有数字可现场复跑，未测项在 `docs/EVAL.md` 明示。
 
 ## 1. 硬件/模型分工（先看这一张）
@@ -33,7 +33,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
   --rounds 1 --targets stove,person --no-push --json-out /tmp/judge_report.json'
 ```
 
-或直接看板端 launcher：`kitchen_agent` 触屏 UI（巡检 / 今晚吃什么 / 边做边问）。
+或直接看板端 launcher：`kitchen_agent` 触屏 UI（巡检 / 灶台私厨 / 边做边问）。
 
 ## 4. 证据文件索引
 

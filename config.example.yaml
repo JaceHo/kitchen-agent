@@ -29,7 +29,7 @@ skill_safety:
     hot_decay_per_min: 0.04
 
 skill_cooking:
-  trigger_keywords: ["今晚吃什么", "吃什么"]
+  trigger_keywords: ["灶台私厨", "今天吃什么", "吃什么"]
   schedule: "17:30"
   max_image_side: 800          # >2000px 本地推理超时，红线
   recipes: kitchen/recipes.json

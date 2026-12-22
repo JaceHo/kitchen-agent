@@ -3,7 +3,7 @@
 
 页面（顶栏分段 Tab：巡检 / 菜谱 / 记录；退出二次确认防误触）：
 - 巡检页：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离家/我在这里；
-- 菜谱页（今晚吃什么 · 灶台私厨）—— 统一食材池 + 用户确认闭环：
+- 菜谱页（灶台私厨）—— 统一食材池 + 用户确认闭环：
   · 没识别到食材（空状态）时给两个大按钮：「手机补图」+「随口说」（还有西红柿、鸡蛋）；
   · 相机实时台面（run_ui_loop(live_interval>0)）持续抓帧，画面/角度/食材变化时
     自动识别并并入食材池（来源=相机）；手机补图（来源=手机）、随口说（来源=口述）
@@ -1304,7 +1304,7 @@ class KitchenUI:
         elif in_pool:
             title = "核对食材"
         else:
-            title = "今晚吃什么"
+            title = brand.SKILL_COOKING_NAME
         self._draw_topbar(c, image, title)
 
         if self.voice_state:
@@ -1621,13 +1621,13 @@ class KitchenUI:
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
             elif self.recipe_message:
-                c.draw_string(right_x + 12, top + 12, "今晚吃什么？",
+                c.draw_string(right_x + 12, top + 12, "今天吃什么？",
                               self._color(image, ACCENT), scale=0.84)
                 self._draw_text(c, image, right_x + 12, top + 52, self.recipe_message,
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
             elif self.ingredients:
-                c.draw_string(right_x + 12, top + 12, "今晚吃什么？",
+                c.draw_string(right_x + 12, top + 12, "今天吃什么？",
                               self._color(image, ACCENT), scale=0.84)
                 self._draw_text(c, image, right_x + 12, top + 52,
                                 "暂时凑不出菜。\n点「改食材」核对，\n或手机补图 / 随口说补全。",
@@ -2716,10 +2716,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                             getattr(ui, "audit_entries", []))
                         if hint:
                             msg = (f"好嘞，已进入菜谱模式。{hint}"
-                                   "把食材放到镜头下面，我帮你看看今晚能做啥；"
+                                   "把食材放到镜头下面，我帮你看看今天能做啥；"
                                    "也可以直接跟我说还有哪些食材。")
                         elif is_food_tendency(text):
-                            msg = ("好嘞，已进入菜谱模式。今晚吃什么？把食材放到镜头下面，"
+                            msg = ("好嘞，已进入菜谱模式。今天想吃什么？把食材放到镜头下面，"
                                    "我帮你看看能做啥；也可以直接跟我说还有哪些食材。")
                         else:
                             msg = ("好嘞，已进入菜谱模式。把食材放到镜头下面，我会自己认；"

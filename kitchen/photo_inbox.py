@@ -142,7 +142,7 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
 <header class="hero">
   <p class="eyebrow">松果 CAM · 家人协作</p>
   <h1>帮忙补张照片</h1>
-  <p class="lead">拍一张冰箱或橱柜里面的照片，传回来我帮你记进今晚的食材本。只在家里局域网使用，放心拍。</p>
+  <p class="lead">拍一张冰箱或橱柜里面的照片，传回来我帮你记进今天的食材本。只在家里局域网使用，放心拍。</p>
   <ol class="steps" aria-label="上传步骤">
     <li id="s1" class="on"><b>1</b>拍一张</li>
     <li id="s2"><b>2</b>传给我</li>
@@ -167,7 +167,7 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
   <div id="msg" role="status" aria-live="polite"></div>
   <div id="done" role="status">
     <div class="hd">✓ 收到啦，谢谢你</div>
-    <p>回到松果 CAM 屏幕点「收补图」，我就把照片记进今晚的食材本。</p>
+    <p>回到松果 CAM 屏幕点「收补图」，我就把照片记进今天的食材本。</p>
     <button type="button" id="again" onclick="resetShot()">再拍一张（冰箱 / 橱柜）</button>
   </div>
 </section>
@@ -186,7 +186,7 @@ footer{font-size:12px;color:var(--muted);padding:6px 4px 0;line-height:1.5}
   <div id="hist"><p class="empty">加载中…</p></div>
 </section>
 </main>
-<footer>照片只在家里局域网流转，不上传公网；回板子点「收补图」，我就记进今晚的食材本。</footer>
+<footer>照片只在家里局域网流转，不上传公网；回板子点「收补图」，我就记进今天的食材本。</footer>
 <div id="viewer" onclick="if(event.target===this)closeView()">
   <button type="button" onclick="closeView()" aria-label="关闭">✕</button>
   <img id="viewerImg" alt="已并入照片大图">

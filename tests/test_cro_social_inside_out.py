@@ -134,7 +134,7 @@ def test_ready_greeting_is_time_aware_and_keeps_two_entry_commands():
         ts = datetime(2026, 12, 22, hour, 0).timestamp()
         g = social.ready_greeting(ts)
         assert g.startswith(f"{lead}，"), g
-        assert "我在呢" in g and "今晚吃什么" in g and "开始巡检" in g
+        assert "我在呢" in g and "今天吃什么" in g and "开始巡检" in g
     # 脏时间值不能崩，退回当前时段问候
     assert "我在呢" in social.ready_greeting("not-a-timestamp")
 

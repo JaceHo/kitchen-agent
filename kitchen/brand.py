@@ -11,10 +11,14 @@ BRAND_NAME_EN = "ZaoLing"
 BRAND_TITLE = f"{BRAND_NAME} {BRAND_NAME_EN}"
 BRAND_TAGLINE = "替你盯灶，也教你开小灶"
 BRAND_PITCH = "一块板，两个专家——离家替你盯灶台，回家教你开小灶。"
-BRAND_DESC_ZH = "厨房双技能智能体：灶台安全哨兵 + 今晚吃什么料理助手"
+SKILL_SAFETY_NAME = "灶台哨兵"
+SKILL_COOKING_NAME = "灶台私厨"
+SKILL_COOKING_ALIASES = ("今天吃什么", "今晚吃什么", "吃什么")
+
+BRAND_DESC_ZH = "厨房双技能智能体：灶台哨兵（安全盯防）+ 灶台私厨（料理教学）"
 BRAND_DESC_EN = (
-    "ZaoLing - dual-skill kitchen agent: stove safety sentinel and cooking copilot "
-    "(MiniCPM-V + MAP)"
+    "ZaoLing - dual-skill kitchen agent: Stove Sentinel for safety and "
+    "Kitchen Private Chef for cooking (MiniCPM-V + MAP)"
 )
 BRAND_AUTHOR = f"Jace / {BRAND_NAME_EN}"
 BRAND_LEGACY_NAME = "KitchenAgent"

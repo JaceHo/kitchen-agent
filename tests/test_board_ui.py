@@ -374,7 +374,7 @@ def test_recipe_page_dishes_and_cooking_mode(tmp_path):
     ui.render()
     c = ui._disp.last
     texts = [t[2] for t in c.texts]
-    assert "今晚吃什么" in texts
+    assert "灶台私厨" in texts
     assert any("西红柿炒鸡蛋" in t for t in texts)
     assert any("推荐 1/2" in t for t in texts)
     assert any("西红柿、鸡蛋" in t for t in texts)
@@ -1107,7 +1107,7 @@ def test_edge_cro_v3_contextual_title_and_quiet_topbar(tmp_path):
     ui, _ = _make_ui(tmp_path)
     ui.page = "recipe"
     ui.render()
-    assert "今晚吃什么" in [t[2] for t in ui._canvas.texts]
+    assert "灶台私厨" in [t[2] for t in ui._canvas.texts]
     rects = ui.button_rects()
     by_pos = {(x, y, w, h): color for (x, y, w, h, color) in ui._canvas.rects}
     assert by_pos[rects["voice_btn"]] == board_ui.CARD_LIGHT

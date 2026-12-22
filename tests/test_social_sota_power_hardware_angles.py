@@ -326,7 +326,7 @@ def test_f3_stop_request_clears_queued_step_and_keeps_cooking_state(
     assert track["calls_after_drain"] == 1, calls
     assert sink["stopped"] == 1, sink
     assert ui.cook is not None and ui.cook.idx == 2 and not ui.cook.done
-    assert calls[0][0] == "recipe" and "今晚做清炒豆腐" in calls[0][1], calls
+    assert calls[0][0] == "recipe" and "来做清炒豆腐" in calls[0][1], calls
     assert calls[1][0] == "recipe" and "第2步" in calls[1][1], calls
     assert "第1步" not in calls[1][1], calls
     assert all("后面的先不播了" not in msg for _, msg in calls), calls

@@ -17,7 +17,11 @@ def test_brand_constants():
     assert brand.BRAND_NAME_EN == "ZaoLing"
     assert brand.BRAND_TITLE == "灶灵 ZaoLing"
     assert "盯灶" in brand.BRAND_TAGLINE and "小灶" in brand.BRAND_TAGLINE
+    assert brand.SKILL_SAFETY_NAME == "灶台哨兵"
+    assert brand.SKILL_COOKING_NAME == "灶台私厨"
+    assert "今晚吃什么" in brand.SKILL_COOKING_ALIASES
     assert "安全" in brand.BRAND_DESC_ZH and "料理" in brand.BRAND_DESC_ZH
+    assert "灶台私厨" in brand.BRAND_DESC_ZH and "今晚吃什么" not in brand.BRAND_DESC_ZH
 
 
 def test_app_yaml_brand_and_compatibility_id():
@@ -27,7 +31,9 @@ def test_app_yaml_brand_and_compatibility_id():
     assert cfg["name[zh]"] == "灶灵"
     assert cfg["author"] == "Jace / ZaoLing"
     assert "ZaoLing" in cfg["desc"]
-    assert "灶台安全哨兵" in cfg["desc[zh]"]
+    assert "Stove Sentinel" in cfg["desc"] and "Kitchen Private Chef" in cfg["desc"]
+    assert "灶台哨兵" in cfg["desc[zh]"] and "灶台私厨" in cfg["desc[zh]"]
+    assert "今晚吃什么" not in cfg["desc[zh]"]
 
 
 def test_board_icon_is_160_rgba_png():
@@ -64,7 +70,30 @@ def test_user_facing_brand_strings_no_legacy_drift():
     for name, text in targets.items():
         assert "松果厨房助手" not in text, f"legacy brand in {name}"
         assert "KitchenAgent 厨房助手" not in text, f"legacy brand in {name}"
+        assert "今晚吃什么" not in text, f"narrow time-bound skill name in {name}"
         assert ("灶灵" in text or "brand." in text), f"new brand missing in {name}"
+
+
+def test_skill_two_name_is_broad_and_aliases_still_route():
+    """对外名「灶台私厨」覆盖全时段；「今晚吃什么」只作为语音别名保留兼容。"""
+    from kitchen.voice_flow import classify_intent, classify_mode_command
+
+    for phrase in ("灶台私厨", "今天吃什么", "早餐吃什么"):
+        assert classify_intent(phrase) == "cook_start", phrase
+        assert classify_mode_command(phrase) == "recipe", phrase
+    assert classify_mode_command("今晚吃什么") == "recipe"
+    assert classify_mode_command("切到灶台私厨") == "recipe"
+    ui_src = (ROOT / "kitchen" / "board_ui.py").read_text(encoding="utf-8")
+    social_src = (ROOT / "kitchen" / "social.py").read_text(encoding="utf-8")
+    from kitchen import cooking
+    assert "今晚" not in ui_src
+    assert "今晚" not in social_src
+    photo_src = (ROOT / "kitchen" / "photo_inbox.py").read_text(encoding="utf-8")
+    assert "今晚" not in photo_src
+    assert "食材识别" in cooking.PROMPT_RECOGNIZE
+    assert "今晚吃什么" not in cooking.PROMPT_RECOGNIZE
+    assert "灶台私厨" not in cooking.PROMPT_RECOGNIZE
+    assert "brand.SKILL_COOKING_NAME" in ui_src
 
 
 def test_ui_and_notifier_use_brand_constant():

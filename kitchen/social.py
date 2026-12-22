@@ -21,7 +21,7 @@ import re
 import time
 from datetime import datetime
 
-BASE_GREETING = "我在呢，说「今晚吃什么」或「开始巡检」"
+BASE_GREETING = "我在呢，说「今天吃什么」或「开始巡检」"
 
 _PUNCT_RE = re.compile(r"[\s，。！？!?、,.~～…]+")
 _SOCIAL_CORE = (

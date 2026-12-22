@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""技能二「今晚吃什么 · 灶台私厨」。
+"""技能二「灶台私厨」。
+
+对外技能名统一为「灶台私厨」；用户口语「今晚吃什么 / 今天吃什么 / 吃什么」
+保留为语音别名，由 `voice_flow` 统一识别，不作为产品/技能名对外使用。
 
 架构（被真机探针实测逼出来的正确分工，见 docs/EVAL.md）：
 - 眼睛：MiniCPM-V 只做一件事——看台面/冰箱，输出受约束的中文 JSON；
@@ -35,7 +38,7 @@ _PROMPT_NO_SCREEN = (
     "不确定的不列；没有真实食材时返回空数组 []，不要猜、不要凑数。"
 )
 PROMPT_RECOGNIZE = (
-    "你是「今晚吃什么」的食材识别模块。看图只列出画面里真实摆放、"
+    "你是厨房食材识别模块。看图只列出画面里真实摆放、"
     "清晰可见的食材（中文常用名）。" + _PROMPT_NO_SCREEN
     + '只输出 JSON：{"ingredients":["..."],"notes":""}'
 )
@@ -795,7 +798,7 @@ class CookSession:
     @_locked
     def start(self, now: float | None = None) -> dict:
         mins = self.dish.get("mins", 15) if isinstance(self.dish, dict) else 15
-        voice = (f"今晚做{dish_name(self.dish)}，{self.servings}人份，"
+        voice = (f"来做{dish_name(self.dish)}，{self.servings}人份，"
                  f"一共{len(self.steps)}步，"
                  f"约{mins}分钟。{SAVING_NOTE}")
         import time as _t

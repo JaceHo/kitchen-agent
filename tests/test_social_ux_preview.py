@@ -144,7 +144,8 @@ def test_mode_switch_tonight_eat_speaks_usage_and_shows_notice(tmp_path):
     joined = "".join(spoken)
     assert "已进入菜谱模式" in joined
     assert "食材" in joined and ("确认" in joined or "镜头" in joined)
-    assert any("今晚吃什么" in s or "能做啥" in s for s in spoken)
+    assert any("今天想吃什么" in s for s in spoken)
+    assert "今晚吃什么" not in joined, "旧口语别名只作输入兼容，不应再被当作对外技能名播报"
     # 屏上高对比提示条：和语音同步，不靠用户猜是否切页
     rendered = "".join(t[2] for t in ui._disp.last.texts)
     assert "已切到菜谱模式" in rendered
