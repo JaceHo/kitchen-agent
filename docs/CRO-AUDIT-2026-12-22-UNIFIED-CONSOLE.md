@@ -87,3 +87,10 @@
 
 - 「菜谱与食材」不再只展示摘要：全部 163 道菜谱均为 `<button class="recipe recipe-open">`，点击/键盘 Enter 打开 `#recipeModal` 详情弹层（完整步骤、主料/食材/另需、定时提醒）；`GET /api/recipes` 不再截断 80 道；新增 `GET /api/recipes/detail?name=`。
 - 验收：`tests/test_unified_console_cro.py::test_all_recipes_clickable_and_detail_modal` 逐一验证 163 道均可打开详情；ego-browser 桌面/390px 实测 163 张可点卡片、弹窗步骤/定时提醒渲染正常、Esc 可关、无横向溢出。
+
+## 2026-12-23 记录与报告：证据可复核、材料可复现
+
+- 管理台新增第 6 个 Tab「记录与报告」：复核结论卡 + 5 项复核清单 + 带截图证据时间线（巡检/菜谱筛选、带图筛选、分页加载）+ 复核详情弹层 + 人工复核（已复核/需跟进/取消，写 `audit_reviews.json`，不改审计链）+ 报告导出（全量内嵌截图 HTML / 今日日报 Markdown / CSV）。
+- 截图证据直达业务界面：今日看板最近事件显示缩略图；菜谱详情新增「做菜实拍复核」网格（按 `meta.dish` 匹配做菜步骤截图）。
+- 证据链：`GET /api/audit`、`GET /api/audit/photo/<name>`、`POST /api/review/mark`、`GET /api/report/daily.md`；全部走统一 token；截图端点 basename+后缀白名单。
+- 实测（板端数据 234 条）：哈希链 234/234 OK、照片证据 234/234 SHA-256 通过、196/196 轮巡检带图、34/34 条菜谱事件带图、今日证据 110 条；桌面与 390px 无横向溢出。

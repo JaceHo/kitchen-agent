@@ -67,6 +67,30 @@ def _logo_data_uri() -> str:
 
 KIND_LABELS = {"patrol": "巡检", "pool": "食材池", "select": "选菜", "cook": "做菜", "diet": "饮食"}
 RISK_LABELS = {"safe": "安全", "warn": "留意", "danger": "危险", "unknown": "待判定"}
+AUDIT_KINDS = ("patrol", "pool", "select", "cook", "diet")
+REVIEW_STATUS_LABELS = {"reviewed": "已复核", "flagged": "需跟进"}
+
+
+def _audit_photo_name(entry: dict) -> str:
+    rel = str((entry or {}).get("photo") or "").strip()
+    if not rel:
+        return ""
+    return os.path.basename(rel.replace("\\", "/"))
+
+
+def _audit_photo_status(entry: dict, line: int, issue_lines: dict[int, str]) -> tuple[str, str]:
+    """返回 (photo_status, photo_name)；status ∈ ok / missing / mismatch / none。"""
+    rel = str(entry.get("photo") or "").strip()
+    declared = str(entry.get("photo_sha256") or "").strip()
+    name = _audit_photo_name(entry)
+    if not rel and not declared:
+        return "none", ""
+    reason = issue_lines.get(int(line))
+    if reason == "hash_mismatch":
+        return "mismatch", name
+    if reason or not rel or not name:
+        return "missing", name
+    return "ok", name
 
 
 def _now(now_fn=None) -> float:
@@ -448,6 +472,7 @@ class ConsoleApp:
         self._photo_inbox = photo_inbox
         self._photo_inbox_lock = threading.Lock()
         self._pantry_lock = threading.Lock()
+        self._review_lock = threading.Lock()
         self.simulator = Simulator(self)
 
     @property
@@ -787,6 +812,372 @@ class ConsoleApp:
             "range_note": "粗估 ±30%，仅作日常参考，非医疗/营养处方",
         }
 
+    # ------------------------------------------------------------ 复核标记 / 记录与报告
+    def review_marks_path(self) -> Path:
+        """管理台复核标记账本（独立于 audit.jsonl，不写回/不篡改审计哈希链）。"""
+        return self.data_dir / "audit_reviews.json"
+
+    def _read_review_marks(self) -> dict:
+        obj = _read_json(self.review_marks_path()) or {}
+        marks = obj.get("marks") if isinstance(obj.get("marks"), dict) else {}
+        return {str(k): v for k, v in marks.items() if isinstance(v, dict)}
+
+    def _write_review_marks(self, marks: dict) -> None:
+        path = self.review_marks_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = {"updated_at": _now(self.now_fn), "marks": marks}
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
+    def _review_counts(self, entries: list[dict], marks: dict) -> dict:
+        hashes = {str(e.get("hash") or "") for e in entries}
+        reviewed = flagged = 0
+        for h in hashes:
+            m = marks.get(h)
+            if not isinstance(m, dict):
+                continue
+            st = str(m.get("status") or "")
+            if st == "reviewed":
+                reviewed += 1
+            elif st == "flagged":
+                flagged += 1
+        total = len(entries)
+        return {"total": total, "reviewed": reviewed, "flagged": flagged,
+                "pending": max(0, total - reviewed - flagged)}
+
+    def review_mark(self, hash_value: str, status: str, note: str = "") -> dict:
+        """标记/取消复核：写 data_dir/audit_reviews.json，不修改 audit.jsonl。"""
+        h = str(hash_value or "").strip()
+        st = str(status or "").strip()
+        if not h:
+            return {"ok": False, "_code": 400, "error": "缺少记录 hash"}
+        if st not in ("reviewed", "flagged", "unmark"):
+            return {"ok": False, "_code": 400, "error": "复核状态只能是 reviewed / flagged / unmark"}
+        entries = self._audit_entries()
+        hashes = [str(e.get("hash") or "") for e in entries]
+        if h not in hashes:
+            matches = [x for x in hashes if x.startswith(h)]
+            if len(matches) != 1:
+                return {"ok": False, "_code": 404, "error": "审计记录不存在"}
+            h = matches[0]
+        with self._review_lock:
+            marks = self._read_review_marks()
+            if st == "unmark":
+                marks.pop(h, None)
+                saved = None
+            else:
+                now = _now(self.now_fn)
+                saved = {"status": st, "note": str(note or "").strip()[:300],
+                         "ts": now, "time": _fmt_time(now)}
+                marks[h] = saved
+            self._write_review_marks(marks)
+            counts = self._review_counts(entries, marks)
+        return {"ok": True, "hash": h, "review": saved, "review_counts": counts}
+
+    def _audit_item(self, entry: dict, line: int, photo_status: str,
+                    photo_name: str, marks: dict) -> dict:
+        meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+        ts = entry.get("ts")
+        kind = str(entry.get("kind") or "patrol")
+        action = str(entry.get("action") or "")
+        risk = str(meta.get("risk") or entry.get("risk") or "")
+        h = str(entry.get("hash") or "")
+        cue = ""
+        if isinstance(meta.get("feedback"), dict):
+            cue = str(meta["feedback"].get("cue") or "")
+        review = marks.get(h) if isinstance(marks.get(h), dict) else None
+        return {
+            "line": line,
+            "ts": ts,
+            "time": _fmt_time(ts),
+            "kind": kind,
+            "kind_label": KIND_LABELS.get(kind, kind or "事件"),
+            "action": action,
+            "title": str(entry.get("title") or action or "事件"),
+            "summary": str(entry.get("summary") or ""),
+            "risk": risk,
+            "risk_label": RISK_LABELS.get(risk, ""),
+            "dish": str(meta.get("dish") or ""),
+            "cue": cue,
+            "hash": h,
+            "hash_short": h[:12],
+            "prev_hash": str(entry.get("prev_hash") or ""),
+            "photo": str(entry.get("photo") or ""),
+            "photo_name": photo_name,
+            "photo_status": photo_status,
+            "photo_ok": photo_status == "ok",
+            "photo_sha256": str(entry.get("photo_sha256") or ""),
+            "meta": meta,
+            "review": review,
+        }
+
+    def review_payload(self, *, kind: str = "all", review: str = "all",
+                       only_photo: bool = False, limit: int = 24,
+                       offset: int = 0) -> dict:
+        """记录与报告：审计证据时间线 + 完整性校验 + 巡检/菜谱截图 + 复核标记。"""
+        entries = self._audit_entries()
+        audit_file = self.audit_path()
+        try:
+            chain = audit_mod.verify_audit_chain(audit_file)
+        except Exception:  # noqa: BLE001
+            chain = {"ok": False, "count": len(entries), "broken_at": None,
+                     "reason": "审计链校验不可用"}
+        try:
+            photos = audit_mod.verify_photos(audit_file, entries)
+        except Exception:  # noqa: BLE001
+            photos = {"ok": False, "total": 0, "ok_count": 0, "missing": 0,
+                      "mismatch": 0, "issues": []}
+        issue_lines = {}
+        for it in (photos.get("issues") or []):
+            try:
+                issue_lines[int(it.get("line"))] = str(it.get("reason") or "")
+            except (TypeError, ValueError):
+                continue
+        marks = self._read_review_marks()
+        rows = []
+        for line, e in enumerate(entries, 1):
+            pstatus, pname = _audit_photo_status(e, line, issue_lines)
+            rows.append({"line": line, "entry": e, "status": pstatus, "name": pname})
+
+        counts = {k: 0 for k in AUDIT_KINDS}
+        for r in rows:
+            k = str(r["entry"].get("kind") or "")
+            if k in counts:
+                counts[k] += 1
+        total = len(rows)
+        with_photo = sum(1 for r in rows if r["status"] == "ok")
+        patrol_rounds = [r for r in rows
+                         if r["entry"].get("kind") == "patrol"
+                         and r["entry"].get("action") == "round"]
+        patrol_with_photo = sum(1 for r in patrol_rounds if r["status"] == "ok")
+        recipe_rows = [r for r in rows
+                       if r["entry"].get("kind") in ("pool", "select", "cook")]
+        recipe_with_photo = sum(1 for r in recipe_rows if r["status"] == "ok")
+        cook_rows = [r for r in rows if r["entry"].get("kind") == "cook"]
+        cook_with_photo = sum(1 for r in cook_rows if r["status"] == "ok")
+        risk_rounds = 0
+        for r in patrol_rounds:
+            meta = r["entry"].get("meta") if isinstance(r["entry"].get("meta"), dict) else {}
+            if str(meta.get("risk") or r["entry"].get("risk") or "").lower() in ("warn", "danger", "unknown"):
+                risk_rounds += 1
+        ack_count = sum(1 for r in rows if r["entry"].get("kind") == "patrol"
+                        and r["entry"].get("action") == "ack")
+
+        now = _now(self.now_fn)
+        start, end, today = _day_bounds(now)
+        today_rows = []
+        for r in rows:
+            try:
+                ts = float(r["entry"].get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if start <= ts < end:
+                today_rows.append(r)
+        today_photo = sum(1 for r in today_rows if r["status"] == "ok")
+
+        problems = [str(x) for x in (photos.get("issues") or [])[:8]]
+        checks = [
+            {"id": "chain", "label": "哈希链完整性",
+             "level": "ok" if chain.get("ok") else "bad",
+             "detail": (f"哈希链 OK · {chain.get('count', total)} 条记录逐条校验通过"
+                        if chain.get("ok") else
+                        f"哈希链断裂于第 {chain.get('broken_at')} 条（{chain.get('reason') or 'unknown'}）")},
+            {"id": "photos", "label": "照片证据校验",
+             "level": "ok" if photos.get("ok") else "bad",
+             "detail": (f"照片证据 {photos.get('ok_count', 0)}/{photos.get('total', 0)} 通过 SHA-256 校验"
+                        if photos.get("ok") else
+                        f"照片缺失 {photos.get('missing', 0)} · 哈希不一致 {photos.get('mismatch', 0)}")},
+            {"id": "patrol", "label": "巡检带图证据",
+             "level": ("ok" if (not patrol_rounds or patrol_with_photo == len(patrol_rounds)) else "warn"),
+             "detail": f"{patrol_with_photo}/{len(patrol_rounds)} 轮巡检带有效截图" + (
+                 f" · 风险巡检 {risk_rounds} 次 · 我在这里确认 {ack_count} 次" if patrol_rounds else " · 还没有巡检轮次")},
+            {"id": "recipe", "label": "菜谱步骤带图证据",
+             "level": ("ok" if (not recipe_rows or recipe_with_photo == len(recipe_rows)) else "warn"),
+             "detail": (f"{recipe_with_photo}/{len(recipe_rows)} 条菜谱事件带有效截图 · 做菜 {cook_with_photo}/{len(cook_rows)} 条带图"
+                        if recipe_rows else "还没有食材池 / 选菜 / 做菜事件")},
+            {"id": "report", "label": "报告可导出",
+             "level": "ok" if (total == 0 or (chain.get("ok") and photos.get("ok"))) else "warn",
+             "detail": "单文件 HTML（内嵌截图）/ 复盘 CSV / 今日家庭日报 Markdown"},
+        ]
+        rev_counts = self._review_counts(entries, marks)
+        if total == 0:
+            conclusion = {"ok": False, "level": "empty", "label": "还没有复盘记录",
+                          "detail": "完成一次巡检或做菜后，这里会出现可复核的截图证据与报告。"}
+        elif (not chain.get("ok")) or (not photos.get("ok")):
+            conclusion = {"ok": False, "level": "bad", "label": "需要人工复核",
+                          "detail": f"完整性检查未通过：{checks[0]['detail']}；{checks[1]['detail']}"}
+        elif any(c["level"] == "warn" for c in checks):
+            conclusion = {"ok": False, "level": "warn", "label": "有缺图项，建议人工复核",
+                          "detail": f"哈希链与照片校验通过，但存在未带截图的巡检/菜谱事件；待复核 {rev_counts['pending']} 条"}
+        else:
+            conclusion = {"ok": True, "level": "ok", "label": "证据链完整 · 可复核",
+                          "detail": f"哈希链 {total} 条通过 · 截图证据 {with_photo}/{total} 条通过校验 · 待复核 {rev_counts['pending']} 条"}
+
+        kind_norm = kind if kind in ("all", "recipe", "pool", "select", "cook", "patrol", "diet") else "all"
+        review_norm = review if review in ("all", "pending", "reviewed", "flagged") else "all"
+        try:
+            limit_n = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            limit_n = 24
+        try:
+            offset_n = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset_n = 0
+
+        def keep(r):
+            e = r["entry"]
+            k = str(e.get("kind") or "")
+            if kind_norm == "recipe":
+                if k not in ("pool", "select", "cook"):
+                    return False
+            elif kind_norm != "all" and k != kind_norm:
+                return False
+            if only_photo and r["status"] != "ok":
+                return False
+            m = marks.get(str(e.get("hash") or ""))
+            st = str(m.get("status") or "") if isinstance(m, dict) else ""
+            if review_norm == "pending":
+                if st in ("reviewed", "flagged"):
+                    return False
+            elif review_norm in ("reviewed", "flagged") and st != review_norm:
+                return False
+            return True
+
+        filtered = [r for r in reversed(rows) if keep(r)]
+        page = filtered[offset_n:offset_n + limit_n]
+        items = [self._audit_item(r["entry"], r["line"], r["status"], r["name"], marks) for r in page]
+        return {
+            "ok": True,
+            "generated_at": now,
+            "generated_time": _fmt_time(now),
+            "date_today": today,
+            "total": total,
+            "counts": counts,
+            "with_photo": with_photo,
+            "without_photo": total - with_photo,
+            "chain": {
+                "ok": bool(chain.get("ok")),
+                "count": int(chain.get("count", total) or 0),
+                "broken_at": chain.get("broken_at"),
+                "reason": str(chain.get("reason") or ""),
+            },
+            "photos": {
+                "ok": bool(photos.get("ok")),
+                "total": int(photos.get("total", 0) or 0),
+                "ok_count": int(photos.get("ok_count", 0) or 0),
+                "missing": int(photos.get("missing", 0) or 0),
+                "mismatch": int(photos.get("mismatch", 0) or 0),
+                "issues": problems,
+            },
+            "coverage": {
+                "patrol_rounds": len(patrol_rounds),
+                "patrol_with_photo": patrol_with_photo,
+                "recipe_events": len(recipe_rows),
+                "recipe_with_photo": recipe_with_photo,
+                "cook_events": len(cook_rows),
+                "cook_with_photo": cook_with_photo,
+                "risk_rounds": risk_rounds,
+                "ack_count": ack_count,
+            },
+            "checks": checks,
+            "conclusion": conclusion,
+            "review_counts": rev_counts,
+            "today": {
+                "date": today,
+                "total": len(today_rows),
+                "with_photo": today_photo,
+            },
+            "filter": {"kind": kind_norm, "review": review_norm,
+                       "only_photo": bool(only_photo)},
+            "offset": offset_n,
+            "limit": limit_n,
+            "filtered_total": len(filtered),
+            "has_more": offset_n + len(items) < len(filtered),
+            "items": items,
+        }
+
+    def daily_report_markdown(self) -> str:
+        """今日家庭日报（Markdown）：巡检 / 告警 / 做菜 / 营养 / 证据复核。"""
+        d = self.dashboard()
+        now = _now(self.now_fn)
+        start, end, today = _day_bounds(now)
+        entries = self._audit_entries()
+        try:
+            photos = audit_mod.verify_photos(self.audit_path(), entries)
+        except Exception:  # noqa: BLE001
+            photos = {"ok": False, "ok_count": 0, "total": 0, "missing": 0, "mismatch": 0, "issues": []}
+        issue_lines = {}
+        for it in (photos.get("issues") or []):
+            try:
+                issue_lines[int(it.get("line"))] = str(it.get("reason") or "")
+            except (TypeError, ValueError):
+                continue
+        today_rows = []
+        with_photo = 0
+        for line, e in enumerate(entries, 1):
+            try:
+                ts = float(e.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if start <= ts < end:
+                st, _ = _audit_photo_status(e, line, issue_lines)
+                if st == "ok":
+                    with_photo += 1
+                today_rows.append((line, e, st))
+        diet = d.get("diet") or {}
+        dev = d.get("device") or {}
+        lines = [
+            f"# 灶灵 ZaoLing · 家庭日报 {today}",
+            "",
+            f"- 生成时间：{_fmt_time(now)}",
+            f"- 数据源：`audit.jsonl`（今日 {len(today_rows)} 条，带有效截图 {with_photo} 条）+ `diet_log.jsonl`",
+            "",
+            "## 今日概览",
+            "",
+            f"- 巡检：{d.get('patrol_rounds', 0)} 轮；风险事件 {d.get('risk_events', 0)} 次"
+            f"（留意 {d['risk_by_level'].get('warn', 0)} · 危险 {d['risk_by_level'].get('danger', 0)}"
+            f" · 待判定 {d['risk_by_level'].get('unknown', 0)}）；我在这里确认 {d.get('ack_count', 0)} 次",
+            f"- VLM 调用：{d.get('vlm_calls', 0)} 次；预筛跳过 {d['prefilter'].get('skipped', 0)} 次"
+            f"（省 {d['prefilter'].get('skip_pct', 0)}%）",
+            f"- 做菜：开始 {d.get('cook_started', 0)} 道 · 完成 {d.get('cook_done', 0)} 道"
+            + (f"（{'、'.join(d.get('dishes_today') or [])}）" if d.get("dishes_today") else ""),
+            f"- 营养粗估：{diet.get('meals', 0)} 餐 · {diet.get('kcal', 0)} 千卡"
+            + (f" · 缺口：{'、'.join(diet.get('gap_labels') or [])}" if diet.get("gap_labels") else "")
+            + "（±30% 粗估，非医疗/营养处方）",
+            f"- 设备：{dev.get('label') or ('在线' if dev.get('online') else '等待心跳/离线')}",
+            "",
+            "## 证据与复核",
+            "",
+            f"- 哈希链：{'✅ OK · ' + str(d['chain'].get('count', len(entries))) + ' 条' if d['chain'].get('ok') else '❌ 断裂于第 ' + str(d['chain'].get('broken_at')) + ' 条'}",
+            f"- 照片证据：{'✅ ' + str(photos.get('ok_count', 0)) + '/' + str(photos.get('total', 0)) + ' 通过校验' if photos.get('ok') else '❌ 缺失 ' + str(photos.get('missing', 0)) + ' · 哈希不一致 ' + str(photos.get('mismatch', 0))}",
+            f"- 今日带图事件：{with_photo}/{len(today_rows)}",
+            "- 导出：单文件 HTML 复盘报告（内嵌截图）/ 复盘 CSV / 本日报 Markdown",
+            "",
+            "## 今日事件（最新在前）",
+            "",
+        ]
+        if today_rows:
+            for line, e, st in reversed(today_rows[-30:]):
+                kind = str(e.get("kind") or "patrol")
+                meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+                hm = _fmt_time(e.get("ts"))[11:16]
+                risk = str(meta.get("risk") or e.get("risk") or "")
+                risk_txt = f" · {RISK_LABELS.get(risk, risk)}" if risk else ""
+                photo_txt = "有截图" if st == "ok" else ("截图缺失" if st == "missing" else ("截图校验不一致" if st == "mismatch" else "无截图"))
+                lines.append(f"- {hm} [{KIND_LABELS.get(kind, kind)}{risk_txt}] {e.get('title') or e.get('action') or '事件'}"
+                             f" —— {e.get('summary') or ''}（证据：{photo_txt}）")
+        else:
+            lines.append("- 今日暂无事件记录。")
+        lines += ["", "## 说明", "",
+                  "- 复核标记在管理台 `记录与报告` 中维护，存放在 `audit_reviews.json`，不写回 `audit.jsonl`、不改变审计哈希链。",
+                  "- 巡检/菜谱截图来自设备审计归档 `audit_photos/`，按内容 SHA-256 去重与校验。", ""]
+        return "\n".join(lines)
+
     def dashboard(self) -> dict:
         now = _now(self.now_fn)
         start, end, today = _day_bounds(now)
@@ -846,8 +1237,20 @@ class ConsoleApp:
         except Exception:  # noqa: BLE001
             chain = {"ok": False, "count": len(entries), "broken_at": None,
                      "reason": "审计链校验不可用"}
+        try:
+            photos = audit_mod.verify_photos(self.audit_path(), entries)
+        except Exception:  # noqa: BLE001
+            photos = {"issues": []}
+        issue_lines = {}
+        for it in (photos.get("issues") or []):
+            try:
+                issue_lines[int(it.get("line"))] = str(it.get("reason") or "")
+            except (TypeError, ValueError):
+                continue
         recent = []
-        for e in reversed(entries[-12:]):
+        for j, e in enumerate(reversed(entries[-12:])):
+            line = len(entries) - j
+            pstatus, pname = _audit_photo_status(e, line, issue_lines)
             meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
             recent.append({
                 "ts": e.get("ts"), "time": _fmt_time(e.get("ts")),
@@ -859,6 +1262,9 @@ class ConsoleApp:
                 "risk": meta.get("risk") or e.get("risk") or "",
                 "hash": str(e.get("hash") or "")[:12],
                 "cue": (meta.get("feedback") or {}).get("cue") if isinstance(meta.get("feedback"), dict) else "",
+                "photo_name": pname,
+                "photo_status": pstatus,
+                "photo_ok": pstatus == "ok",
             })
         return {
             "date": today,
@@ -941,8 +1347,49 @@ class ConsoleApp:
                     "steps_count": len(steps),
                     "timers": timers,
                     "source": str(r.get("source") or ""),
+                    "evidence": self._recipe_evidence(target),
                 }
         return None
+
+    def _recipe_evidence(self, dish_name: str) -> dict:
+        """这道菜最近做菜步骤的审计截图（管理台菜谱详情里可直接看实拍复核）。"""
+        entries = self._audit_entries()
+        try:
+            photos = audit_mod.verify_photos(self.audit_path(), entries)
+        except Exception:  # noqa: BLE001
+            photos = {"issues": []}
+        issue_lines = {}
+        for it in (photos.get("issues") or []):
+            try:
+                issue_lines[int(it.get("line"))] = str(it.get("reason") or "")
+            except (TypeError, ValueError):
+                continue
+        rows = []
+        for line, e in enumerate(entries, 1):
+            if str(e.get("kind") or "") != "cook":
+                continue
+            meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+            dish = str(meta.get("dish") or "").strip()
+            title = str(e.get("title") or "")
+            if dish != dish_name and not (not dish and dish_name in title):
+                continue
+            pstatus, pname = _audit_photo_status(e, line, issue_lines)
+            rows.append({
+                "ts": e.get("ts"),
+                "time": _fmt_time(e.get("ts")),
+                "action": str(e.get("action") or ""),
+                "title": str(e.get("title") or ""),
+                "summary": str(e.get("summary") or ""),
+                "step": meta.get("idx") if meta.get("idx") is not None else meta.get("step"),
+                "steps_total": meta.get("total") or meta.get("steps_total") or meta.get("total_steps"),
+                "via": str(meta.get("via") or ""),
+                "photo_name": pname,
+                "photo_status": pstatus,
+                "photo_ok": pstatus == "ok",
+                "hash_short": str(e.get("hash") or "")[:12],
+            })
+        return {"total": len(rows), "with_photo": sum(1 for x in rows if x["photo_ok"]),
+                "rows": rows[-8:][::-1]}
 
     def recipes_payload(self, query: str = "") -> dict:
         recs = self.recipes()
@@ -1090,7 +1537,7 @@ class ConsoleApp:
             ])
         return "\ufeff" + buf.getvalue()
 
-    def export_html_text(self) -> str:
+    def export_html_text(self, limit: int = 0) -> str:
         try:
             from scripts import audit_report
         except Exception:  # noqa: BLE001 — 直接脚本运行时按路径加载
@@ -1102,7 +1549,7 @@ class ConsoleApp:
             spec.loader.exec_module(mod)
             audit_report = mod
         doc, _ = audit_report.build_html(
-            self.audit_path(), limit=200, title="灶灵 ZaoLing · 复盘报告")
+            self.audit_path(), limit=limit, title="灶灵 ZaoLing · 复盘报告")
         return doc
 
     # ---- simulator ----
@@ -1246,6 +1693,72 @@ input[type=text]:focus{border-color:var(--orange)}
 .rtimers{margin:0;padding-left:18px;font-size:12.5px;color:var(--muted);line-height:1.6}
 .rnote{margin-top:12px;font-size:11.5px;color:var(--muted)}
 @media (max-width:560px){.rmodal{padding:10px}.rsheet{padding:14px;max-height:90vh}.rhead h2{font-size:18px}}
+.grid.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:900px){.grid.g4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.grid.g4{grid-template-columns:1fr 1fr}}
+.audit-conclusion{border-width:1px;border-left-width:5px}
+.audit-conclusion.ok{border-color:rgba(53,194,168,.55);border-left-color:var(--teal);background:linear-gradient(135deg,rgba(53,194,168,.13),rgba(14,48,45,.94))}
+.audit-conclusion.warn{border-color:rgba(255,193,77,.55);border-left-color:var(--amber);background:linear-gradient(135deg,rgba(255,193,77,.12),rgba(14,48,45,.94))}
+.audit-conclusion.bad{border-color:rgba(238,92,100,.6);border-left-color:var(--red);background:linear-gradient(135deg,rgba(238,92,100,.14),rgba(14,48,45,.94))}
+.audit-conclusion.empty{border-left-color:var(--line2)}
+.audit-conclusion .ac-title{font-size:16px;font-weight:800;margin-bottom:3px}
+.audit-conclusion.ok .ac-title{color:#8cebe0}.audit-conclusion.warn .ac-title{color:var(--amber)}.audit-conclusion.bad .ac-title{color:#ff9aa0}
+.audit-conclusion .ac-detail{font-size:12.5px;color:var(--muted);line-height:1.55}
+.checklist{display:flex;flex-direction:column;gap:6px;margin-top:9px}
+.check-row{display:grid;grid-template-columns:14px 120px 1fr auto;gap:8px;align-items:center;font-size:12.5px;padding:7px 9px;border:1px solid var(--line);border-radius:10px;background:rgba(7,28,27,.4)}
+.check-row .check-dot{width:9px;height:9px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 3px rgba(53,194,168,.14)}
+.check-row.warn .check-dot{background:var(--amber);box-shadow:0 0 0 3px rgba(255,193,77,.14)}
+.check-row.bad .check-dot{background:var(--red);box-shadow:0 0 0 3px rgba(238,92,100,.14)}
+.check-row b{font-size:12.5px}
+.check-row span:not(.check-dot):not(.chip){color:var(--muted);line-height:1.45}
+@media (max-width:620px){.check-row{grid-template-columns:14px 1fr auto}.check-row span:not(.check-dot):not(.chip){grid-column:2 / -1}}
+.audit-toolbar{display:flex;gap:10px 14px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:12px 0 10px}
+.afilter{border:1px solid var(--line);background:rgba(14,48,45,.72);color:var(--muted);border-radius:99px;padding:6px 11px;font-size:12px;font-weight:650;cursor:pointer;min-height:34px}
+.afilter:hover{border-color:var(--line2);color:var(--text)}
+.afilter.active{background:rgba(242,154,74,.17);border-color:rgba(242,154,74,.6);color:#fff}
+.afilter small{margin-left:4px;opacity:.8;font-weight:500}
+.check-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);min-height:34px;cursor:pointer}
+.check-toggle input{accent-color:var(--orange);width:16px;height:16px}
+.audit-list{display:flex;flex-direction:column;gap:10px}
+.audit-card{display:grid;grid-template-columns:220px 1fr;gap:14px;padding:12px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(160deg,rgba(18,58,54,.86),rgba(14,48,45,.86))}
+@media (max-width:680px){.audit-card{grid-template-columns:1fr}.audit-card .amedia{max-width:100%}.audit-card .amedia .audit-thumb,.audit-card .amedia .audit-ph{max-height:210px}}
+.audit-card .amedia{position:relative;min-width:0}
+.audit-thumb{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#0a2523;cursor:zoom-in}
+.audit-ph{width:100%;aspect-ratio:4/3;border-radius:10px;background:rgba(7,28,27,.55);border:1px dashed var(--line2);display:flex;align-items:center;justify-content:center;text-align:center;padding:8px;font-size:12px;color:var(--muted);line-height:1.4}
+.audit-card .aline{position:absolute;left:6px;bottom:6px;background:rgba(3,12,11,.78);color:#dff4ef;font-size:10.5px;padding:2px 6px;border-radius:6px;pointer-events:none}
+.audit-body{min-width:0;display:flex;flex-direction:column;gap:5px}
+.audit-top{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.audit-top time{margin-left:auto;color:var(--muted);font-size:11.5px;white-space:nowrap}
+.audit-title{font-size:15px;margin:2px 0 0;line-height:1.35}
+.audit-summary{margin:0;color:var(--muted);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
+.audit-foot{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.audit-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:3px}
+.audit-actions .btn{min-height:32px;padding:4px 9px;font-size:12px}
+.review-box{margin-top:14px;padding:12px;border:1px solid var(--line2);border-radius:12px;background:rgba(7,28,27,.45)}
+.review-box h3{margin:0 0 7px;font-size:13px;color:var(--orange2)}
+.review-box textarea{width:100%;min-height:60px;resize:vertical;background:rgba(7,28,27,.7);border:1px solid var(--line2);border-radius:10px;color:var(--text);font:inherit;font-size:13px;padding:8px 10px;margin-bottom:7px}
+.review-box textarea:focus{outline:none;border-color:var(--orange)}
+.evi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media (max-width:480px){.evi-grid{grid-template-columns:1fr}}
+.evi-item{border:1px solid var(--line);border-radius:10px;padding:6px;background:rgba(7,28,27,.45);min-width:0}
+.evi-item img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;cursor:zoom-in;background:#0a2523}
+.evi-ph{width:100%;aspect-ratio:4/3;border-radius:8px;background:rgba(7,28,27,.55);border:1px dashed var(--line2);display:flex;align-items:center;justify-content:center;font-size:11.5px;color:var(--muted)}
+.evi-meta{font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:4px;overflow-wrap:anywhere}
+.evi-meta b{color:var(--text);font-weight:650}
+.audit-sheet{width:min(720px,100%)}
+.audit-detail-img{display:block;width:auto;max-width:100%;height:auto;max-height:40vh;object-fit:contain;border-radius:11px;background:#071c1b;cursor:zoom-in;margin:0 auto 10px}
+.audit-detail-ph{width:100%;padding:26px 12px;text-align:center;border:1px dashed var(--line2);border-radius:11px;color:var(--muted);font-size:13px;margin-bottom:10px}
+.audit-meta-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin:8px 0}
+@media (max-width:560px){.audit-meta-grid{grid-template-columns:1fr}}
+.audit-meta-grid .cell{background:rgba(7,28,27,.5);border:1px solid var(--line);border-radius:9px;padding:7px 9px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.audit-meta-grid .cell b{display:block;color:var(--text);font-size:12px;margin-bottom:2px}
+.audit-detail-summary{font-size:13.5px;line-height:1.6;margin:6px 0 10px;color:#dff4ef}
+.audit-hash{font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all;color:var(--muted)}
+.audit-json{margin:6px 0 0;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-all;background:rgba(7,28,27,.6);border:1px solid var(--line);border-radius:9px;padding:8px;max-height:220px;overflow:auto}
+details.audit-raw summary{cursor:pointer;color:var(--muted);font-size:12px;min-height:32px;display:flex;align-items:center}
+.event{grid-template-columns:58px auto 1fr auto}
+.event-thumb{width:58px;height:44px;border-radius:8px;object-fit:cover;background:#0a2523;cursor:zoom-in;display:block}
+.event-thumb.none{display:flex;align-items:center;justify-content:center;border:1px dashed var(--line2);color:var(--muted);font-size:10px;background:rgba(7,28,27,.45);cursor:default}
 .poolwrap{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
 table{border-collapse:collapse;width:100%;font-size:12.5px;min-width:620px}
@@ -1380,6 +1893,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
 
   <nav class="tabs" id="tabs" role="tablist" aria-label="灶灵家庭站">
     <button class="tab-btn active" data-tab="dashboard" role="tab" aria-selected="true">今日看板</button>
+    <button class="tab-btn" data-tab="audit" role="tab" aria-selected="false">记录与报告</button>
     <button class="tab-btn" data-tab="recipes" role="tab" aria-selected="false">菜谱与食材</button>
     <button class="tab-btn" data-tab="presets" role="tab" aria-selected="false">场景预设</button>
     <button class="tab-btn" data-tab="notify" role="tab" aria-selected="false">通知与硬件</button>
@@ -1399,6 +1913,34 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div class="card" id="chainBar" style="margin-top:10px"></div>
     <h2 class="sec">最近事件 <small>哈希链证据（最新在前）</small></h2>
     <div class="events" id="recentEvents"></div>
+  </section>
+
+  <section class="tab" id="tab-audit">
+    <div class="row spread">
+      <h2 class="sec" style="margin:0">记录与报告 <small>巡检 / 菜谱截图证据 · 哈希链复核 · 可导出报告</small></h2>
+      <div class="row">
+        <button class="btn sm" id="btnAuditRefresh" type="button">刷新复核</button>
+        <a class="btn sm" id="btnAuditHtml" href="/api/export.html">导出复盘 HTML</a>
+        <a class="btn sm" id="btnAuditDaily" href="/api/report/daily.md">今日日报 MD</a>
+        <a class="btn sm ghost" id="btnAuditCsv" href="/api/export.csv">复盘 CSV</a>
+      </div>
+    </div>
+    <div id="auditConclusion" class="audit-conclusion card" role="status" aria-live="polite">正在复核证据链…</div>
+    <div class="grid g4" id="auditMetrics" style="margin-top:10px"></div>
+    <div class="card" style="margin-top:10px">
+      <div class="row spread"><b style="font-size:13.5px">复核清单</b><span class="chip muted" id="auditGenerated"></span></div>
+      <div class="checklist" id="auditChecks"></div>
+    </div>
+    <div class="audit-toolbar">
+      <div class="row" id="auditKindFilters" role="group" aria-label="按事件类型筛选"></div>
+      <div class="row" id="auditReviewFilters" role="group" aria-label="按复核状态筛选"></div>
+      <label class="check-toggle"><input type="checkbox" id="auditOnlyPhoto"> 仅看带有效截图</label>
+    </div>
+    <div class="audit-list" id="auditList"><div class="empty">正在读取记录…</div></div>
+    <div class="row" style="justify-content:center;margin-top:12px">
+      <button class="btn sm ghost" id="btnAuditMore" type="button" hidden>加载更多</button>
+    </div>
+    <div class="notice">复核标记只写入管理台 <code>audit_reviews.json</code>，不修改 <code>audit.jsonl</code> 与哈希链；导出 HTML / CSV 始终按原始审计证据生成。截图来自设备 <code>audit_photos/</code>，按 SHA-256 校验。</div>
   </section>
 
   <section class="tab" id="tab-presets">
@@ -1565,8 +2107,27 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
     <div id="recipeBody"></div>
   </div>
 </div>
+<div id="auditModal" class="rmodal" onclick="if(event.target===this)closeAuditDetail()">
+  <div class="rsheet audit-sheet" role="dialog" aria-modal="true" aria-labelledby="auditTitle">
+    <div class="rhead">
+      <div><h2 id="auditTitle">复核详情</h2><p class="rmeta" id="auditDetailMeta"></p></div>
+      <button type="button" class="rclose" id="auditClose" onclick="closeAuditDetail()" aria-label="关闭复核详情">✕</button>
+    </div>
+    <div id="auditDetailBody"></div>
+    <div class="review-box" id="auditReviewBox">
+      <h3>人工复核</h3>
+      <textarea id="auditReviewNote" rows="2" maxlength="300" placeholder="复核备注（可选）：例如「已确认是误报 / 已处理」"></textarea>
+      <div class="row">
+        <button type="button" class="btn sm primary" onclick="submitAuditReview('reviewed')">标记已复核</button>
+        <button type="button" class="btn sm danger" onclick="submitAuditReview('flagged')">标记需跟进</button>
+        <button type="button" class="btn sm ghost" onclick="submitAuditReview('unmark')">取消标记</button>
+      </div>
+      <p class="tip" id="auditReviewCurrent"></p>
+    </div>
+  </div>
+</div>
 <script>
-const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, poolNames:[], pantry:null, pantryDetail:null, photoDetail:null, notify:null, sim:null, photoinbox:null, status:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
+const S = {tab:'dashboard', dashboard:null, presets:null, recipes:null, poolNames:[], pantry:null, pantryDetail:null, photoDetail:null, notify:null, sim:null, photoinbox:null, status:null, audit:null, auditItems:[], auditFilter:{kind:'all', review:'all', only_photo:false}, auditDetail:null, link:{ok:false, rtt:null, syncedAt:0, err:false}};
 function token(){ return new URLSearchParams(location.search).get('token') || ''; }
 function apiUrl(path){
   const u = new URL(path, location.origin);
@@ -1595,7 +2156,7 @@ async function api(path, opts){
   return data;
 }
 function setTab(name, opts){
-  const allowed = ['dashboard','recipes','presets','notify','sim'];
+  const allowed = ['dashboard','audit','recipes','presets','notify','sim'];
   if(!allowed.includes(name)) name = 'dashboard';
   S.tab = name;
   document.querySelectorAll('.tab-btn').forEach(b => {
@@ -1607,6 +2168,7 @@ function setTab(name, opts){
   document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
   if(!opts || !opts.noUrl){ try{ history.replaceState(null, '', tabUrl(name)); }catch(e){} }
   if(name === 'dashboard') loadDashboard();
+  else if(name === 'audit') loadAudit(false);
   else if(name === 'recipes'){ loadRecipes(); loadPantry(); loadPhotoStatus(); loadPhotoHistory(); }
   else if(name === 'presets') loadPresets();
   else if(name === 'notify') loadNotify();
@@ -1614,7 +2176,7 @@ function setTab(name, opts){
 }
 function initialTab(){
   const q = new URLSearchParams(location.search).get('tab');
-  return ['dashboard','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
+  return ['dashboard','audit','recipes','presets','notify','sim'].includes(q) ? q : 'dashboard';
 }
 function refreshPantryPanel(){
   loadRecipes(); loadPantry(); loadPhotoStatus(); loadPhotoHistory(); toast('已刷新食材本');
@@ -1623,6 +2185,14 @@ document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', (
 document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
 document.getElementById('btnCsv').href = apiUrl('/api/export.csv');
 document.getElementById('btnHtml').href = apiUrl('/api/export.html');
+document.getElementById('btnAuditHtml').href = apiUrl('/api/export.html');
+document.getElementById('btnAuditDaily').href = apiUrl('/api/report/daily.md');
+document.getElementById('btnAuditCsv').href = apiUrl('/api/export.csv');
+document.getElementById('btnAuditRefresh').addEventListener('click', () => loadAudit(false));
+document.getElementById('btnAuditMore').addEventListener('click', () => loadAudit(true));
+document.getElementById('auditOnlyPhoto').addEventListener('change', e => {
+  S.auditFilter.only_photo = !!e.target.checked; loadAudit(false);
+});
 
 function metric(k, v, unit, sub, cls, id){
   return '<div class="card metric ' + (cls || '') + '"' + (id ? ' id="' + esc(id) + '"' : '') + '><div class="k">' + esc(k) + '</div>' +
@@ -1702,11 +2272,19 @@ async function loadDashboard(){
       '</div><span class="chip muted">数据源 data/audit.jsonl</span></div>' +
       (d.has_audit ? '' : '<div class="notice"><b>还没有审计记录</b>：在灶灵屏幕完成一轮巡检或做菜后这里会出现证据链。' +
         '<div class="row" style="margin-top:8px">' +
-        '<button class="btn sm primary" onclick="setTab(\'capture\')">先拍一张补食材</button>' +
+        '<button class="btn sm primary" onclick="setTab(\'recipes\')">先拍一张补食材</button>' +
         '<button class="btn sm" onclick="setTab(\'sim\')">去模拟灶灵体验</button></div></div>');
     const rec = d.recent_events || [];
+    const evThumb = (e) => {
+      if(e.photo_ok && e.photo_name){
+        const src = apiUrl('/api/audit/photo/' + encodeURIComponent(e.photo_name));
+        return '<img class="event-thumb" loading="lazy" src="' + esc(src) + '" onclick="openView(this.src)" alt="事件证据截图">';
+      }
+      const why = e.photo_status === 'missing' ? '缺图' : (e.photo_status === 'mismatch' ? '校验异常' : '无图');
+      return '<div class="event-thumb none" title="这条事件没有通过校验的截图证据">' + why + '</div>';
+    };
     document.getElementById('recentEvents').innerHTML = rec.length ? rec.map(e =>
-      '<div class="event"><div class="et">' + esc((e.time || '').slice(5)) + '</div>' +
+      '<div class="event">' + evThumb(e) + '<div class="et">' + esc((e.time || '').slice(5)) + '</div>' +
       '<div><p class="etitle">' + esc(e.title) + ' <span class="chip muted">' + esc(e.kind_label) + '</span> ' +
       (e.risk ? riskChip(e.risk) : '') + (e.cue ? ' <span class="chip orange">' + esc(e.cue) + '</span>' : '') +
       '</p><p class="esum">' + esc(e.summary) + '</p></div>' +
@@ -1855,6 +2433,23 @@ async function openRecipeDetail(name){
       body += '<div class="rblock"><h3>灶灵定时提醒</h3><ul class="rtimers">' + r.timers.map(t =>
         '<li>第 ' + esc(Number(t.at) + 1) + ' 步后 · ' + esc(t.sec) + ' 秒' + (t.say ? '：' + esc(t.say) : '') + '</li>').join('') + '</ul></div>';
     }
+    const ev = r.evidence || {};
+    if(ev.total){
+      body += '<div class="rblock"><h3>做菜实拍复核 <small style="color:var(--muted);font-weight:500">共 ' + esc(ev.total) + ' 条 · 带截图 ' + esc(ev.with_photo || 0) + ' 条</small></h3>';
+      if((ev.rows || []).length){
+        body += '<div class="evi-grid">' + ev.rows.map(x => {
+          const img = x.photo_ok
+            ? '<img loading="lazy" src="' + esc(apiUrl('/api/audit/photo/' + encodeURIComponent(x.photo_name))) + '" onclick="openView(this.src)" alt="' + esc(r.name) + ' 做菜步骤截图">'
+            : '<div class="evi-ph">' + (x.photo_status === 'missing' ? '截图缺失' : (x.photo_status === 'mismatch' ? '截图校验不一致' : '无截图')) + '</div>';
+          const stepTxt = (x.step != null && x.step !== '') ? (' · 第 ' + esc(x.step) + (x.steps_total ? ('/' + esc(x.steps_total)) : '') + ' 步') : '';
+          return '<div class="evi-item">' + img + '<div class="evi-meta"><b>' + esc(x.title || x.action || '做菜事件') + '</b><br>' +
+            esc((x.time || '').slice(5)) + stepTxt + '</div></div>';
+        }).join('') + '</div>';
+      }else{
+        body += '<p class="tip">这道菜有做菜审计记录，但还没有带图步骤。</p>';
+      }
+      body += '</div>';
+    }
     body += '<div class="rnote">来自本地 kitchen/recipes.json 真值库' + (r.source ? (' · 来源：' + esc(r.source)) : '') + '；灶灵只按真值步骤教学，不自由编步骤。</div>';
     document.getElementById('recipeBody').innerHTML = body;
     const closeBtn = document.getElementById('recipeClose');
@@ -1873,8 +2468,205 @@ function closeRecipe(){
   __recipeTrigger = null;
 }
 document.addEventListener('keydown', e => {
-  if(e.key === 'Escape' && document.getElementById('recipeModal')?.classList.contains('open')) closeRecipe();
+  if(e.key !== 'Escape') return;
+  if(document.getElementById('auditModal')?.classList.contains('open')) closeAuditDetail();
+  else if(document.getElementById('recipeModal')?.classList.contains('open')) closeRecipe();
 });
+
+/* ---------- 记录与报告：巡检/菜谱截图证据 + 哈希链复核 + 报告导出 ---------- */
+function auditPhotoUrl(name){ return apiUrl('/api/audit/photo/' + encodeURIComponent(name)); }
+function reviewChip(x){
+  const rv = x.review;
+  if(rv && rv.status === 'reviewed') return '<span class="chip" title="' + esc((rv.note || '') + ' · ' + (rv.time || '')) + '">已复核</span>';
+  if(rv && rv.status === 'flagged') return '<span class="chip amber" title="' + esc((rv.note || '') + ' · ' + (rv.time || '')) + '">需跟进</span>';
+  return '<span class="chip muted">待复核</span>';
+}
+function auditKindChip(x){
+  return '<span class="chip orange">' + esc(x.kind_label || '事件') + '</span>';
+}
+function auditMedia(x, big){
+  const cls = big ? 'audit-detail-img' : 'audit-thumb';
+  if(x.photo_ok || x.photo_status === 'mismatch'){
+    if(!x.photo_name) return '<div class="' + (big ? 'audit-detail-ph' : 'audit-ph') + '">截图文件名缺失</div>';
+    return '<img class="' + cls + '" loading="lazy" src="' + esc(auditPhotoUrl(x.photo_name)) + '" onclick="openView(this.src)" alt="' + esc((x.kind_label || '') + '证据截图') + '">';
+  }
+  const why = x.photo_status === 'missing' ? '截图文件缺失（审计记录有声明但归档找不到）' : '这条事件没有截图证据';
+  return '<div class="' + (big ? 'audit-detail-ph' : 'audit-ph') + '">' + why + '</div>';
+}
+function renderAuditFilters(d){
+  const f = S.auditFilter;
+  const kc = d.counts || {};
+  const kinds = [
+    ['all', '全部', d.total],
+    ['patrol', '巡检', kc.patrol || 0],
+    ['recipe', '菜谱（食材池/选菜/做菜）', (kc.pool || 0) + (kc.select || 0) + (kc.cook || 0)],
+    ['diet', '饮食', kc.diet || 0],
+  ];
+  document.getElementById('auditKindFilters').innerHTML = kinds.map(([k, label, n]) =>
+    '<button type="button" class="afilter' + (f.kind === k ? ' active' : '') + '" data-kind="' + k + '" onclick="setAuditFilter(\'kind\',\'' + k + '\')">' + esc(label) + '<small>' + esc(n) + '</small></button>'
+  ).join('');
+  const rc = d.review_counts || {};
+  const reviews = [
+    ['all', '全部状态', rc.total || 0],
+    ['pending', '待复核', rc.pending || 0],
+    ['reviewed', '已复核', rc.reviewed || 0],
+    ['flagged', '需跟进', rc.flagged || 0],
+  ];
+  document.getElementById('auditReviewFilters').innerHTML = reviews.map(([k, label, n]) =>
+    '<button type="button" class="afilter' + (f.review === k ? ' active' : '') + '" data-review="' + k + '" onclick="setAuditFilter(\'review\',\'' + k + '\')">' + esc(label) + '<small>' + esc(n) + '</small></button>'
+  ).join('');
+  document.getElementById('auditOnlyPhoto').checked = !!f.only_photo;
+}
+function renderAuditSummary(d){
+  const c = d.conclusion || {};
+  const box = document.getElementById('auditConclusion');
+  box.className = 'audit-conclusion card ' + esc(c.level || 'empty');
+  box.innerHTML = '<div class="ac-title">' + esc(c.label || '复核结果') + '</div><div class="ac-detail">' + esc(c.detail || '') + '</div>';
+  const ph = d.photos || {};
+  const rc = d.review_counts || {};
+  const chain = d.chain || {};
+  document.getElementById('auditMetrics').innerHTML =
+    metric('审计记录', d.total, '条', '巡检 ' + (d.counts.patrol || 0) + ' · 食材池 ' + (d.counts.pool || 0) + ' · 选菜 ' + (d.counts.select || 0) + ' · 做菜 ' + (d.counts.cook || 0), 'teal') +
+    metric('带截图证据', (d.with_photo || 0) + '/' + (d.total || 0), '', '照片校验 ' + (ph.ok_count || 0) + '/' + (ph.total || 0) + ' · 缺失 ' + (ph.missing || 0) + ' · 不一致 ' + (ph.mismatch || 0), ph.ok ? 'blue' : 'amber') +
+    metric('复核进度', rc.reviewed || 0, '条', '待复核 ' + (rc.pending || 0) + ' · 需跟进 ' + (rc.flagged || 0), rc.flagged ? 'amber' : 'orange') +
+    metric('今日证据', (d.today || {}).total || 0, '条', (d.today || {}).date + ' · 带截图 ' + ((d.today || {}).with_photo || 0) + ' 条', '');
+  document.getElementById('auditGenerated').textContent = '复核时间 ' + (d.generated_time || '—') + ' · 链 ' + (chain.count || 0) + ' 条' + (chain.ok ? ' OK' : ' 异常');
+  document.getElementById('auditChecks').innerHTML = (d.checks || []).map(c => {
+    const tag = c.level === 'ok' ? '通过' : (c.level === 'warn' ? '需留意' : '未通过');
+    const cls = c.level === 'ok' ? '' : (c.level === 'warn' ? ' amber' : ' red');
+    return '<div class="check-row ' + esc(c.level) + '"><span class="check-dot"></span><b>' + esc(c.label) + '</b><span>' + esc(c.detail) + '</span><span class="chip' + cls + '">' + tag + '</span></div>';
+  }).join('');
+  renderAuditFilters(d);
+}
+function auditCardHtml(x, idx){
+  const media = auditMedia(x, false) + '<div class="aline">#' + esc(x.line) + ' · ' + esc((x.time || '').slice(5)) + '</div>';
+  const dishTxt = x.dish ? '<span class="chip">' + esc(x.dish) + '</span>' : '';
+  return '<article class="audit-card" data-line="' + esc(x.line) + '">' +
+    '<div class="amedia">' + media + '</div>' +
+    '<div class="audit-body">' +
+      '<div class="audit-top">' + auditKindChip(x) + (x.risk ? riskChip(x.risk) : '') + reviewChip(x) + dishTxt + '<time>' + esc(x.time || '') + '</time></div>' +
+      '<h3 class="audit-title">' + esc(x.title || '事件') + '</h3>' +
+      '<p class="audit-summary">' + esc(x.summary || '') + '</p>' +
+      '<div class="audit-foot"><span class="chip muted" title="' + esc(x.hash) + '">#' + esc(x.hash_short) + '</span>' +
+        (x.photo_status === 'mismatch' ? '<span class="chip red">截图校验不一致</span>' : (x.photo_status === 'missing' ? '<span class="chip red">截图缺失</span>' : '')) +
+      '</div>' +
+      '<div class="audit-actions">' +
+        '<button type="button" class="btn sm primary" onclick="openAuditDetail(' + idx + ')">复核详情</button>' +
+        ((x.photo_ok || x.photo_status === 'mismatch') && x.photo_name ? '<button type="button" class="btn sm ghost" data-src="' + esc(auditPhotoUrl(x.photo_name)) + '" onclick="openView(this.dataset.src)">看大图</button>' : '') +
+      '</div>' +
+    '</div></article>';
+}
+function renderAuditList(){
+  const box = document.getElementById('auditList');
+  const items = S.auditItems || [];
+  if(!items.length){
+    box.innerHTML = '<div class="empty">当前筛选条件下没有记录。完成巡检或做菜后，这里会出现带截图的证据记录。</div>';
+    return;
+  }
+  box.innerHTML = items.map((x, i) => auditCardHtml(x, i)).join('');
+}
+async function loadAudit(append){
+  const f = S.auditFilter;
+  const offset = append ? (S.auditItems || []).length : 0;
+  const qs = 'kind=' + encodeURIComponent(f.kind) + '&review=' + encodeURIComponent(f.review) +
+    '&only_photo=' + (f.only_photo ? '1' : '0') + '&limit=24&offset=' + offset;
+  try{
+    const d = await api('/api/audit?' + qs);
+    S.audit = d;
+    S.auditItems = append ? (S.auditItems || []).concat(d.items || []) : (d.items || []);
+    renderAuditSummary(d);
+    renderAuditList();
+    document.getElementById('btnAuditMore').hidden = !d.has_more;
+  }catch(err){
+    document.getElementById('auditConclusion').className = 'audit-conclusion card bad';
+    document.getElementById('auditConclusion').innerHTML = '<div class="ac-title">读取记录失败</div><div class="ac-detail">' + esc(err.message) + '</div>';
+    document.getElementById('auditList').innerHTML = '<div class="empty">读取失败：' + esc(err.message) + '</div>';
+  }
+}
+function setAuditFilter(key, value){
+  S.auditFilter[key] = value;
+  loadAudit(false);
+}
+function auditMetaCells(x){
+  const m = x.meta || {};
+  const cells = [];
+  const add = (k, v) => { if(v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)) cells.push('<div class="cell"><b>' + esc(k) + '</b>' + esc(typeof v === 'object' ? JSON.stringify(v) : String(v)) + '</div>'); };
+  if(x.kind === 'patrol'){
+    if(x.risk) add('风险判定', (x.risk_label || x.risk) + '（' + x.risk + '）');
+    add('巡检方式', m.via || m.trigger || x.action);
+    if(m.points) add('巡检点位', m.points);
+    if(Array.isArray(m.detail) && m.detail.length){
+      add('点位明细', m.detail.map(p => (p.name || p.point || '点位') + '：' + (p.normal ? '正常' : '异常') + (p.summary ? ' · ' + p.summary : '') + (Array.isArray(p.hazards) && p.hazards.length ? ' · 隐患：' + p.hazards.join('、') : '')).join('；'));
+    }
+    if(Array.isArray(m.abnormal)) add('异常点位', m.abnormal.join('、'));
+  }else if(x.kind === 'cook'){
+    if(x.dish) add('菜名', x.dish);
+    if(m.step != null || m.idx != null) add('步骤', (m.idx != null ? m.idx : m.step) + (m.total ? ' / ' + m.total : ''));
+    if(m.via) add('触发方式', m.via);
+    if(m.text) add('灶灵回复', m.text);
+    if(m.done != null) add('本轮完成', m.done ? '是' : '否');
+    if(m.screen) add('屏幕', m.screen);
+  }else{
+    if(m.ingredients) add('食材', Array.isArray(m.ingredients) ? m.ingredients.join('、') : m.ingredients);
+    if(m.dishes) add('结果', Array.isArray(m.dishes) ? m.dishes.join('、') : m.dishes);
+    if(m.via) add('触发方式', m.via);
+  }
+  add('动作', x.action);
+  if(x.cue) add('反馈 cue', x.cue);
+  return cells.length ? '<div class="audit-meta-grid">' + cells.join('') + '</div>' : '';
+}
+function openAuditDetail(idx){
+  const x = S.auditItems[idx];
+  if(!x) return;
+  S.auditDetail = x;
+  document.getElementById('auditTitle').textContent = x.title || '复核详情';
+  const rv = x.review;
+  document.getElementById('auditDetailMeta').innerHTML =
+    auditKindChip(x) + (x.risk ? riskChip(x.risk) : '') + reviewChip(x) +
+    '<span class="chip muted">#' + esc(x.line) + '</span><span class="chip muted">' + esc(x.time || '') + '</span>';
+  const photoState = x.photo_status === 'ok' ? '✅ SHA-256 校验通过' : (x.photo_status === 'mismatch' ? '❌ 截图内容哈希与审计声明不一致' : (x.photo_status === 'missing' ? '❌ 截图文件缺失' : '无截图证据'));
+  let body = auditMedia(x, true);
+  body += '<p class="audit-detail-summary">' + esc(x.summary || '（无摘要）') + '</p>';
+  body += '<div class="audit-meta-grid">' +
+    '<div class="cell"><b>证据截图</b>' + photoState + '</div>' +
+    '<div class="cell"><b>事件类型</b>' + esc(x.kind_label || x.kind) + ' · ' + esc(x.action || '') + '</div>' +
+    (x.dish ? '<div class="cell"><b>菜名</b>' + esc(x.dish) + '</div>' : '') +
+    '</div>';
+  body += auditMetaCells(x);
+  body += '<div class="audit-meta-grid">' +
+    '<div class="cell"><b>记录哈希（SHA-256 链）</b><span class="audit-hash">' + esc(x.hash || '—') + '</span></div>' +
+    '<div class="cell"><b>前一条哈希</b><span class="audit-hash">' + esc(x.prev_hash || '—') + '</span></div>' +
+    '<div class="cell" style="grid-column:1/-1"><b>截图声明哈希</b><span class="audit-hash">' + esc(x.photo_sha256 || '—') + '</span></div>' +
+    '</div>';
+  body += '<details class="audit-raw"><summary>查看原始元数据 JSON</summary><pre class="audit-json">' + esc(JSON.stringify(x.meta || {}, null, 2)) + '</pre></details>';
+  document.getElementById('auditDetailBody').innerHTML = body;
+  document.getElementById('auditReviewNote').value = (rv && rv.note) || '';
+  document.getElementById('auditReviewCurrent').textContent = rv
+    ? ('当前：' + (rv.status === 'reviewed' ? '已复核' : '需跟进') + (rv.note ? ' · 备注：' + rv.note : '') + (rv.time ? ' · ' + rv.time : ''))
+    : '当前：待复核。复核标记保存在 audit_reviews.json，不修改原始审计链。';
+  const modal = document.getElementById('auditModal');
+  modal.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  const cb = document.getElementById('auditClose'); if(cb) cb.focus();
+}
+function closeAuditDetail(){
+  const modal = document.getElementById('auditModal');
+  if(!modal) return;
+  modal.classList.remove('open');
+  if(!document.getElementById('recipeModal')?.classList.contains('open') && document.getElementById('viewer').style.display !== 'flex') document.body.style.overflow = '';
+  S.auditDetail = null;
+}
+async function submitAuditReview(status){
+  const x = S.auditDetail;
+  if(!x) return;
+  const note = document.getElementById('auditReviewNote').value || '';
+  try{
+    const r = await api('/api/review/mark', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({hash:x.hash, status:status, note:note})});
+    toast(r.review ? (r.review.status === 'reviewed' ? '已标记为已复核' : '已标记为需跟进') : '已取消复核标记');
+    closeAuditDetail();
+    await loadAudit(false);
+  }catch(err){ toast('复核标记失败：' + err.message); }
+}
 
 /* ---------- 家里的食材本：PC 管理 + 手机补拍链接 ---------- */
 function pantrySourceLabel(src){
@@ -2954,6 +3746,19 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
         self._send(200, raw, ctype)
 
+    def _serve_audit_photo(self, raw_name: str):
+        """只读审计证据截图：basename 穿越防护 + 仅允许图片后缀。"""
+        from kitchen.audit_log import VALID_PHOTO_SUFFIX
+        name = os.path.basename(urllib.parse.unquote(raw_name).replace("\\", "/"))
+        f = self.app.audit_path().parent / "audit_photos" / name
+        if (not name or name in (".", "..") or not f.is_file()
+                or f.suffix.lower() not in VALID_PHOTO_SUFFIX):
+            self._err(404, "证据截图不存在")
+            return
+        raw = f.read_bytes()
+        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        self._send(200, raw, ctype)
+
     def _handle_photo_upload(self):
         """统一站手机补拍上传：raw body POST 到 /api/photo/upload?name=...（兼容 /upload）。"""
         from kitchen.photo_inbox import REASON_ZH
@@ -3019,6 +3824,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._serve_photo(path[len("/api/photo/photo/"):])
             elif path == "/api/dashboard":
                 self._json(200, self.app.dashboard())
+            elif path == "/api/audit":
+                def _int_arg(key, default):
+                    try:
+                        return int(first(key) or default)
+                    except (TypeError, ValueError):
+                        return default
+                only_photo = str(first("only_photo") or "").lower() in ("1", "true", "yes", "on")
+                self._json(200, self.app.review_payload(
+                    kind=first("kind") or "all",
+                    review=first("review") or "all",
+                    only_photo=only_photo,
+                    limit=_int_arg("limit", 24),
+                    offset=_int_arg("offset", 0),
+                ))
+            elif path.startswith("/api/audit/photo/"):
+                self._serve_audit_photo(path[len("/api/audit/photo/"):])
             elif path == "/api/status":
                 now = _now(self.app.now_fn)
                 self._json(200, {
@@ -3043,13 +3864,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app.notify_payload())
             elif path == "/api/sim":
                 self._json(200, self.app.sim_query())
+            elif path == "/api/report/daily.md":
+                body = self.app.daily_report_markdown().encode("utf-8")
+                day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
+                self._send(200, body, "text/markdown; charset=utf-8",
+                           {"Content-Disposition": f'attachment; filename="zaoling_daily_{day}.md"'})
             elif path == "/api/export.csv":
                 body = self.app.export_csv_text().encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/csv; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.csv"'})
             elif path == "/api/export.html":
-                body = self.app.export_html_text().encode("utf-8")
+                try:
+                    limit = int(first("limit") or 0)
+                except (TypeError, ValueError):
+                    limit = 0
+                body = self.app.export_html_text(limit=max(0, min(2000, limit))).encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/html; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.html"'})
@@ -3104,6 +3934,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._json(200, dict(out, ok=True))
             elif path == "/api/sim/reset":
                 self._json(200, dict(self.app.sim_reset(), ok=True))
+            elif path == "/api/review/mark":
+                out = self.app.review_mark(str(body.get("hash") or ""),
+                                           str(body.get("status") or ""),
+                                           str(body.get("note") or ""))
+                code = int(out.pop("_code", 200 if out.get("ok") else 400))
+                self._json(code, out)
             elif path == "/api/photo/delete":
                 name = str(body.get("name") or "")
                 out = self.app.photo_inbox.delete(name)

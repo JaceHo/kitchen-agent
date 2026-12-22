@@ -113,7 +113,7 @@
 | `docs/MODEL-CONTRIBUTION.md` | 模型贡献对照表（本地 vs 云端 vs 确定性逻辑） |
 | `docs/POWER-SLEEP.md` | 闲时休眠/省电/快速唤醒设计、真机实测与诚实边界 |
 | `docs/FEEDBACK-SPEC.md` | 声·光·电·屏统一反馈语言（cue 表、触发点与审计口径） |
-| `docs/CONSOLE.md` | 灶灵管理台（单文件 HTML + 标准库 HTTP，5 Tab / 场景预设 / 模拟灶灵） |
+| `docs/CONSOLE.md` | 灶灵管理台（单文件 HTML + 标准库 HTTP，6 Tab：今日看板 / 记录与报告（截图证据复核 + HTML/CSV/日报）/ 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵） |
 | `docs/METRICS.md` | 硬数字与口径清账唯一真源（由 `scripts/metrics_report.py` 生成） |
 
 ## 本地快速开始
