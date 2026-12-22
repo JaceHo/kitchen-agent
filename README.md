@@ -102,7 +102,7 @@
 | `docs/HARNESS-MEMORY.md` | Harness、四类记忆、按需视觉验证的架构/边界/dev 验证 |
 | `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
 | `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
-| `kitchen/recipes.json` | 本地菜谱库（158 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
+| `kitchen/recipes.json` | 本地菜谱库（162 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
 | `kitchen/camera.py` | 采集抽象层：统一压缩至 max_side≤800（红线，哈希缓存幂等） |
 | `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |
 | `docs/PITCH.md` | 申报/投稿口径文案（隐私精确口径以此为准） |
@@ -157,7 +157,7 @@ ssh camai 'cd /maixapp/kitchen-agent && KITCHEN_ENV=qa \
 ## 已知限制（诚实清单）
 
 - 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`），**双灶开火/空烧三态与 unknown 率尚未完整实测**；
-- 菜谱库 158 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
+- 菜谱库 162 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离家」判定目前靠语音触发，板端建议接门磁/地理围栏做自动切换；
 - 手机端当前仅实现补拍/只读回看；手机远程确认（规划中，当前仅设备旁语音/触屏确认）（`PITCH.md` §3.1）；

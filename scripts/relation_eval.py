@@ -2,7 +2,7 @@
 """P1 轻量关系索引可复算评测（纯本地、无网络、无随机）。
 
 指标：
-- 158 道菜全部可索引；
+- 全库菜谱全部可索引；
 - 构建耗时 < 50ms（本机），单次 similar 查询 < 5ms；
 - 每道有相似候选的菜 top-1 至少共享 1 样食材；
 - 同输入重复结果完全一致；
@@ -92,7 +92,7 @@ def evaluate() -> dict:
     return {
         "recipe_total": len(recipes),
         "indexed_recipes": idx.recipe_count,
-        "all_indexed": idx.recipe_count == len(recipes) == 158,
+        "all_indexed": idx.recipe_count == len(recipes),
         "ingredient_count": idx.describe()["ingredient_count"],
         "build_ms": round(build_ms, 3),
         "build_under_50ms": build_ms < 50.0,

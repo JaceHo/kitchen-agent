@@ -108,7 +108,8 @@ def test_c2_claims_lint_repo_is_clean():
     res = claims.lint(ROOT)
     assert res["ok"] is True, res["violations"]
     assert len(res["checked"]) >= 9
-    assert res.get("recipe_total") == 158
+    actual_total = len(json.loads((ROOT / "kitchen" / "recipes.json").read_text(encoding="utf-8"))["recipes"])
+    assert res.get("recipe_total") == actual_total == 162
 
 
 def test_c2_claims_lint_catches_banned_overclaim():

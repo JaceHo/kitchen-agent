@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1 轻量关系索引：158 道菜覆盖、延迟、确定性、忌口过滤、替代护栏与 Action Memory。"""
+"""P1 轻量关系索引：全库菜谱覆盖、延迟、确定性、忌口过滤、替代护栏与 Action Memory。"""
 from __future__ import annotations
 
 import json
@@ -19,15 +19,16 @@ def _ts(y, m, d, hh=12):
     return time.mktime((y, m, d, hh, 0, 0, 0, 0, -1))
 
 
-def test_index_covers_all_158_recipes_and_perf_budget():
+def test_index_covers_all_recipes_and_perf_budget():
     recipes = cooking.load_recipes()
-    assert len(recipes) == 158
+    total = len(recipes)
+    assert total == 162
     t0 = time.perf_counter()
     idx = RelationIndex(recipes)
     build_ms = (time.perf_counter() - t0) * 1000.0
-    assert idx.recipe_count == 158
+    assert idx.recipe_count == total
     desc = idx.describe()
-    assert desc["recipe_count"] == 158
+    assert desc["recipe_count"] == total
     all_ings = {cooking.normalize_ingredient(x) for r in recipes
                 for x in cooking.recipe_needs(r)}
     assert desc["ingredient_count"] == len(all_ings)
@@ -46,7 +47,7 @@ def test_index_covers_all_158_recipes_and_perf_budget():
 
     # 每道有相似候选的菜：top-1 至少共享 1 样食材；且同输入结果完全一致。
     # 2026-12-22 修 needs 后，纯池外独有食材的菜（如冰糖雪梨：雪梨/枇杷）诚实无相似，
-    # 不再靠脏数据强行凑 158/158。
+    # 不再靠脏数据强行凑满全库。
     by_name = {r["name"]: set(cooking.normalize_ingredient(x)
                               for x in cooking.recipe_needs(r)) for r in recipes}
     shareable = {name for name, ings in by_name.items()

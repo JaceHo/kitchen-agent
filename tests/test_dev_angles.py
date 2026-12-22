@@ -29,9 +29,9 @@ SINKS = {"voice": lambda m: None, "screen": lambda m: None}
 # ---------- G1 · 用例/数据真相层 ----------
 
 def test_g1_library_is_product_truth():
-    """158 道：结构合法 + 官方覆盖口径达标（ratio=1.0 ≥ 0.95）。"""
+    """全库 162 道：结构合法 + 官方覆盖口径达标（ratio=1.0 ≥ 0.95）。"""
     rs = load_recipes()
-    assert len(rs) == 158
+    assert len(rs) == 162
     for r in rs:
         assert r["name"] and recipe_needs(r) and 3 <= len(r["steps"]) <= 8
         assert r["mins"] > 0 and r.get("tags")
@@ -217,7 +217,7 @@ def test_g5_real_recipe_timer_flow_alignment():
 
 
 def test_g5_data_audit_all_timer_hooks_in_range():
-    """硬闸：所有 timers.at ∈ [1, len(steps)] 且 sec>0（真实库 158 道）。"""
+    """硬闸：所有 timers.at ∈ [1, len(steps)] 且 sec>0（真实库 162 道）。"""
     bad = [(r["name"], t) for r in load_recipes() for t in r.get("timers", [])
            if not (1 <= t.get("at", 0) <= len(r["steps"])) or t.get("sec", 0) <= 0]
     assert not bad, bad

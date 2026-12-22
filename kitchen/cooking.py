@@ -283,6 +283,43 @@ def _recommend_avoid_ingredients(avoid_ingredients) -> list[str]:
     return out
 
 
+# 用户给的食材顺序即优先级：第 1 样权重最高（1.0），之后快速衰减。
+# 结合菜名/主料命中（headline=1.0）vs 仅作为配料出现（supporting=0.3），
+# 保证「胡萝卜、洋葱」先出胡萝卜主菜，再出洋葱主菜，最后才是两者都只当配料的菜；
+# 允许单品菜（如清炒胡萝卜丝）与第一顺位食材主菜同分竞争，不强制必须凑两样。
+_QUERY_PRIORITY_WEIGHTS = (1.0, 0.55, 0.32, 0.22, 0.16, 0.12)
+_SUPPORTING_WEIGHT = 0.30
+
+
+def _query_priority_weight(index: int) -> float:
+    if index < len(_QUERY_PRIORITY_WEIGHTS):
+        return _QUERY_PRIORITY_WEIGHTS[index]
+    return max(0.08, 0.12 - 0.02 * (index - len(_QUERY_PRIORITY_WEIGHTS) + 1))
+
+
+def _ingredient_variants(norm_ing: str) -> set[str]:
+    """标准名 + 所有指向它的一级别名，用于菜名/主料字段的主料判定。"""
+    out = {norm_ing}
+    for alias, target in INGREDIENT_ALIASES.items():
+        if _norm(target) == norm_ing:
+            out.add(_norm(alias))
+    return {x for x in out if x}
+
+
+def _recipe_headlines(r: dict, norm_ing: str) -> bool:
+    """食材是否出现在菜名或显式主料字段（主料/招牌，而不是隐藏配料）。"""
+    variants = _ingredient_variants(norm_ing)
+    name = str(r.get("name") or "").lower()
+    if any(v and v in name for v in variants):
+        return True
+    raw_primary = r.get("primary_ingredients") or r.get("main_ingredients") or []
+    if isinstance(raw_primary, str):
+        raw_primary = [raw_primary]
+    if isinstance(raw_primary, (list, tuple, set)):
+        return any(_match_norm(x) == norm_ing for x in raw_primary)
+    return False
+
+
 def recommend(
     available: list[str],
     avoid_tags: tuple[str, ...] = (),
@@ -315,6 +352,13 @@ def recommend(
     avoid_ings = _recommend_avoid_ingredients(avoid_ingredients)
     available = _as_items(available)         # 单值不拆字；脏容器按空库存
     have = {_match_norm(x) for x in available}
+    query_terms: list[tuple[str, float]] = []
+    seen_query: set[str] = set()
+    for x in available:
+        qn = _match_norm(x)
+        if qn and qn not in seen_query:
+            seen_query.add(qn)
+            query_terms.append((qn, _query_priority_weight(len(query_terms))))
     scored = []
     for r in recipes if recipes is not None else load_recipes():
         if any(t in r.get("tags", []) for t in avoid):
@@ -337,6 +381,20 @@ def recommend(
             continue
         union = have | set(needs)
         matched = [orig for orig in all_needs if _match_norm(orig) in have]
+        # 内容检索相关性：原料级匹配 + 用户食材优先级 + 菜名/主料显著度。
+        # 单品菜允许（一道菜只用到用户第一顺位食材也能排最前）；隐藏配料
+        # 只给小权重，避免「冬瓜烧山药 / 咖喱鸡肉饭」这类菜名不含胡萝卜的菜
+        # 压过清炒胡萝卜丝、胡萝卜炒鸡蛋、凉拌洋葱等主料明确的菜。
+        relevance = 0.0
+        headline_used: list[str] = []
+        for qn, qw in query_terms:
+            if qn not in needs:
+                continue
+            if _recipe_headlines(r, qn):
+                relevance += qw
+                headline_used.append(qn)
+            else:
+                relevance += qw * _SUPPORTING_WEIGHT
         scored.append({
             "name": r["name"], "score": round(score, 2), "used": matched,
             "jacc": round(len(hit) / len(union), 3) if union else 0.0,
@@ -344,12 +402,15 @@ def recommend(
             "tags": r.get("tags", []), "steps": r.get("steps", []),
             "timers": r.get("timers", []), "needs": list(all_needs),
             "needs_raw": needs,
+            "relevance": round(relevance, 3),
+            "headline_used": headline_used,
         })
-    # 排序：先用上用户更多现有食材 → 命中率 → 缺料更少 → Jaccard → 时长。
-    # 旧序只看命中率：只用到 1 样洋葱的菜（needs 被漏写得更短）会和同时用上
-    # 胡萝卜+洋葱的菜同分甚至反超，2026-12-22 用户实测「胡萝卜、洋葱在哪」。
-    scored.sort(key=lambda s: (-len(s["used"]), -s["score"],
-                               len(s["missing"]), -s["jacc"], s["mins"]))
+    # 排序：内容相关性（食材优先级 × 主料显著度）→ 配方可用率 → 用上食材数
+    # → 缺料更少 → Jaccard → 时长。相关性优先让用户点名的第一样食材真正
+    # 排在前面；score 仍保留原「菜谱需求满足率」口径供 UI/测试读取。
+    scored.sort(key=lambda s: (-s["relevance"], -s["score"], -len(s["used"]),
+                               len(s["missing"]), -s["jacc"], s["mins"],
+                               s["name"]))
     out = []
     for s in scored:
         if all(_jaccard(s["needs_raw"], o["needs_raw"]) <= max_sim for o in out):
@@ -1828,12 +1889,9 @@ def recommend_or_tell(available: list[str], avoid_tags: tuple[str, ...] = (),
     hits = recommend(avail, avoid_tags=avoid_tags, top_k=top_k, recipes=recipes,
                      avoid_ingredients=avoid_ingredients)
     if hits:
-        # 多食材库存：只要存在「同时用上 ≥2 样现有食材」的菜，就不拿只用到
-        # 1 样的弱相关菜凑数（例如只有胡萝卜+洋葱时，不推只用到洋葱的辣炒年糕）。
-        if len({_match_norm(x) for x in avail if _match_norm(x)}) == 2:
-            strong = [h for h in hits if len(h.get("used") or []) >= 2]
-            if len(strong) >= 2:
-                hits = strong[:top_k]
+        # 单品菜是合法答案（2026-12-22 用户口径：不强制几个食材凑一道菜）。
+        # 排序已经在 recommend 内按「食材优先级 × 主料显著度」处理，这里不再
+        # 用「必须同时用上 ≥2 样」的裁剪把清炒胡萝卜丝/凉拌洋葱等单品菜删掉。
         return {"dishes": hits, "message": ""}
     blocked = []
     for label in _as_items(avoid_tags):

@@ -127,7 +127,7 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
   （番茄→西红柿等），每个食材保留来源标记；右侧 chips（3 列×4 行，热区 ≥44px）点击切换
   启用 / 已去掉；用户点掉的食材不会被后续识别重新激活；底部「确认看推荐」「手机补图」「随口说」。
 - **确认门控**：食材池非空但未确认时**不推荐**；确认后调
-  `cooking.recommend_or_tell(active_names, top_k=4)` 本地 158 道检索；确认后若再修改食材池
+  `cooking.recommend_or_tell(active_names, top_k=4)` 本地 162 道检索；确认后若再修改食材池
   （手机补图/口述/改食材）会回到确认页重新确认。推荐页底部「开始教学」「换一道 1/N」「改食材」。
 - **开始教学 / 下一步**：`CookSession.start()/next()` 分步卡片（第 N/M 步 + 步骤文本）；
   **换一道**：在推荐列表循环切换并重置教学。

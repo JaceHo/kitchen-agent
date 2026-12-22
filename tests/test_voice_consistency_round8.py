@@ -200,7 +200,8 @@ def test_parse_command_variants_and_locked_guards():
 def test_voiceflow_select_aliases_start_chosen_dish_and_keep_offer_idx():
     for phrase, expected_name in (("开始做这个", None), ("做吧", None),
                                   ("选第一个", "番茄炒蛋"), ("1号", "番茄炒蛋"),
-                                  ("第二道菜", "清炒时蔬")):
+                                  # 新相关性排序：菜名命中「土豆」> 仅配料命中「青菜」
+                                  ("第二道菜", "酸辣土豆丝")):
         flow, _ = _flow()
         flow.handle("今天吃什么")
         assert flow.phase == "choosing" and len(flow.dishes) >= 2

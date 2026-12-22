@@ -973,7 +973,7 @@ def test_edge_cro_recipe_rail_shows_used_ingredients(tmp_path):
 
 
 def test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail(tmp_path):
-    """库内 158 道菜全部步骤在实时窄栏/无实时整宽下都不截断；最长 76 字步骤真渲染完整。"""
+    """库内全部菜谱步骤在实时窄栏/无实时整宽下都不截断；最长 76 字步骤真渲染完整。"""
     import json
     from pathlib import Path
     recipes = json.loads(Path("kitchen/recipes.json").read_text(encoding="utf-8"))["recipes"]

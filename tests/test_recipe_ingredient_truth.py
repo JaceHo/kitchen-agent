@@ -67,16 +67,68 @@ def test_recipe_needs_pass_validator_and_coverage_with_extras():
     assert vr.check(bad_ext) == "bad_extra_needs:外星肉"
 
 
-def test_carrot_onion_recommends_only_dishes_using_both():
+def test_carrot_onion_prioritizes_headline_carrot_then_onion_and_allows_single_dishes():
+    """2026-12-22 用户新口径：先胡萝卜主菜，再洋葱主菜；单品菜也是合法答案。"""
     out = cooking.recommend_or_tell(["胡萝卜", "洋葱"], top_k=4)
     dishes = out["dishes"]
-    assert dishes, out
+    assert len(dishes) == 4, dishes
     names = [d["name"] for d in dishes]
-    assert "冬瓜烧山药" in names and "咖喱鸡肉饭" in names, names
+    # 第 1 顺位食材（胡萝卜）的菜名主菜排最前，且包含单品菜清炒胡萝卜丝
+    assert "清炒胡萝卜丝" in names[:2] and "胡萝卜炒鸡蛋" in names[:2], names
+    assert set(names[:2]) == {"清炒胡萝卜丝", "胡萝卜炒鸡蛋"}, names
+    assert "清炒胡萝卜丝" in names and dishes[names.index("清炒胡萝卜丝")]["used"] == ["胡萝卜"]
+    # 第 2 顺位食材（洋葱）的菜名主菜排其次
+    assert all("洋葱" in n for n in names[2:4]), names
+    assert set(names[2:4]) == {"凉拌洋葱", "洋葱炒鸡蛋"}, names
+    assert "凉拌洋葱" in names and dishes[names.index("凉拌洋葱")]["used"] == ["洋葱"]
+    # 不允许把用户没提的鱿鱼/鸡爪硬塞进前排
     assert "辣炒鱿鱼" not in names and "泡椒凤爪" not in names, names
     for d in dishes:
+        assert set(d["used"]) <= {"胡萝卜", "洋葱"}, d
+        assert "胡萝卜" not in d["missing"] and "洋葱" not in d["missing"], d
+
+
+def test_carrot_onion_order_drives_priority():
+    """用户先说谁，谁的主菜就先出（不是固定菜名顺序）。"""
+    first = [d["name"] for d in cooking.recommend_or_tell(["胡萝卜", "洋葱"], top_k=2)["dishes"]]
+    reversed_ = [d["name"] for d in cooking.recommend_or_tell(["洋葱", "胡萝卜"], top_k=2)["dishes"]]
+    assert all("胡萝卜" in n for n in first), first
+    assert all("洋葱" in n for n in reversed_), reversed_
+
+
+def test_carrot_onion_supporting_dishes_are_honest_and_below_headline_dishes():
+    """菜名不含胡萝卜但步骤真的用了胡萝卜+洋葱的菜：排在主料菜之后，且用上/步骤可核对。"""
+    hits = cooking.recommend_or_tell(["胡萝卜", "洋葱"], top_k=20)["dishes"]
+    by_name = {d["name"]: (i, d) for i, d in enumerate(hits)}
+    for name in ("冬瓜烧山药", "咖喱鸡肉饭"):
+        assert name in by_name, (name, [d["name"] for d in hits])
+        idx, d = by_name[name]
+        assert idx >= 4, (name, idx)
         assert set(d["used"]) == {"胡萝卜", "洋葱"}, d
-        assert "鱿鱼" not in d["missing"] and "鸡爪" not in d["missing"], d
+        steps = " ".join(d.get("steps") or [])
+        assert "胡萝卜" in steps and "洋葱" in steps, (name, d.get("steps"))
+    # 带鸡爪一起问时，泡椒凤爪进入候选且步骤必须明确写出胡萝卜/洋葱
+    with_chicken = {d["name"]: d for d in cooking.recommend(
+        ["胡萝卜", "洋葱", "鸡爪"], top_k=20)}
+    assert "泡椒凤爪" in with_chicken, with_chicken.keys()
+    assert {"胡萝卜", "洋葱"} <= set(with_chicken["泡椒凤爪"]["used"])
+    # 数据源闸门：凡 needs 宣称含胡萝卜/洋葱，菜名或步骤必须能核对到该食材
+    for r in cooking.load_recipes():
+        txt = r["name"] + "".join(r.get("steps") or [])
+        for ing in ("胡萝卜", "洋葱"):
+            if ing in cooking.recipe_needs(r):
+                assert ing in txt, (r["name"], ing)
+
+
+def test_curated_carrot_onion_recipes_validator_and_sources():
+    vr = _load_script("validate_recipes")
+    by = {r["name"]: r for r in cooking.load_recipes()}
+    for name in ("清炒胡萝卜丝", "胡萝卜炒鸡蛋", "凉拌洋葱", "洋葱炒肉"):
+        r = by[name]
+        assert vr.check(r) == "", (name, vr.check(r))
+        assert isinstance(r.get("source"), str) and r["source"].startswith("https://"), r
+    assert by["清炒胡萝卜丝"]["needs"] == ["胡萝卜"]       # 单品菜
+    assert by["凉拌洋葱"]["needs"] == ["洋葱"]             # 单品菜
 
 
 def test_onion_only_recommendation_is_honest_about_missing_squid():
