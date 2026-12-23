@@ -10,7 +10,7 @@
    - **顺序多轮通过**：Q1 回答结束后再问 Q3，板端答出对应内容；
    - **生成中插话打断未通过**：Q1 回答播放中插入 Q2，无文字/新音频响应；同样条件下做**协议层数字注入**
      （直接把 Q2 的 16k PCM 注入 microphone unit，排除声学因素）也未能打断 Q1 输出。
-     官方 MAP 协议只有 `session.close`，没有 `response.cancel/interrupt`；生成中打断失败不是纯声学问题。
+     Round12 脚本只发送普通 `input.append`，没有发送 `force_listen`；同日 Round13 复核发现 MAP 支持 `input.append.force_listen=true`（官方 SDK `session.interrupt()`），实测可截断当前回答并进入聆听（见 `docs/CRO-AUDIT-2026-12-23-BARGE-IN-FEASIBILITY-ROUND13.md`）。当前 App 尚未接入本地打断检测与 FL 帧，所以产品态仍不可打断。
    - **AEC 能力有限**：板端 `subband` AEC 单独仅约 2–3dB 抑制，回声主要靠 `mic_duck=0.2` 压到约 0.04 RMS；
      播放期间反复出现 300–575ms 采集断裂并深压 0.5s。
 3. **dev 真声学**：Mac 本机 `test_current_hardware_angles.py::test_c3_...` 实测 **1 passed（24.19s）**：
@@ -83,7 +83,7 @@ App pid 35469、dashboard HTTP 200）。
 - Q1 继续输出到 10.4s 结束，随后 14s 内 Q2 **没有任何文字或音频响应**；
 - 官方 `cam2_app.py` / `realtime.py` 只发送 `input.append` 与 `session.close`，不存在 cancel/stop 指令。
 
-**结论：MAP 实时协议/服务端在当前生成流程中不会响应生成中的新输入；真声学插话失败不是纯粹因为 AEC/音量。**
+**结论（Round12 口径）：普通输入不会打断当前生成；真声学插话失败不是纯粹 AEC/音量问题。Round13 复核补充：`force_listen` 是协议提供的中断帧，可截断输出（见 Round13 报告）；当前 App 未接入。**
 
 补充：`/tmp/zaoling_audit/map_multiturn_probe.py` 在 Q1 安静 3s 后再注入 Q2 数字音频，
 服务端会启动一轮新输出（98 段音频）并补发末尾全文快照，但本轮模型仍复述了 Q1 的步骤文本
@@ -114,8 +114,9 @@ KITCHEN_DEV_MIMIC=0 KITCHEN_ENV=dev KITCHEN_TEST_HARDWARE=1 \
 
 ## 5. 后续建议（未在本轮改代码）
 
-1. 若产品必须展示「随时打断」：需 MAP 后端提供 `response.cancel`/中断语义，或改用支持生成中并行听输入的
-   后端；客户端单靠 `session.close` 重连不是自然的 barge-in。
+1. 若产品必须展示「随时打断」：MAP 已提供 `input.append.force_listen`（SDK `interrupt()`），无需后端新能力；
+   客户端需接入近端 VAD、立即停播/清空播放队列、发送 FL 帧、缓冲重放用户话头，并补真板声学验证
+   （设计/实测见 Round13 报告）。当前版本仍未接入，不能对外宣称可打断。
 2. 板端音频：播放期采集断裂（300–575ms）+ 深压 0.5s 会削弱近端语音，需要单独排查 ALSA/aplay 与录音
    并发调度；AEC 抑制偏低（2–5dB），如需提高打断率需改善 AEC 或降低播放回声耦合。
 3. 真实厨房噪声、真人自然语速/音量、抽油烟机/水声等仍需专项实测；本轮仅 Mac 合成语音。
