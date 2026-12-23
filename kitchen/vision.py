@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """感知模块：图像/帧 -> MiniCPM-V（llama.cpp，OpenAI 兼容）-> 结构化隐患 JSON。
 
-本地原型验证通过（2026-12-15，Mac + MiniCPM-V-4.6）。板上把 image 来源换成
+本地原型验证通过（2026-12-15，Mac + MiniCPM-V）；2026-12-23 升级默认 MiniCPM-V 4.7-1B。板上把 image 来源换成
 CPM Harness 摄像头工具即可复用同一提示词与解析逻辑。
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from .camera import image_data_url
 from .perception import normalize_confidence
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
-DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+DEFAULT_MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 
 _CONF_MAP = {"高": 0.9, "中": 0.6, "低": 0.3}
 _BOOL_TRUE = {"true", "yes", "是", "有", "在", "1"}

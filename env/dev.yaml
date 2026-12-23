@@ -8,7 +8,7 @@ model:
   #   DEV_MODEL_API=https://api.modelbest.cn/v1 DEV_MODEL=MiniCPM-V-4.7-1B \
   #   MAP_API_KEY=...（或 source ~/.config/zaoling/map.env）
   api_base: ${DEV_MODEL_API:-http://127.0.0.1:8081/v1/chat/completions}
-  model: ${DEV_MODEL:-MiniCPM-V-4_6-Q4_K_M.gguf}
+  model: ${DEV_MODEL:-MiniCPM-V-4_7-1B-Q4_K_M.gguf}
   max_image_side: 800          # >2000px 本地推理超时，红线（config.example 同口径）
 camera:
   kind: fixture                # 夹具静态帧 = 相机替身

@@ -74,6 +74,27 @@ def _run_verify(env_extra: dict[str, str], *args: str):
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
 
 
+def test_v1_dev_verify_accepts_llama_cpp_full_path_model_id():
+    """llama.cpp 1.2.0 /v1/models 返回模型绝对路径：basename 匹配即 PASS。"""
+    payload = json.dumps({"data": [{
+        "id": "/Users/jace/code/ai/minicpm-v-4.7/models/MiniCPM-V-4_7-1B-Q4_K_M.gguf",
+    }]}).encode()
+    srv, port, seen = _models_server(payload)
+    try:
+        r = _run_verify({
+            "KITCHEN_ENV": "dev",
+            "KITCHEN_DEV_MIMIC": "0",
+            "DEV_MODEL_API": f"http://127.0.0.1:{port}/v1",
+            "DEV_MODEL": "MiniCPM-V-4_7-1B-Q4_K_M.gguf",
+        }, "dev")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "PASS [dev] 模型身份匹配" in r.stdout
+        assert seen["path"] == "/v1/models"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_v1_dev_verify_rejects_wrong_model_identity():
     """8081 返回 200 但跑的是别的模型：不能假绿说 dev 就绪。"""
     payload = json.dumps({"data": [{"id": "SomeOtherModel-Q4.gguf"}]}).encode()
@@ -82,12 +103,12 @@ def test_v1_dev_verify_rejects_wrong_model_identity():
         r = _run_verify({
             "KITCHEN_ENV": "dev",
             "DEV_MODEL_API": f"http://127.0.0.1:{port}/v1",
-            "DEV_MODEL": "MiniCPM-V-4_6-Q4_K_M.gguf",
+            "DEV_MODEL": "MiniCPM-V-4_7-1B-Q4_K_M.gguf",
         }, "dev")
         assert r.returncode == 1, r.stdout + r.stderr
         assert "PASS [dev] 本地模型端点可达" in r.stdout
         assert "FAIL [dev] 模型身份匹配" in r.stdout
-        assert "MiniCPM-V-4_6-Q4_K_M.gguf" in r.stdout
+        assert "MiniCPM-V-4_7-1B-Q4_K_M.gguf" in r.stdout
         assert seen["path"] == "/v1/models"
         assert seen["auth"] is None or "Bearer" not in seen["auth"]
     finally:
@@ -104,7 +125,7 @@ def test_v1_dev_verify_malformed_models_body_is_not_reachable():
             r = _run_verify({
                 "KITCHEN_ENV": "dev",
                 "DEV_MODEL_API": f"http://127.0.0.1:{port}/v1",
-                "DEV_MODEL": "MiniCPM-V-4_6-Q4_K_M.gguf",
+                "DEV_MODEL": "MiniCPM-V-4_7-1B-Q4_K_M.gguf",
             }, "dev")
             assert "FAIL [dev] 本地模型端点可达" in r.stdout, r.stdout
             assert "PASS [dev] 模型身份匹配" not in r.stdout

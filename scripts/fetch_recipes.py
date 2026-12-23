@@ -46,7 +46,7 @@ ALIAS = {"白苦瓜": "苦瓜", "凤爪": "鸡爪", "尖椒": "青椒",
 POOL_NORM = {_norm(x) for x in POOL}
 
 API = "http://127.0.0.1:8081/v1/chat/completions"
-MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 SRC_URL = ("https://hf-mirror.com/datasets/wh1223/Chinese_Recipe_small"
            "/resolve/main/cookery1.csv")
 CSV_PATH = Path.home() / "cowork/scratch/zaoling/cookery1.csv"

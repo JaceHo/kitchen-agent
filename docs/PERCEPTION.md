@@ -11,7 +11,7 @@
 
 ## 1. 探针方法
 
-- 模型：MiniCPM-V-4.6（本地 llama.cpp，与板上同族）；输入 ≤960px JPEG，
+- 模型：MiniCPM-V-4.6（历史探针；2026-12-23 起 dev 默认已升级 MiniCPM-V 4.7-1B，见 `docs/LOCAL-MODEL.md`）；输入 ≤960px JPEG，
   温度 0.0–0.2，结构化 JSON 提示词；
 - 样本：Wikimedia Commons 真实照片（非渲染图），五类器具各取代表帧；
 - 复测：空返回样本用「短提示 + temp 0 + 低 max_tokens」重跑一遍。

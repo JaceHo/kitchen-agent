@@ -52,6 +52,17 @@ def fetch_model_ids(url: str, timeout: int = 4) -> list[str] | None:
         return None
 
 
+def model_id_matches(ids: list[str], want: str) -> bool:
+    """比对 /v1/models 的模型身份：兼容 llama.cpp 返回绝对路径或 basename。"""
+    if not ids or not want:
+        return not want
+    want_name = Path(str(want)).name
+    return any(
+        x == want or x == want_name or Path(str(x)).name == want_name
+        for x in ids
+    )
+
+
 def verify(profile: str) -> bool:
     from kitchen import settings
     from kitchen.cooking import coverage_stats, load_recipes, recommend
@@ -110,7 +121,7 @@ def verify(profile: str) -> bool:
             # 「端口有 200」≠「跑的是我们要的 VLM」：8081 可能是别的服务/旧模型，
             # 不校验身份就是假绿自检（dev_setup 会说就绪，后面模型全跑偏）。
             want = str(settings.get("model.model", "", profile_name=profile) or "")
-            ok = bool(ids) and (not want or want in ids)
+            ok = model_id_matches(ids, want)
             detail = f"{ep} · {len(ids)} 个模型"
             if want:
                 detail += f" · 期望 {want}" + ("" if ok else "（不在列表）")

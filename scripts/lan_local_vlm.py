@@ -10,7 +10,7 @@
   python3 scripts/lan_local_vlm.py serve --port 18081    # 后台常驻（Ctrl-C 停）
 板端：
   KITCHEN_ENV=qa MAP_API_BASE=http://<mac-lan-ip>:18081/v1 \
-    MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf python3 scripts/board_run.py ...
+    MAP_MODEL=MiniCPM-V-4_7-1B-Q4_K_M.gguf python3 scripts/board_run.py ...
 注意：仅绑定受信任家庭/实验室局域网；不要把端口映射到公网。
 """
 from __future__ import annotations

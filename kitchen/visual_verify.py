@@ -18,7 +18,7 @@ from . import cooking
 from . import settings
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
-DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+DEFAULT_MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 VERIFY_VERSION = 1
 
 STEP_PROMPT = """你是厨房边缘设备上的步骤核对器。只根据这张当前画面，核对正在做的菜是否与当前菜谱步骤一致。

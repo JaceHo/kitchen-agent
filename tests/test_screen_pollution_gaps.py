@@ -146,6 +146,26 @@ def test_recognize_ingredients_filters_non_food_directly(monkeypatch):
     assert out["ingredients"] == ["西红柿", "鸡蛋"], out
 
 
+def test_recognize_ingredients_47_variants_and_retry_when_all_filtered(monkeypatch):
+    """4.7-1B 兼容：中文变体/英文别名归一，白名单全滤空时走严格重试。"""
+    answers = iter([
+        '{"ingredients": ["番茄酱", "欧芹"], "notes": "首答全被白名单滤掉"}',
+        '{"ingredients": ["土豆块", "煎蛋"], "notes": "重试成功"}',
+    ])
+    calls = []
+    def fake(*a, **k):
+        calls.append(1)
+        return next(answers)
+    monkeypatch.setattr(cooking, "_ask_vision", fake)
+    out = cooking.recognize_ingredients("/tmp/x.jpg", api="http://unused/v1", model="m")
+    assert out["ingredients"] == ["土豆", "鸡蛋"], out
+    assert len(calls) == 2
+    monkeypatch.setattr(cooking, "_ask_vision",
+                        lambda *a, **k: '{"ingredients": ["tomatoes", "eggs"], "notes": ""}')
+    out2 = cooking.recognize_ingredients("/tmp/x.jpg", api="http://unused/v1", model="m")
+    assert out2["ingredients"] == ["西红柿", "鸡蛋"], out2
+
+
 def test_known_ingredients_handles_bracket_and_slash_modifiers():
     assert _known_ingredients(["鸡蛋（煎蛋）", "土豆(切块)", "番茄/西红柿", "salt and pepper"]) == \
         ["鸡蛋", "土豆", "番茄"]

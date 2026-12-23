@@ -21,7 +21,7 @@ from kitchen.cooking import (COMMON_INGREDIENTS, load_recipes,  # noqa: E402
                              parse_json_loose, coverage_stats, _norm)
 
 API = "http://127.0.0.1:8081/v1/chat/completions"
-MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 OUT = Path.home() / "cowork/scratch/zaoling/candidates.jsonl"
 TAGS = ["家常", "快", "下饭", "素", "辣", "甜酸", "汤", "炖菜", "蒸", "早餐"]
 TARGET_TOTAL = 100

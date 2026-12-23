@@ -1,22 +1,24 @@
-# EVAL · 实测数字与诚实边界（2026-12-21 更新）
+# EVAL · 实测数字与诚实边界（2026-12-21 更新；2026-12-23 模型升级注记）
 
 所有数字附带条件；未测项明确写“未测”及原因，不编造。
+
+> **模型升级注记（2026-12-23）**：dev 本机 VLM 默认已从 MiniCPM-V 4.6 升级为 **MiniCPM-V 4.7-1B Q4_K_M**（与 qa 的 MAP `MiniCPM-V-4.7-1B` 同代）。本文件 §2/§3 的 4.6 实测数字保留为**历史基线**，未重跑完整评测；升级后单图冒烟 3.47s 与设备审查见 `docs/MODEL-UPGRADE-AUDIT-2026-12-23.md`。
 
 ## 1. 模型链路总览
 
 | 场景 | 模型/位置 | 实测 |
 |---|---|---|
-| dev 食材识别 | 本机 llama.cpp `MiniCPM-V-4_6-Q4_K_M.gguf` @ :8081，3 张公开图库夹具 | 覆盖 3/3（个别重试），单图 4–12s；详见 §2 |
+| dev 食材识别（4.6 历史基线） | 本机 llama.cpp `MiniCPM-V-4_6-Q4_K_M.gguf` @ :8081，3 张公开图库夹具 | 覆盖 3/3（个别重试），单图 4–12s；详见 §2。2026-12-23 起默认模型为 4.7-1B（冷启首图 3.47s；热态 3 张夹具均命中期望主食材，0.44–0.62s；未重写历史表） |
 | qa 板上视觉判定（默认） | 松果CAM → 官方 MAP `MiniCPM-V-4.7-1B`，3 张夹具帧 ≤800px | 成功 3/3，**p50 1.29s / max 1.62s**，覆盖 0.67（英文漂移 1/3 如实记）；原始 `data/map_latency.json` |
-| qa 板上视觉判定（**LAN 本地 MiniCPM-V**） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 真实厨房 1 轮 2 目标：stove 报「电线杂乱」高置信（触发 screen_alert+voice_callout），appliance state=unknown；person 返回顶层 `item/hazards` 错位结构（结构化漂移如实记录）；事件链 `ok=2`。单帧 `vision.analyze_image` 早前实测 **8.48s**（单样本）；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
+| qa 板上视觉判定（**LAN 本地 MiniCPM-V**，4.6 历史基线） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 真实厨房 1 轮 2 目标：stove 报「电线杂乱」高置信（触发 screen_alert+voice_callout），appliance state=unknown；person 返回顶层 `item/hazards` 错位结构（结构化漂移如实记录）；事件链 `ok=2`。单帧 `vision.analyze_image` 早前实测 **8.48s**（单样本）；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
 | 降本预筛 | 16×16 帧差 `PrefilterState`，阈值 6.0，interval 2s，真实厨房静态机位 4 轮×3 目标（stove/sink/person） | 线缆/置物架视角 `total=12, analyzed=5, skipped=7, save_pct=58.3`（末轮 diff 5.2–5.6，接近阈值）；同日灶台视角 `12→3, save_pct=75.0`（diff 0.23–0.27）；真动态帧**未测**；原始 `data/board_prefilter_bench.json`、`data/kitchen_real_prefilter_stove_view.json` |
 | 断网/不可达降级 | 真实厨房机位，板端 `MAP_API_BASE=http://127.0.0.1:9/v1`，away 模式 2 目标 | 两目标 `normal=false`、`判定失败（URLError）`；整体 **`risk=unknown`（不假报 safe）**；事件动作 `screen_alert+manual_confirm`；`local_cv.available=true`、`person_present_source=local_yolo`；事件链 `ok=2`；原始 `data/board_offline_failure.json` |
 | qa 板端实时问答 Omni | MAP `MiniCPM-o-4.5-Realtime`，板端真实相机帧 + AudioIO | ready 1.3s（UI 同跑 1.79s）；首文本约 4.2s（含 1.5s 播报）；30 分片 ≈3.0s；UI 闭环通过；真板真实外放回声与顺序多轮已补测，生成中打断未通过，真人触控未测；详见 §4 / §4.2 |
 | dev 本地 Omni | 本机 `MiniCPM-o 4.5 GGUF` + `llama.cpp-omni` :19080 `/backend` WebSocket；音频 WAV 回放/虚拟设备 | 主链路已接（`OmniMode` local `/backend` + 夹具帧 + `FileOmniAudio` WAV 回放）；实测 ready 4.09s（空闲 1.47s）、首文本 16.44s（空闲 6.81s）、首音频 20.06s、10 片/48000 B；详见 §4.1；真实 Mac 声卡双工**未测** |
 
-## 2. dev 食材识别（本机 llama.cpp）
+## 2. dev 食材识别（本机 llama.cpp · 4.6 历史基线）
 
-- 模型：`MiniCPM-V-4_6-Q4_K_M.gguf` @ `http://127.0.0.1:8081/v1/chat/completions`
+- 模型：`MiniCPM-V-4_6-Q4_K_M.gguf` @ `http://127.0.0.1:8081/v1/chat/completions`（2026-12-23 起默认升级为 `MiniCPM-V-4_7-1B-Q4_K_M.gguf`；下表为 4.6 历史实测）
 - 样本：3 张公开图库食材图（`tests/fixtures/`），小样本，仅验证链路，不代表现场准确率
 - 首测日期：2026-12-18；复现命令：`python3 tests/eval_ingredients.py`
 

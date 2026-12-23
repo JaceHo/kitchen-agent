@@ -112,7 +112,7 @@ def test_vlm_env_status_and_dev_only_guard(tmp_path):
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
     assert data["env"]["KITCHEN_ENV"] == "dev"
-    assert data["env"]["KITCHEN_VLM_DIR"] == str(tmp_path / "minicpm-v-4.6")
+    assert data["env"]["KITCHEN_VLM_DIR"] == str(tmp_path / "minicpm-v-4.7")
     assert data["env"]["KITCHEN_VLM_PORT"] == str(port)
     assert data["state_file"] == str(tmp_path / "run" / "vlm-service.json")
     assert data["running"] is False
@@ -140,7 +140,7 @@ def test_vlm_prepare_and_start_fail_honestly_when_missing(tmp_path):
     assert r.returncode == 1
     assert "缺少模型文件" in r.stderr
     # 不得偷偷创建模型目录/文件
-    assert not (tmp_path / "minicpm-v-4.6").exists()
+    assert not (tmp_path / "minicpm-v-4.7").exists()
 
     r2 = _run([str(DEV_SH), "vlm", "start"], extra_env=env)
     assert r2.returncode == 1
@@ -170,7 +170,7 @@ def test_dev_sh_up_fails_honestly_when_vlm_missing(tmp_path):
     r = _run([str(DEV_SH), "up", "vlm"], extra_env=env)
     assert r.returncode == 1
     assert "启动失败" in r.stderr or "启动失败" in r.stdout
-    assert not (tmp_path / "minicpm-v-4.6").exists()
+    assert not (tmp_path / "minicpm-v-4.7").exists()
 
 
 def test_lifecycle_acquire_only_starts_missing_and_stops_only_owned(monkeypatch):

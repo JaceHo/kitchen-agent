@@ -6,7 +6,7 @@
 ## 1. 硬件/模型分工（先看这一张）
 
 - 板端本地：相机/640×480 触屏/麦/扬声器、SenseVoice ASR、YOLO11 Pose 人在场旁证、状态机、帧差预筛、事件哈希链；
-- 视觉语义：qa 默认官方 MAP `MiniCPM-V-4.7-1B`；可切换 **LAN 本地 MiniCPM-V 4.6**（`docs/LOCAL-MODEL.md`）；
+- 视觉语义：qa 默认官方 MAP `MiniCPM-V-4.7-1B`；可切换 **LAN 本地 MiniCPM-V 4.7-1B**（dev 默认同款，`docs/LOCAL-MODEL.md`）；
 - 实时问答：MAP `MiniCPM-o 4.5 Realtime`（板端）或本地 `MiniCPM-o 4.5 GGUF`（dev）；
 - 断网：unknown 转人工 + 本地提示音/缓存 + 状态机继续计时（不假报 safe）；
 - 闲时省电：默认 30s 降亮 / 90s 熄屏，安全巡检与语音唤醒保持；触摸/语音/告警秒级恢复（`docs/POWER-SLEEP.md`）。

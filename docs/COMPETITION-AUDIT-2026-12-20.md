@@ -1,5 +1,7 @@
 # 赛事与设备环境审计 · 2026-12-20
 
+> 历史快照：本文件保留 2026-12-20 现场盘点。2026-12-23 已把 Mac dev VLM 升级为 MiniCPM-V 4.7-1B、确认松果CAM 已在最新 MaixPy 4.12.6 系统，详见 `docs/MODEL-UPGRADE-AUDIT-2026-12-23.md`。
+
 > 触发：附件《松果CAM_尺寸与原厂三维结构资料》+ pconline 报道
 > `https://www.pconline.com.cn/ai/2187/21877572.html`。
 > 本文件把「官方一手来源」与二手报道分开，并给出当前 Mac 模仿环境的能力边界。

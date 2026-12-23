@@ -1,6 +1,6 @@
 # 灶灵 ZaoLing 配置样例（项目目录 ~/code/zaoling；板上使用时复制为 config.yaml）
 api_base: http://127.0.0.1:8081/v1        # 本地 llama.cpp；板上改平台 API / CPM Harness 模型工具
-model: MiniCPM-V-4_6-Q4_K_M.gguf
+model: MiniCPM-V-4_7-1B-Q4_K_M.gguf
 confidence_thresholds: {high: 0.75, mid: 0.40}
 log: ./data/events.jsonl
 

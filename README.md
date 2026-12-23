@@ -7,7 +7,7 @@
 > 当前状态（2026-12-22）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
 > 远端镜像：<https://github.com/JaceHo/kitchen-agent>（远端仓库名暂沿用旧名；**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
 >
-> **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.6**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
+> **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.7-1B**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 
 ## 一句话
 
@@ -77,7 +77,7 @@
 
 | 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
 |---|---|---|---|
-| 视觉 VLM | 本地 llama.cpp :8081 `MiniCPM-V-4_6-Q4_K_M` | 官方 MAP `MiniCPM-V-4.7-1B`；可显式覆写为 **LAN 本地 MiniCPM-V 4.6** | MAP API，缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动 |
+| 视觉 VLM | 本地 llama.cpp :8081 `MiniCPM-V-4_7-1B-Q4_K_M` | 官方 MAP `MiniCPM-V-4.7-1B`；可显式覆写为 **LAN 本地 MiniCPM-V 4.7-1B** | MAP API，缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动 |
 | 语音输入 | 本地 SenseVoiceSmall ONNX | 板端本地 `maix.sensevoice` | 同 qa |
 | 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 持久缓存/本地提示音兜底 | 同 qa |
 | 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 4.5 Realtime + 失败交接 `map_omni_cam2` | 同 qa |
@@ -160,7 +160,7 @@ ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
 python3 scripts/lan_local_vlm.py serve --port 18081
 # 板端指向 Mac 局域网 IP；私网地址不会携带 MAP_API_KEY
 ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
-  MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf \
+  MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_7-1B-Q4_K_M.gguf \
   python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
 ```
 

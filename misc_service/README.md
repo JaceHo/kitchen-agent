@@ -5,7 +5,7 @@
 
 | 服务 | 内容 | 默认地址 | 模型目录 |
 |---|---|---|---|
-| `vlm` | MiniCPM-V 4.6（llama-server） | `127.0.0.1:8081` | `~/code/ai/minicpm-v-4.6/models/` |
+| `vlm` | MiniCPM-V 4.7-1B（llama-server） | `127.0.0.1:8081` | `~/code/ai/minicpm-v-4.7/models/` |
 | `voice` | SenseVoiceSmall ASR + VoxCPM2 TTS | `127.0.0.1:8095` | `~/code/ai/sensevoice/`、`~/code/ai/voxcpm2/` |
 | `omni` | MiniCPM-o 4.5（llama.cpp-omni 全模态） | `127.0.0.1:19080` | `~/code/ai/minicpm-o-4.5/` |
 
@@ -55,7 +55,7 @@ cd ~/code/zaoling
 # 列出服务
 ./misc_service/dev.sh list
 
-# 视觉（MiniCPM-V 4.6；旧 dev_setup 不再自己 nohup 起 llama-server）
+# 视觉（MiniCPM-V 4.7-1B；旧 dev_setup 不再自己 nohup 起 llama-server）
 ./misc_service/dev.sh vlm prepare
 ./misc_service/dev.sh vlm start
 ./misc_service/dev.sh vlm status
@@ -77,7 +77,7 @@ cd ~/code/zaoling
 ./misc_service/dev.sh omni env --json     # 或 --shell
 ```
 
-- `vlm` 默认复用 `~/code/ai/minicpm-v-4.6/models/`；可用 `KITCHEN_VLM_DIR`、`KITCHEN_VLM_MODEL`、`KITCHEN_VLM_MMPROJ`、`KITCHEN_VLM_PORT`、`KITCHEN_VLM_SERVER_BIN` 覆盖。
+- `vlm` 默认复用 `~/code/ai/minicpm-v-4.7/models/`；可用 `KITCHEN_VLM_DIR`、`KITCHEN_VLM_MODEL`、`KITCHEN_VLM_MMPROJ`、`KITCHEN_VLM_PORT`、`KITCHEN_VLM_SERVER_BIN` 覆盖。
 - `omni` 引擎默认放在 `~/code/ai/llama.cpp-omni`，用 `-DENABLE_COREML=OFF` 编译（Metal）；
   `omni prepare` 会自动克隆/编译并修补上游 master 在 macOS 关闭 CoreML 时的两处条件编译缺口。
 - `omni smoke` 会实际加载约 8+ GB GGUF 到内存（M4 Pro 24GB 实测约 19s）；用 `dev.sh run omni -- <cmd>` 或测试结束后自动释放。

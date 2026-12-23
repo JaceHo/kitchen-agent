@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""dev 本机 MiniCPM-V 4.6 视觉模型生命周期控制（llama-server）。
+"""dev 本机 MiniCPM-V 4.7-1B 视觉模型生命周期控制（llama-server）。
 
 只服务 Mac 本地 dev（KITCHEN_ENV=dev）；qa/prod 走板端 / 官方 MAP，不启动本机 VLM。
 
 目录（默认）：
-  ~/code/ai/minicpm-v-4.6/models/    # MiniCPM-V-4.6 GGUF + mmproj
-  ~/code/ai/minicpm-v-4.6/logs/      # server.log
+  ~/code/ai/minicpm-v-4.7/models/    # MiniCPM-V-4.7-1B GGUF + mmproj
+  ~/code/ai/minicpm-v-4.7/logs/      # server.log
   ~/code/ai/run/vlm-service.json / vlm-service.pid
 
 子命令：
@@ -38,7 +38,7 @@ if str(ROOT) not in sys.path:
 
 DEFAULT_PORT = 8081
 HOST = "127.0.0.1"
-DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+DEFAULT_MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 DEFAULT_MMPROJ = "mmproj-model-f16.gguf"
 _HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -48,7 +48,7 @@ def _ai_dir() -> Path:
 
 
 def _vlm_dir() -> Path:
-    return Path(os.environ.get("KITCHEN_VLM_DIR") or (_ai_dir() / "minicpm-v-4.6")).expanduser()
+    return Path(os.environ.get("KITCHEN_VLM_DIR") or (_ai_dir() / "minicpm-v-4.7")).expanduser()
 
 
 def _model_path() -> Path:
@@ -332,7 +332,7 @@ def cmd_prepare(args) -> int:
     if missing_models or missing_bin:
         if missing_models:
             print("[prepare] 缺少模型文件：" + " / ".join(missing_models), file=sys.stderr)
-            print("  把 MiniCPM-V-4.6 GGUF 放到 "
+            print("  把 MiniCPM-V 4.7-1B GGUF 放到 "
                   f"{_vlm_dir() / 'models'}（或设置 KITCHEN_VLM_MODEL/MMPROJ）",
                   file=sys.stderr)
         if missing_bin:
@@ -557,7 +557,7 @@ def cmd_logs(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="dev 本机 VLM 生命周期（MiniCPM-V 4.6 + llama.cpp）")
+    ap = argparse.ArgumentParser(description="dev 本机 VLM 生命周期（MiniCPM-V 4.7-1B + llama.cpp）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="检查 llama-server 与 GGUF 模型是否就绪")
     p.add_argument("--check", action="store_true", help="只检查（当前实现即为只检查）")

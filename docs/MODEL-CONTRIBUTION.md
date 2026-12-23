@@ -4,7 +4,7 @@
 
 | 能力 | 模型/实现 | 运行位置 | 输出驱动了什么 | 可复算证据 |
 |---|---|---|---|---|
-| 灶台/水槽异常判定 | **MiniCPM-V 4.6 Q4**（本地 llama.cpp，可选 LAN 模式） | Mac mini 局域网 | 结构化判定 → 状态机 → 屏幕/语音/推送/证据链 | `data/lan_local_vlm_board.json`（真实厨房帧，chain ok；有结构化漂移，见 EVAL） |
+| 灶台/水槽异常判定 | **MiniCPM-V 4.7-1B Q4**（dev 默认/可选 LAN 模式；早期 4.6 真机证据见下方说明） | Mac mini 局域网 | 结构化判定 → 状态机 → 屏幕/语音/推送/证据链 | `data/lan_local_vlm_board.json`（4.6 真实厨房帧历史证据，chain ok；有结构化漂移，见 EVAL） |
 | 同上（qa 默认低延迟） | **MiniCPM-V-4.7-1B**（官方 MAP API） | 云端 | 3 目标同帧判定 → 状态机/事件 | `data/map_latency.json`：3/3，p50 1.29s、max 1.62s |
 | 实时问答/边做边问 | **MiniCPM-o 4.5 Realtime**（MAP）或 **MiniCPM-o 4.5 GGUF**（dev 本机 llama.cpp-omni） | 板端进程内 WebSocket / Mac 本地 | 语音问答 → 屏幕对话卡/语音播报 → 回烹饪页 | `docs/EVAL.md` Omni 实测；`./misc_service/dev.sh mimic check --services` |
 | 食材识别（灶台私厨） | **MiniCPM-V**（本地 :8081 或 MAP） | Mac/云端 | 识别结果 → 统一食材池 → 用户确认 → 本地菜谱检索推荐 | `docs/EVAL.md`；`tests/eval_ingredients.py` |
@@ -16,11 +16,11 @@
 
 ## 本地模型贡献的三个硬事实
 
-1. **真机闭环**：板端真实相机帧经局域网发给本地 MiniCPM-V 4.6，返回结构化判定并落 SHA-256 事件链
+1. **真机闭环（4.6 历史证据）**：板端真实相机帧经局域网发给本地 MiniCPM-V 4.6，返回结构化判定并落 SHA-256 事件链
    （`data/board_p0_p1_evidence.json`；真实厨房帧 2 目标链 ok；偶发结构化漂移；单次约 8.48s 为早前单样本）。
 2. **本地 Omni 可复现**：dev 全 mimic 下 VLM / SenseVoice+VoxCPM2 / MiniCPM-o 三服务全部本机模型，
    `./misc_service/dev.sh mimic check --services` 全 PASS，无云凭据。
-3. **不夸大边界**：板端内存 447MB 放不下 MiniCPM-V 4.6，因此 qa 默认 MAP API；本地模型模式是显式可切换的
+3. **不夸大边界**：板端内存 447MB 放不下 MiniCPM-V 4.7-1B/4.6，因此 qa 默认 MAP API；本地模型模式是显式可切换的
    “本地优先/隐私/离线替代”路径，不能写成“板上本地跑大模型”。
 
 ## 评委复现命令
@@ -32,5 +32,5 @@ python3 scripts/golden_path_demo.py
 ./misc_service/dev.sh mimic check --services
 # 真板（可选）LAN 本地 MiniCPM-V：
 python3 scripts/lan_local_vlm.py serve --port 18081
-ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_6-Q4_K_M.gguf python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
+ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_7-1B-Q4_K_M.gguf python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
 ```

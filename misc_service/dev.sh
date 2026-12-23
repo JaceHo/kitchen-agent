@@ -3,7 +3,7 @@
 #
 # 只服务 Mac 本地 dev（KITCHEN_ENV=dev）；qa/prod 一律拒绝。
 # 服务：
-#   vlm    MiniCPM-V 4.6（llama-server）        端口 8081
+#   vlm    MiniCPM-V 4.7-1B（llama-server）   端口 8081
 #   voice  SenseVoice(ASR) + VoxCPM2(TTS)      端口 8095
 #   omni   MiniCPM-o 4.5（llama-omni-server）  端口 19080
 #
@@ -35,7 +35,7 @@ usage() {
   misc_service/dev.sh list
 
 仅支持 KITCHEN_ENV=dev；qa/prod 返回码 2。
-  vlm  : MiniCPM-V 4.6 本机 llama-server（:8081）
+  vlm  : MiniCPM-V 4.7-1B 本机 llama-server（:8081）
   voice: SenseVoice ASR + VoxCPM2 TTS（:8095）
   omni : MiniCPM-o 4.5 本机 llama-omni-server（:19080，smoke 验证 omni_init）
   mimic: 全 mimic 环境：强制三模型都走本机 + 虚拟麦克风/扬声器/相机/手机 + 无云端

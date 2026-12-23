@@ -27,7 +27,7 @@ from . import interaction, recipe_qa, settings, social, voice_attention
 from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
-DEFAULT_MODEL = "MiniCPM-V-4_6-Q4_K_M.gguf"
+DEFAULT_MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
 
 # 背景污染防护（2026-12-20 真机：摄像头拍到旁边显示器，MiniCPM-V 把
 # 「何岩峙/newtrend/aiserv」三个桌面图标当成食材吐出）。两段提示都加同一句
@@ -209,8 +209,19 @@ def recognize_ingredients(
                 # 单点收口：所有调用方（板端 UI / 语音 / 评测）都过白名单，
                 # 非食材串（显示器图标/桌面文字）不进库存、不进推荐、不进 UI。
                 clean = _known_ingredients(clean)
-                return {"ingredients": clean,
-                        "notes": str(d.get("notes", ""))}
+                # 输出统一为中文标准名（4.7-1B 会吐 tomatoes/煎蛋 等别名；
+                # 推荐匹配本就按 _norm 归一，这里让板端 UI/评测也直接看到标准名）。
+                canonical: list[str] = []
+                for x in clean:
+                    n = _norm(x)
+                    if n and n not in canonical:
+                        canonical.append(n)
+                clean = canonical
+                if clean or not items:
+                    return {"ingredients": clean,
+                            "notes": str(d.get("notes", ""))}
+                # 4.7-1B 实测：首答带「土豆块/煎蛋」等修饰会被白名单整项过滤；
+                # 此时不能假装“0 食材成功”，走严格短提示重试一次。
             last_raw = text[:200]
     return {"ingredients": [], "notes": "解析失败", "_raw": last_raw}
 
@@ -588,8 +599,10 @@ INGREDIENT_ALIASES = {
 "egg": "鸡蛋", "eggs": "鸡蛋",
 "potato": "土豆", "potatoes": "土豆",
 "carrot": "胡萝卜", "carrots": "胡萝卜",
-"onion": "洋葱", "beef": "牛肉", "chicken": "鸡肉",
+"onion": "洋葱", "onions": "洋葱", "beef": "牛肉", "chicken": "鸡肉",
 "shrimp": "虾", "tofu": "豆腐", "rice": "米饭",
+# 4.7-1B 实测会吐「煎蛋/荷包蛋」等做法名：归一到鸡蛋，避免白名单整项丢弃
+"煎蛋": "鸡蛋", "荷包蛋": "鸡蛋", "炒蛋": "鸡蛋", "蒸蛋": "鸡蛋",
     # 常见别名：同一食材的菜场/口语叫法，避免「青椒/尖椒」「鸡爪/凤爪」互相漏配
     "凤爪": "鸡爪", "鸡脯肉": "鸡胸肉",
     "花蛤": "蛤蜊", "梅花肉": "前腿肉", "卷心菜": "包菜",
@@ -684,9 +697,11 @@ def _ingredient_whitelist() -> set[str]:
 def _known_ingredients(items) -> list[str]:
     """只保留白名单内的食材（归一化后比较），非食材串直接丢弃。
 
-    兼容模型常带的修饰：`鸡蛋（煎蛋）`→`鸡蛋`、`番茄/西红柿`→取首个命中的词。
+    兼容模型常带的修饰：`鸡蛋（煎蛋）`→`鸡蛋`、`土豆(切块)`→`土豆`、
+    `土豆块`→`土豆`、`番茄/西红柿`→取首个命中的词。
     """
     wl = _ingredient_whitelist()
+    cut_suffixes = ("块", "片", "丝", "丁", "条", "末", "粒", "泥", "段", "圈", "碎")
     out: list[str] = []
     for raw in items:
         if raw is None:
@@ -702,6 +717,17 @@ def _known_ingredients(items) -> list[str]:
         if base and _norm(base) in wl:
             out.append(base)
             continue
+        # 去刀工修饰：「土豆块」「西红柿片」「洋葱丝」→ 标准食材名
+        stem = base
+        for suffix in cut_suffixes:
+            if stem.endswith(suffix):
+                cand = stem[:-len(suffix)].strip()
+                if cand and _norm(cand) in wl:
+                    out.append(cand)
+                    stem = ""
+                break
+        if not stem:
+            continue
         # 并列写法：「番茄/西红柿」「葱/蒜」
         for part in text.replace("、", "/").split("/"):
             part = part.strip()
@@ -709,6 +735,7 @@ def _known_ingredients(items) -> list[str]:
                 out.append(part)
                 break
     return out
+
 # 权威标签表（单一真源）：fetch_recipes 生成与 validate_recipes 校验共用，
 # 防两侧白名单漂移（探针 P1 修：13 道存量标签在旧白名单外，根因即双侧各存一份）。
 # 「家常菜」等一律规范为下列同义标准词。
