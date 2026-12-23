@@ -1,6 +1,6 @@
-# 提交速查一页纸（R7 · 申请问卷可直接粘贴）
+# 提交速查一页纸（R8 · 申请问卷可直接粘贴）
 
-> 2026-12-22 版（品牌更新为 灶灵 ZaoLing）；硬数字统一见 `docs/METRICS.md`（由 `scripts/metrics_report.py` 现场复算生成），`scripts/coverage_report.py` 可复算菜谱覆盖。
+> 2026-12-23 版（品牌更新为 灶灵 ZaoLing）；硬数字统一见 `docs/METRICS.md`（由 `scripts/metrics_report.py` 现场复算生成），`scripts/coverage_report.py` 可复算菜谱覆盖。
 
 ## 项目名称
 **灶灵 ZaoLing —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶**
@@ -22,8 +22,8 @@
 每条 Event 落盘含 `source|verdict|confidence|score|actions|evidence|SHA-256链`（`kitchen/events.py`），无人工环节。
 
 ## 三个硬数字
-- 全量测试收集/通过数以 `docs/METRICS.md`（`pytest --collect-only -q` 现场解析）为准；**163 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道（`scripts/coverage_report.py`）；
-- **4–12s/帧** 本机 llama.cpp 单帧推理（≤800px）；板上 MAP 实测 p50 1.29s / max 1.62s（3/3）；局域网本地 MiniCPM-V 单样本 8.48s；据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
+- 全量测试收集/通过数以 `docs/METRICS.md`（`pytest --collect-only -q` 现场解析）为准；**163 道真实菜谱**（UGC 结构化+策展，非模型随机生成），常见食材池 82/82 覆盖（ratio 1.0）、高频 20 样全 ≥2 道（`scripts/coverage_report.py`）；带计时菜谱 17 道、0 越界；
+- **本机 VLM 延迟**：4.7-1B 冷启首图 3.47s，热态夹具 0.44–0.62s（2026-12-23 冒烟）；4.6 历史基线 4–12s/帧；板上 MAP 实测 p50 1.29s / max 1.62s（3/3）；局域网本地 MiniCPM-V 4.6 历史单样本 8.48s；据此否决连续盘点与生成式菜谱（实测证据 `EVAL.md`）。
 
 ## 撞车结论（2026-12-18 终扫）
 「厨房/灶台监控」在 B站/小红书/GitHub/公开网页 **0 命中**；Discord `#showcase` 为盲区待人工复核（`COLLISION-SCAN-2026-12-18.md`）。与最强竞品差异见 `COMPETITION.md`。
@@ -39,10 +39,14 @@ python3 scripts/review_packet.py --live --strict   # 硬闸 + PENDING 清零（�
 ## 隐私口径（精确版）
 本地状态机闭环；视觉语义理解仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅限：① 推理帧 ② 结构化事件（类型/时间/SHA-256 哈希）；**非连续录像、只在判定时刻抓单帧**。
 
-## 投稿提交后（GitHub 开公开）
-- 当前 GitHub 镜像 `JaceHo/kitchen-agent`（远端仓库名暂沿用旧名）为 **private**（提交前保护）；
-- 投稿问卷/作品正式提交完成后改为 public：
+## GitHub 状态与核验（已于 2026-12-23 设为 public）
+- 公开仓库：`JaceHo/kitchen-agent`（仓库名沿用旧名；默认分支 `main`；MIT 许可 `LICENSE`）；
+- 公开后用无 Cookie 请求核验：
 ```bash
-gh repo edit JaceHo/kitchen-agent --visibility public --accept-visibility-change-consequences
+curl -sI https://github.com/JaceHo/kitchen-agent | head -1
+curl -sI https://raw.githubusercontent.com/JaceHo/kitchen-agent/main/README.md | head -1
 ```
-- 改公开后用无 Cookie 请求核验 `https://github.com/JaceHo/kitchen-agent` 与 `raw.githubusercontent.com` README/LICENSE 可匿名访问。
+- 若需回退私有（仅在误公开/安全事件时）：
+```bash
+gh repo edit JaceHo/kitchen-agent --visibility private --accept-visibility-change-consequences
+```

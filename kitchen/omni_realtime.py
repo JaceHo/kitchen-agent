@@ -781,6 +781,7 @@ def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[
             from . import omni_aec
             omni_aec.apply_lock_window_fix(
                 app_dir / "device" / "o5_vendor" / "subband_aec.py", app_dir)
+            omni_aec.apply_audio_io_low_latency_fix(audio_file, app_dir)
         except Exception:  # noqa: BLE001 — 修补失败安全回退官方实现
             pass
         from device.o5_vendor.audio_io import AudioIO  # type: ignore
@@ -1370,7 +1371,7 @@ class RealtimeEngine:
             self._drop_until_listen = True
             self._text_buf = ""
             # 在停播前取快照：停播后 AudioIO 的 duck 窗口关闭，近端探针不再收到小块。
-            snapshot = ring.snapshot(onset, time.monotonic()) if ring is not None else b""
+            snapshot = ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5) if ring is not None else b""
             self._emit("interrupted", {"reason": "voice"})
             # 立刻停播并重建一个新的扬声器通道（旧队列/设备缓冲一并丢掉）。
             await asyncio.to_thread(player.interrupt)
@@ -1545,7 +1546,9 @@ class RealtimeEngine:
                     def _on_live(pre, post, deep=False, _vad=vad, _ring=ring,
                                  _player=player, _units=units):
                         now = time.monotonic()
-                        _ring.append(now, post)
+                        # 重放用 post-AEC/pre-duck：post 在播放期被 duck 到 0.2，
+                        # 重放给 MAP 会小 14dB，ASR 容易听错/听不到。
+                        _ring.append(now, pre)
                         playing = _player.playing()
                         if playing and not _aec_ready(now):
                             # AEC 未锁定/未收敛时板端回声就是原始满幅麦克风信号，

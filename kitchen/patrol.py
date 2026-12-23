@@ -207,6 +207,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     verdict_cache: dict = {}
     local_cache: dict = {}
     vlm_calls = 0
+    local_probe_calls = 0
+    local_probe_available = 0
     for target in targets:
         tid, label = _target_meta(target)
         if tid:
@@ -215,12 +217,15 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         captured_frame = None
         frame_key = None
         prefilter_reuse = None
+        prefilter_forced = None
         try:
             frame = capture_fn(target)
             captured_frame = frame
             frame_key = _frame_cache_key(frame)
             if prefilter is not None:
                 prefilter_reuse = prefilter.lookup(tid or label, frame)
+                if prefilter_reuse is None:
+                    prefilter_forced = getattr(prefilter, "last_forced", None)
             if prefilter_reuse is not None:
                 v = prefilter_reuse
             else:
@@ -265,6 +270,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 预筛复用旧判定时不再重跑本地探针（省 NPU，旧判定已带 local_cv）。
         if (prefilter_reuse is None and tid == "person"
                 and local_probe_fn is not None and frame is not None):
+            local_probe_calls += 1
             try:
                 lkey = frame_key
                 if lkey is not None and lkey in local_cache:
@@ -277,6 +283,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 if cleaned is not None:
                     v["local_cv"] = cleaned
                     if cleaned.get("available"):
+                        local_probe_available += 1
                         local_present = cleaned["person_present"]
                         vlm_present = v.get("person_present")
                         unknown_vlm = (
@@ -299,6 +306,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         v["target_label"] = label
         v["target_id"] = tid
         v["position"] = "kitchen"
+        if isinstance(prefilter_forced, dict) and prefilter_forced.get("forced_reason"):
+            v["_prefilter"] = {"reused": False, **prefilter_forced}
         verdicts.append(v)
         # 脏 hazards（字符串条目、非 dict）容错（探针 O1）：不让一条畸形判定
         # 打崩整轮巡检（否则本轮报告与状态机更新全部丢失）
@@ -336,10 +345,37 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                    verdict=v, evidence=str(frame))
         ev.actions = run(ev, sinks)
         _append_quiet(log_path, ev)
+    _person_sources: dict[str, int] = {}
+    for _v in verdicts:
+        _src = _v.get("person_present_source")
+        if isinstance(_src, str) and _src:
+            _person_sources[_src] = _person_sources.get(_src, 0) + 1
+    _pf_reused = sum(1 for _v in verdicts
+                     if isinstance(_v.get("_prefilter"), dict)
+                     and _v["_prefilter"].get("reused"))
+    _pf_forced = sum(1 for _v in verdicts
+                     if isinstance(_v.get("_prefilter"), dict)
+                     and _v["_prefilter"].get("forced_reason") == "max_age")
+    if isinstance(audio_events, dict):
+        _audio_n = 1
+    elif isinstance(audio_events, (list, tuple)):
+        _audio_n = len(audio_events)
+    else:
+        _audio_n = 0
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts,
               "vlm_calls": vlm_calls,
+              "model_contrib": {
+                  "vision": {"calls": vlm_calls,
+                             "prefilter_reused_targets": _pf_reused,
+                             "prefilter_forced_max_age": _pf_forced},
+                  "local_cv": {"probe_calls": local_probe_calls,
+                               "available": local_probe_available,
+                               "person_present_sources": _person_sources},
+                  "audio": {"provided": audio_events is not None,
+                            "events": _audio_n},
+              },
               "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
     if prefilter is not None:
         report["prefilter"] = prefilter.summary()

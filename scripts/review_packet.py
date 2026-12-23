@@ -180,9 +180,22 @@ def _pending_items(root: Path) -> list[str]:
         n_tbd = eval_p.read_text(encoding="utf-8").count("待填")
         if n_tbd:
             pending.append(f"`docs/EVAL.md` 仍有 {n_tbd} 处「待填」")
-    vids = list((root / "docs").glob("*.mp4")) + list((root / "docs").glob("**/*.mp4"))
-    if not vids:
-        pending.append("演示视频文件（≤3 分钟，必须含板端实拍画面与判定的动作落地）")
+    docs_vids = list((root / "docs").glob("*.mp4")) + list((root / "docs").glob("**/*.mp4"))
+    video_dir = root / "video"
+    all_vids = list(video_dir.glob("*.mp4")) if video_dir.exists() else []
+    # 分镜草稿不算真板实拍成片；必须存在非 draft 的成片文件（或 docs/ 下视频）。
+    final_vids = list(docs_vids) + [
+        p for p in all_vids if "draft" not in p.name.lower() and "animatic" not in p.name.lower()
+    ]
+    if not final_vids:
+        draft = next((p for p in all_vids if "draft" in p.name.lower()
+                      or "animatic" in p.name.lower()), None)
+        if draft is not None:
+            pending.append(
+                "演示视频（真板实拍成片，≤3 分钟，必须含板端实拍画面与判定的动作落地；"
+                f"已有分镜草稿 `{draft.relative_to(root)}`，需替换真拍镜头后导出成片）")
+        else:
+            pending.append("演示视频文件（≤3 分钟，必须含板端实拍画面与判定的动作落地）")
     return pending
 
 

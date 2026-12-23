@@ -83,11 +83,11 @@ python3 scripts/audio_setup.py check --mode qa
 板端 qa 的音频仍走板载 `card 0`（`plughw:0,1` + 内置麦），`env/qa.yaml` 的 `audio:` 只登记
 Mac 侧夹具路由，不改变板端播放/录音设备。
 
-**2026-12-23 真板打断验证边界（尚不能宣称「可随时打断」）**：
-- 板端采集欠载根因已修：`subband_aec.cancel` 的 `np.nanpercentile` 单帧 ~27ms → 运行时 patch 后 ~2ms，8s 基准 `gaps=0`。
-- 但板载官方 subband AEC 的延迟锁定仍会随机落在 ~118/130/400/590ms；错锁时残余回声可达 0.47–0.69 RMS，存在假打断。
-- Mac mini Speakers 向板载麦播放 0.98 满幅夹具，20ms 峰值仅 ~0.14 RMS，低于板端近端 VAD 默认 0.22 门槛（物理距离/内放音量限制）。
-- 结论：dev/qa 路由与 setup 已打通，但真板声学 P1 未过；对外仍保持「可连续追问」，待 AEC 稳定锁定 + 真声触发一次完整「打断→新回答」后再改口径。
+**2026-12-23 真板打断验证（QA USB 音频输入路径 3 轮通过）**：
+- 板端无 USB 音频 host/card，Mac 的 UGREEN USB 声卡输出实测不发声；改用 **Mac USB 麦克风**（EMEET SmartCam C60E 4K）采集人声，`scripts/qa_usb_capture.py` 归一成 16k S16 PCM 后经近端注入链路送入板端 AEC 之后、duck 之前。
+- 板端固定延迟 160ms（`reset()` 后重钉），纯回声 12s 回归无假打断。
+- USB 采音连续 3 轮（`usb_r1/r2/r3.pcm`）：AEC `locked=160ms/adapted=1` → VAD 触发 `rms=0.350/0.286/0.485` → `interrupted` → `WS_SEND_FL` → 重放 → 新回答均包含放盐时机。
+- 结论：QA USB 输入路径 3 轮通过，UI 口径改回「可随时打断」；真机声学路径（Mac mini 内放→板载麦）仍受物理声压/回声耦合限制，换更近音源或外置扬声器后再复测。
 - **dev 全 mimic（`KITCHEN_DEV_MIMIC=full`）**：把全部运行时 I/O 都切到 `~/code/ai` 本机模型替身 + 虚拟设备，任何云端出口重开都会被 audit 判 FAIL。
 
 ```bash

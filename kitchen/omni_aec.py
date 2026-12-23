@@ -73,7 +73,78 @@ _NEW_PCT_BLOCK = """        if far_active and self._ghist_n >= 8 and (self._ghis
             ok = np.isfinite(q) & (q > 0)
             self._G[ok] = q[ok]
             self._g_seen |= ok"""
+_OLD_APLAY_BLOCK = """            self._proc = subprocess.Popen(
+                ["aplay", "-q", "-D", "plughw:0,1", "-r", str(target),
+                 "-f", "S16_LE", "-c", "1"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)"""
+_NEW_APLAY_BLOCK = """            self._proc = subprocess.Popen(
+                ["aplay", "-q", "-D", "plughw:0,1",
+                 "-B", "120000", "-F", "30000",
+                 "-r", str(target), "-f", "S16_LE", "-c", "1"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)"""
 _MARKER = "_kitchen_lock_window_fixed"
+_AUDIO_MARKER = "_kitchen_low_latency_fixed"
+
+
+def audio_low_latency_enabled() -> bool:
+    raw = str(os.environ.get("KITCHEN_OMNI_AUDIO_LOW_LATENCY", "1")).strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def patch_audio_io_source(source: str) -> str | None:
+    """给板端 aplay 子进程加低延迟 ALSA 缓冲，稳定 far/near 声学延迟。"""
+    if _NEW_APLAY_BLOCK in source:
+        return source
+    if _OLD_APLAY_BLOCK not in source:
+        return None
+    return source.replace(_OLD_APLAY_BLOCK, _NEW_APLAY_BLOCK, 1)
+
+
+def apply_audio_io_low_latency_fix(audio_file: Path, app_dir: Path) -> bool:
+    """在导入 AudioIO 之前以低延迟 aplay 版本替换模块（幂等；不改磁盘文件）。
+
+    真板实测（2026-12-23）：默认 ALSA 缓冲下 far push→麦克风回声约 540ms，
+    且随播放队列波动；加 `-B 120000 -F 30000` 后约 160ms，错锁 118/130/400/590
+    的周期峰大幅减少。
+    """
+    if not audio_low_latency_enabled():
+        return False
+    try:
+        path = Path(audio_file).resolve()
+        root = Path(app_dir).resolve()
+        rel = path.relative_to(root)
+        module_name = ".".join(rel.with_suffix("").parts)
+        package_name = ".".join(rel.parts[:-1])
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        existing = sys.modules.get(module_name)
+        if existing is not None and getattr(existing, _AUDIO_MARKER, False):
+            return True
+        source = path.read_text(encoding="utf-8")
+        patched = patch_audio_io_source(source)
+        if patched is None:
+            log.warning("未识别的官方 audio_io 版本，跳过 aplay 低延迟修补：%s", path)
+            return False
+        parent = importlib.import_module(package_name)
+        spec = importlib.util.spec_from_file_location(module_name, str(path))
+        if spec is None:
+            return False
+        mod = importlib.util.module_from_spec(spec)
+        mod.__package__ = package_name
+        mod.__file__ = str(path)
+        exec(compile(patched, str(path), "exec"), mod.__dict__)  # noqa: S102
+        setattr(mod, _AUDIO_MARKER, True)
+        sys.modules[module_name] = mod
+        setattr(parent, rel.parts[-1][:-3], mod)
+        log.info("已应用 aplay 低延迟缓冲修补（-B 120000 -F 30000）：%s", module_name)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("aplay 低延迟修补失败（继续用官方实现）：%s: %s",
+                    type(e).__name__, e)
+        return False
 
 
 def aec_fix_enabled() -> bool:
@@ -91,6 +162,31 @@ def patch_subband_source(source: str) -> str | None:
         source = source.replace(_OLD_RESYNC_BLOCK, _NEW_RESYNC_BLOCK, 1)
     if _OLD_PCT_BLOCK in source:
         source = source.replace(_OLD_PCT_BLOCK, _NEW_PCT_BLOCK, 1)
+    fixed_anchor = """        self._jump = []                              # 锁定后大跳变投票缓存
+
+        # STFT 流式状态"""
+    if fixed_anchor in source and "KITCHEN_OMNI_AEC_FIXED_DELAY_MS" not in source:
+        source = source.replace(fixed_anchor, """        self._jump = []                              # 锁定后大跳变投票缓存
+        import os as _os
+        _fixed_ms = float(_os.environ.get("KITCHEN_OMNI_AEC_FIXED_DELAY_MS", "0") or 0)
+        self._fixed_delay_samples = int(round(sr * _fixed_ms / 1000.0)) if _fixed_ms > 0 else 0
+        if self._fixed_delay_samples > 0:
+            self._locked = True
+            self._delay = self._fixed_delay_samples
+            self._next_recheck = 10 ** 12
+            log.info("[sub] 固定声学延迟 %.0fms（跳过动态重估）", _fixed_ms)
+        # STFT 流式状态""", 1)
+    lock_anchor = """    def _maybe_lock(self) -> None:
+        near_end = self._near_n"""
+    if lock_anchor in source and "_fixed_delay_samples" in source and \
+            "if getattr(self, \"_fixed_delay_samples\", 0) > 0:" not in source:
+        source = source.replace(lock_anchor, """    def _maybe_lock(self) -> None:
+        if getattr(self, "_fixed_delay_samples", 0) > 0:
+            # reset() 会把 _locked 清掉（start_mic 调 reset），固定延迟每帧重新钉住。
+            self._locked = True
+            self._delay = self._fixed_delay_samples
+            return
+        near_end = self._near_n""", 1)
     if _NEW_TIP_LINE not in source:
         return None
     return source

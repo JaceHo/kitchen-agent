@@ -5,6 +5,8 @@
 「这一帧要不要进 VLM」，不决定最终风险结论：
 - 首帧 / 读帧失败 / 上一判定 unknown → 必分析（fail-open，不拿省调用换漏检）；
 - 画面静止 → 复用上一轮判定，状态机仍按真实时间推进（灶热衰减、宽限升级不变）；
+- 复用有上限（默认 max_reuse_sec=60s）：即使画面静止，到期也必须重新分析，
+  避免慢沸腾/蒸汽/小火焰长期低于 16×16 阈值时复用旧 normal 判定；
 - 画面变化（人进出、火点开/关）→ 必须重新分析。
 
 `kitchen/prefilter.py::call_budget` 仍保留原口径，给 EVAL 写可复算降本读数。
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import io
 import math
+import time
 from pathlib import Path
 
 
@@ -86,7 +89,8 @@ class PrefilterState:
     不修改传入的 cached verdict；调用方拿到的是浅拷贝。
     """
 
-    def __init__(self, threshold: float = 6.0, enabled: bool = True, size: int = 16):
+    def __init__(self, threshold: float = 6.0, enabled: bool = True, size: int = 16,
+                 max_reuse_sec: float = 60.0, clock=None):
         try:
             th = float(threshold)
         except (TypeError, ValueError, OverflowError):
@@ -94,11 +98,21 @@ class PrefilterState:
         self.threshold = th if math.isfinite(th) and th >= 0 else 6.0
         self.enabled = bool(enabled)
         self.size = max(4, int(size))
+        try:
+            mr = float(max_reuse_sec)
+        except (TypeError, ValueError, OverflowError):
+            mr = 60.0
+        self.max_reuse_sec = mr if math.isfinite(mr) and mr >= 0 else 60.0
+        self.enabled = bool(enabled)
+        self._clock = clock or time.monotonic
         self._sigs: dict[str, bytes] = {}
         self._verdicts: dict[str, dict] = {}
+        self._saved_at: dict[str, float] = {}
         self._total = 0
         self._analyzed = 0
         self._skipped = 0
+        self._forced_max_age = 0
+        self.last_forced: dict | None = None
 
     def _is_unknown(self, v: dict) -> bool:
         if v.get("_error"):
@@ -110,6 +124,7 @@ class PrefilterState:
 
     def lookup(self, key: str, frame) -> dict | None:
         """决定本轮是否复用；复用返回带 _prefilter 标注的旧判定副本。"""
+        self.last_forced = None
         if not self.enabled:
             return None
         self._total += 1
@@ -125,12 +140,27 @@ class PrefilterState:
                 and not self._is_unknown(prev_v)):
             diff = signature_diff(prev, cur)
             if math.isfinite(diff) and diff < self.threshold:
+                now = float(self._clock())
+                saved = float(self._saved_at.get(key, now))
+                age = max(0.0, now - saved)
+                if age >= self.max_reuse_sec:
+                    # 静止画面也不能无限复用旧判定：到期强制重新看一次。
+                    self._forced_max_age += 1
+                    self.last_forced = {
+                        "forced_reason": "max_age",
+                        "age_s": round(age, 3),
+                        "max_reuse_sec": self.max_reuse_sec,
+                    }
+                    self._analyzed += 1
+                    return None
                 self._skipped += 1
                 v = dict(prev_v)
                 v["_prefilter"] = {
                     "reused": True,
                     "diff": round(float(diff), 3),
                     "threshold": self.threshold,
+                    "age_s": round(age, 3),
+                    "max_reuse_sec": self.max_reuse_sec,
                 }
                 return v
         self._analyzed += 1
@@ -140,13 +170,16 @@ class PrefilterState:
         if not self.enabled or not isinstance(verdict, dict):
             return
         self._verdicts[key] = dict(verdict)
+        self._saved_at[key] = float(self._clock())
 
     def summary(self) -> dict:
         return {
             "enabled": self.enabled,
             "threshold": self.threshold,
+            "max_reuse_sec": self.max_reuse_sec,
             **call_budget(self._total, self._analyzed),
             "skipped_dynamic": self._skipped,
+            "forced_max_age": self._forced_max_age,
         }
 
 

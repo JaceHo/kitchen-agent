@@ -9,9 +9,9 @@
 
 | 材料 | 要求 | 现状 |
 |---|---|---|
-| 演示视频 | ≤3min，真实场景完整闭环 | 分镜见 `DEMO-SCRIPT.md`，D11–D12 拍 |
+| 演示视频 | ≤3min，真实场景完整闭环 | 分镜见 `DEMO-SCRIPT.md`（170s 版）；当前有 `video/zaoling_demo_animatic_draft.mp4` 分镜草稿，**真板实拍成片待补/剪辑** |
 | 项目说明 | 场景/用户/问题/闭环/创新点 | `PROJECT.md` |
-| 开源仓库 | 提示词+Skill+配置+日志样本 | 本仓（D12 前对外发布） |
+| 开源仓库 | 提示词+Skill+配置+日志样本 | **已公开**：<https://github.com/JaceHo/kitchen-agent>（main；MIT） |
 | 事件日志 | 画面+判断+处置三件套 | `kitchen/events.py` 自动落盘（SHA-256 哈希链） |
 | 真机评测 | 识别链路实测数字 | `docs/EVAL.md`（3 图小样本 + 已知限制） |
 

@@ -1368,8 +1368,19 @@ class KitchenUI:
             self._render_recipe(c, image, w, h)
         else:
             self._render_patrol(c, image, w, h)
+        # 全局安全告警条：后台巡检在烹饪页/实时问答/复盘页发现的告警
+        # 不能被当前页面吞掉（巡检页自身已有同位置告警条，不重复画）。
+        if self.alert and (self.page != "patrol" or self.omni_state):
+            self._draw_global_alert(c, image, w, h)
         self._draw_feedback_border(c, image, w, h)
         self._disp.show(c)
+
+    def _draw_global_alert(self, c, image, w: int, h: int) -> None:
+        band_y = h - 138
+        c.draw_rect(16, band_y, w - 32, 34, self._color(image, DANGER), thickness=-1)
+        c.draw_string(24, band_y + 5, str(self.alert)[:36],
+                      self._color(image, FG), scale=0.66)
+
 
     def _render_omni(self, c, image, w, h):
         """MiniCPM-o 实时问答态：与烹饪/巡检共用主从几何（左侧 368×276 实时台面，
@@ -1404,7 +1415,7 @@ class KitchenUI:
             self._draw_text(c, image, right_x + 12, body_y, reply, FG,
                             scale=sc, max_chars=mc, max_lines=ml, line_h=lh)
         else:
-            hint = ("直接说话，可连续追问；\n可问：这一步怎么做？火候怎么判断？"
+            hint = ("直接说话，可随时打断；\n可问：这一步怎么做？火候怎么判断？"
                     if self.omni_state == "active"
                     else "正在连接 AI，稍等几秒…")
             body_y = top + 38
@@ -1416,7 +1427,7 @@ class KitchenUI:
 
         tip = ("正在连接 AI，准备好后直接说话即可"
                if self.omni_state == "connecting"
-               else "直接说话，可连续追问 · 例：火候怎么判断？")
+               else "直接说话，可随时打断 · 例：火候怎么判断？")
         c.draw_string(16, band_y + 5, tip, self._color(image, MUTED), scale=0.64)
         rects = self.button_rects()
         self._draw_button(c, image, "omni_stop", rects["omni_stop"],
@@ -2013,7 +2024,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 visual_risk_verify_fn: Callable[[str, dict], dict] | None = None,
                 visual_verify_async: bool = True,
                 step_verify_min_interval: float = 45.0,
-                harness_enabled: bool = True) -> dict:
+                harness_enabled: bool = True,
+                background_patrol: bool = True) -> dict:
     """前台交互主循环（巡检页 + 烹饪页；统一食材池 + 用户确认 + 按压反馈）。
 
     烹饪页统一食材池闭环（本轮新增，替代旧的「扫完直接推荐 + 弱盘点询问态」）：
@@ -2224,6 +2236,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             voice_out_q.put((text, resolved))
 
     ui.voice_out = _speak
+    deferred_patrol_voice: list[str] = []
+
+    def _flush_deferred_patrol_voice() -> None:
+        """Omni/录音结束后补播后台巡检期间暂存的告警语音。"""
+        if not deferred_patrol_voice or ui.omni_state or ui.voice_state:
+            return
+        pending = list(deferred_patrol_voice)
+        deferred_patrol_voice.clear()
+        for msg in pending:
+            _speak(msg, mode="patrol")
 
     # P1 轻量关系索引：仅显式「类似的 / 食材替代」口令使用；普通换菜/初始推荐不变
     rel_index = relation_index.RelationIndex()
@@ -5072,6 +5094,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _drain_visual_verify_results()
         _drain_voice_queue()
         _drain_omni_events()
+        _flush_deferred_patrol_voice()
         if handoff_req["app"]:
             ui.render()
             if snapshot_path:
@@ -5161,7 +5184,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _user_activity("patrol_alert" if job["alerts"] else "patrol_risk")
                 if job["alerts"]:
                     ui.alert_sink(job["alerts"][-1])
-                ui.set_status("待机")
+                if ui.page == "patrol":
+                    ui.set_status("待机")
                 # 声光电屏反馈：只在风险等级跃变到 warn/danger/unknown 时触发，
                 # 避免持续 danger 每轮重复闪灯/响铃造成告警轰炸。
                 _risk_fb_meta = None
@@ -5192,6 +5216,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                     "detail": details, "mode": job.get("spawn_mode"),
                                     "prefilter": report.get("prefilter"),
                                     "vlm_calls": report.get("vlm_calls"),
+                                    "model_contrib": report.get("model_contrib"),
                                     "feedback": _risk_fb_meta})
                 # 风险状态变化才触发按需画面复核（首轮 warn/danger 也算安全相关变化）
                 if ((_prev_reported_risk is not None and risk != _prev_reported_risk)
@@ -5208,12 +5233,31 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             next_due = time.time() + max(0.0, interval)
-        if (time.time() >= next_due and ui.page == "patrol"
-                and not ui.omni_state
+        _bg_patrol_page = ui.page != "patrol"
+        _patrol_page_enabled = (
+            ui.page == "patrol"
+            or (background_patrol and (ui.page in ("recipe", "audit") or bool(ui.omni_state))))
+        if (time.time() >= next_due and _patrol_page_enabled
                 and patrol_job["thread"] is None and not just_finished):
-            ui.set_status("巡检中…")
-            ui.render()
+            if not _bg_patrol_page:
+                ui.set_status("巡检中…")
+                ui.render()
             cap.next_round()
+            if _bg_patrol_page:
+                # 烹饪页/Omni/复盘页后台巡检：在主线程复用实时台面帧（同一个相机源），
+                # 不在巡检线程二次开相机/抢帧；抓不到帧就稍后重试，不打断当前页面。
+                try:
+                    _bg_frame = _live_grab()
+                except Exception as e:  # noqa: BLE001
+                    _bg_frame = None
+                    _append_ui_event(ui_log, "patrol_bg_capture_failed",
+                                     error=f"{type(e).__name__}: {e}"[:120])
+                if not _bg_frame:
+                    _append_ui_event(ui_log, "patrol_bg_frame_missing")
+                    next_due = time.time() + min(max(1.0, interval), 5.0)
+                    time.sleep(0.05)
+                    continue
+                cap.frame = _bg_frame
             spawn_mode = state.mode
             spawn_state = replace(state)
             alerts: list[str] = []
@@ -5229,9 +5273,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 wsinks["manual_confirm"] = _queue_alert
             # 巡检告警是安全播报：固定男声，即使巡检返回时用户已切到烹饪页
             if "voice_callout" in wsinks:
-                wsinks["voice_callout"] = interaction.wrap_spoken_sink(
+                _patrol_voice = interaction.wrap_spoken_sink(
                     _pin_voice_mode(wsinks["voice_callout"], "patrol"),
                     ledger, source="patrol_alert", mode="patrol")
+
+                def _defer_patrol_voice_if_busy(msg, _fn=_patrol_voice):
+                    if ui.omni_state or ui.voice_state:
+                        deferred_patrol_voice.append(str(msg))
+                        _append_ui_event(ui_log, "patrol_voice_deferred",
+                                         text=str(msg)[:80])
+                        return True
+                    return _fn(msg)
+
+                wsinks["voice_callout"] = _defer_patrol_voice_if_busy
 
             def _run_patrol(_state=spawn_state, _mode=spawn_mode, _sinks=wsinks):
                 try:

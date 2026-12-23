@@ -293,6 +293,16 @@ def test_engine_barge_in_stops_playback_sends_fl_and_replays_user_speech():
             m.get("type") == "input.append" and not (m.get("input") or {}).get("force_listen")
             and base64.b64decode((m.get("input") or {}).get("audio", "")) != b"\x00" * omni_realtime.MAX_AUDIO
             for m in replay)
+        # 重放必须是 post-AEC/pre-duck 的 pre 块：振幅保持 LOUD（9000），
+        # 不能取 duck 后的 POST_LOUD（2400），否则 MAP 容易识别失败。
+        replay_pcm = b"".join(
+            base64.b64decode((m.get("input") or {}).get("audio", ""))
+            for m in replay
+            if m.get("type") == "input.append"
+            and not (m.get("input") or {}).get("force_listen")
+        )
+        samples = struct.unpack(f"<{len(replay_pcm) // 2}h", replay_pcm)
+        assert samples and max(abs(x) for x in samples) >= 7000
         # 新回答文本到达（旧「先炒鸡蛋」在打断时已清）
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:

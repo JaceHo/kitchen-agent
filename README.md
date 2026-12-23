@@ -4,8 +4,8 @@
 > 项目目录与仓库部署路径：`~/code/zaoling` → `/maixapp/zaoling`（板端 launcher app id 保留 `kitchen_agent`、Python 包保留 `kitchen`、环境变量保留 `KITCHEN_*`，兼容已有启动与配置契约）。
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
-> 当前状态（2026-12-22）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
-> 远端镜像：<https://github.com/JaceHo/kitchen-agent>（远端仓库名暂沿用旧名；**当前 private，投稿提交完成后再设为 public**；Gitee 私有开发仓同步；开源许可见 `LICENSE`）。
+> 当前状态（2026-12-23）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
+> 公开仓库：<https://github.com/JaceHo/kitchen-agent>（远端仓库名沿用旧名，默认分支 `main`；MIT 许可见 `LICENSE`；Gitee 为私有开发镜像）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.7-1B**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 
@@ -29,7 +29,8 @@
 - **away + 灶热 + 无人** = warn（留 30s 折返宽限），超窗升 danger；
 - **home + 灶热 + 无人** = warn，超 60s 未归升 danger；
 - **任何模式 + 「我在这里」** = 确认窗口内降级 safe（人在环路，对齐 Stovyn 的 "I'm here"）；
-- **unknown 不假报 safe**：VLM 失败/解析不了 → 判「判定失败转人工」，不编造正常/危险。
+- **unknown 不假报 safe**：VLM 失败/解析不了 → 判「判定失败转人工」，不编造正常/危险；
+- **切页不脱岗**：烹饪页、复盘页与 Omni 实时问答期间后台巡检继续运行（复用主线程实时台面帧，不二次开相机）；安全告警以全局告警条显示，Omni 活跃时语音告警暂存并在结束后补播。
 
 数据锚点：NFPA 2017–2021 年均，烹饪火灾占住宅火灾 **49%**、死亡 **18%**，其中约 **48%** 与无人看管相关。
 
@@ -81,17 +82,18 @@
 | 语音输入 | 本地 SenseVoiceSmall ONNX | 板端本地 `maix.sensevoice` | 同 qa |
 | 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 持久缓存/本地提示音兜底 | 同 qa |
 | 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 4.5 Realtime + 失败交接 `map_omni_cam2` | 同 qa |
+| 语音问答与打断 | 顺序多轮已真板实测；本地近端 VAD + `force_listen` 停播重放已接入；QA USB 输入路径 3 轮通过 | 同左；**真机内置麦声学打断（外放回声/声压）待复测**（`docs/EVAL.md`） | 同 qa |
 | 本地 CV 旁证 | 夹具/可模拟 | 板端 `yolo11s_pose.mud` 仅报人在场旁证，失败回退云 VLM | 同 qa |
-| 降本预筛 | 16×16 帧差 `PrefilterState` | 同左（静止帧跳过 VLM 调用，复用旧判定，状态机继续按时间推进） | 同 qa |
+| 降本预筛 | 16×16 帧差 `PrefilterState`（默认 `max_reuse_sec=60`，到期强制重判） | 同左（静止帧跳过 VLM 调用，复用旧判定，状态机继续按时间推进） | 同 qa |
 
 ## 目录
 
 | 路径 | 作用 |
 |---|---|
 | `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON（有界重试/unknown 降级） |
-| `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证 → 灶热证据（无证据报 unknown） |
+| `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证接口 → 灶热证据（板端音频分类器尚未接入生产巡检，roadmap；无证据报 unknown） |
 | `kitchen/patrol.py` | 巡检编排 + 状态机集成 + 同帧/跨轮帧差预筛复用 + 本地 YOLO 旁证 |
-| `kitchen/prefilter.py` | 16×16 灰度帧差预筛 + 可复算 `call_budget` 成本账 |
+| `kitchen/prefilter.py` | 16×16 灰度帧差预筛（默认 `max_reuse_sec=60` 到期强制重判）+ 可复算 `call_budget` 成本账 |
 | `kitchen/state.py` | 双模式跨帧状态机（核心机制） |
 | `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
 | `kitchen/board_ui.py` | 松果CAM 640×480 触屏 UI（相机优先主视图 + 窄栏 + 语音/Omni/食材池） |
@@ -122,6 +124,8 @@
 
 ```bash
 cd ~/code/zaoling
+# 若系统 python3 缺 pytest/Pillow/PyYAML，用 ./scripts/dev_setup.sh 或显式指定 3.12 解释器：
+# PY=/opt/homebrew/opt/python@3.12/bin/python3.12
 ./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
 # 等价手工：
 pytest tests/ -q                                      # 全量质量门禁（收集/通过数以 docs/METRICS.md 与现场输出为准；含真模型 e2e 用例，需 :8081）

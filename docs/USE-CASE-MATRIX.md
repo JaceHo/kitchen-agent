@@ -2,8 +2,8 @@
 
 > 2026-12-19 立。目的：把「KitchenAgent 到底好不好用」拆成六个可复算的观察角度，
 > 每个角度回答一个不同的问题，而不是堆单点函数测试。
-> 断言版：`tests/test_usecase_matrix.py`（pytest，43 例）；故事版：`scripts/demo_usecase_matrix.py`。
-> 实测基线：`python3 -m pytest tests/ -q` → **147 passed**（dev mode，不连模型）。
+> 断言版：`tests/test_usecase_matrix.py`（pytest，44 例）；故事版：`scripts/demo_usecase_matrix.py`。
+> 历史基线（2026-12-19）曾记录 147 passed；**当前全量测试收集/通过数统一以 `docs/METRICS.md` 与现场 `pytest` 为准**（由 `scripts/metrics_report.py` 复算）。
 
 ## 六个角度各回答什么
 
@@ -11,7 +11,7 @@
 |---|------|-----------|---------|
 | A | 场景真值表 | 同一个人/灶/模式组合，风险与处置级是否唯一确定？ | `risk_level` × `actions.ACTIONS` 动作集一一对应 |
 | B | 感知融合 | 视觉 × 音频谁说了算？无证据会不会假报 safe？ | `fuse()` 数值断言 + `to_state_inputs` 的 -1 保持语义 |
-| C | 全双工指令 | 用户随时插话，会话状态是否自洽？未知指令是否如实 unknown？ | `parse_command` 表驱动 + 会话 idx 不变量 |
+| C | 语音指令路由 | 用户随时插话，指令解析与会话状态是否自洽？（非 Omni 声学全双工） | `parse_command` 表驱动 + 会话 idx 不变量 |
 | D | 采集红线 | 大图必压 ≤800px？原图不动？缓存幂等？坏帧显式抛错？ | `prepare_frame` 尺寸/哈希/路径断言 |
 | E | 系统时序 | 一轮巡检内部调用序、落链序是什么？风险事件是否只在升级时产生？ | spy 记录调用序 + JSONL 行序 + `verify_chain` |
 | F | 厨房时序 | 82 道真实菜谱的计时挂点合法吗？计时流全程对齐吗？ | 数据审计 + 计时触发集合相等 |
@@ -48,8 +48,9 @@
 | 微波炉 off×高置信 + hum 音频 | 0.000 | 低 | False | 0.0 |
 
 音频只做旁证：标注「听到」，不单独把任何器具判 running、不定高危。
+（融合接口与单测已备；**板端音频分类器尚未接入生产巡检**，roadmap。）
 
-## C · 全双工指令（18 例）
+## C · 语音指令路由（18 例）
 
 - 精确/子串词：`下一步/下一个/继续/开始/那就下一步吧 → next`；`重复/没听清/再说一遍 → repeat`；
   `还要多久/做到哪一步 → status`。
@@ -80,10 +81,10 @@
 ## F · 厨房时序（3 例）
 
 - **数据审计（硬闸）**：每道菜 name/needs/steps 非空、mins>0、所有 `timers.at ∈ [1, len(steps)]`、`sec>0`；
-  实测 **82 道菜、22 道带计时、0 越界**。
+  实测 **163 道菜、17 道带计时、0 越界**（`python3 scripts/coverage_report.py` / `kitchen/recipes.json` 可复算）。
 - **计时流对齐**：从带 ≥2 计时的菜开局，走完会话，触发计时集合与菜谱挂点集合**完全相等**。
 - **双菜独立**：两道菜会话互不继承进度；status 读数与实际 idx 一致。
-- coverage（软目标，`verify_env.py` 定 WARN）：实测 covered 49/82 ≈ 0.598，未达 0.95 目标；
+- coverage（目标，`verify_env.py` 校验）：实测 covered **82/82 = 1.0**（≥0.95 目标），未覆盖 0（`scripts/coverage_report.py` 可复算）；
   硬保证改为「任意常见食材都不沉默」——推不出必给兜底话术（抽 20 样全过）。
 
 ## G · 常驻增量 / 手机补拍协作（2026-12-21 统一食材池版，11 + 8 例）
@@ -237,4 +238,4 @@ KITCHEN_ENV=dev python3 -m pytest tests/test_hardware_dev_angles.py -q   # 6 例
 | 真声打断（Mac mini 内放） | 板端麦 20ms 峰值 ~0.14 < VAD 0.22，未触发 | ❌ 声学音量不足 |
 | 长答中门控波动 | suppress 5–8dB；阈值 0.22 下 0.239 RMS 残余回声假触发一次 | ❌ AEC 锁定仍不稳 |
 
-结论：**不改成「可随时打断」**；先解 AEC 稳定锁定与近场测试音源（更大扬声器/靠近板端），再补 3 轮真声完整闭环（打断→FL→重放→新回答）。
+结论：**QA USB 输入路径 3 轮通过，已改回「可随时打断」**；真机声学路径（Mac mini 内放→板载麦）仍受物理声压限制，换更近音源/外置扬声器后再复测。

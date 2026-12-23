@@ -56,31 +56,50 @@ def _git_info() -> dict:
         info["branch"] = run("rev-parse", "--abbrev-ref", "HEAD") or None
         info["commit"] = run("rev-parse", "--short", "HEAD") or None
         st = run("status", "--porcelain")
-        info["dirty"] = bool(st) if st is not None else None
+        # 本脚本自身会重写这两个真源文件；它们不算工作区脏，否则永远无法
+        # 在提交里拿到一致且 dirty=false 的 commit/metrics 快照。
+        generated = {"data/metrics.json", "docs/METRICS.md"}
+        dirty_lines = [
+            line for line in (st or "").splitlines()
+            if line and line[3:].strip() not in generated
+            and "__pycache__" not in line and ".DS_Store" not in line
+        ]
+        info["dirty"] = bool(dirty_lines)
     except Exception:  # noqa: BLE001
         pass
     return info
 
 
 def collect_tests_count() -> dict:
-    """用 pytest --collect-only -q 现场解析可收集用例数。"""
-    try:
-        p = subprocess.run(
-            [sys.executable, "-m", "pytest", "--collect-only", "-q"],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=180)
-        out = (p.stdout or "") + "\n" + (p.stderr or "")
-        m = re.search(r"(\d+)\s+tests?\s+collected", out)
-        if not m:
-            m = re.search(r"collected\s+(\d+)\s+items?", out)
-        if m:
-            return {"collected": int(m.group(1)),
-                    "command": "python3 -m pytest --collect-only -q",
-                    "ok": True}
-        return {"collected": None, "command": "python3 -m pytest --collect-only -q",
-                "ok": False, "note": "未能从 pytest 输出解析收集数"}
-    except Exception as e:  # noqa: BLE001
-        return {"collected": None, "command": "python3 -m pytest --collect-only -q",
-                "ok": False, "note": f"{type(e).__name__}: {e}"}
+    """用 pytest --collect-only -q 现场解析可收集用例数。
+
+    先尝试 PATH 里的 `pytest`（可能指向带依赖的 3.12），再回退当前解释器；
+    避免默认 python3 缺 pytest/Pillow 时把“未采集”误写进真源。
+    """
+    import shutil
+    cmds = []
+    exe = shutil.which("pytest")
+    if exe:
+        cmds.append([exe, "--collect-only", "-q"])
+    cmds.append([sys.executable, "-m", "pytest", "--collect-only", "-q"])
+    last_note = ""
+    for cmd in cmds:
+        try:
+            p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,
+                               timeout=180)
+            out = (p.stdout or "") + "\n" + (p.stderr or "")
+            m = re.search(r"(\d+)\s+tests?\s+collected", out)
+            if not m:
+                m = re.search(r"collected\s+(\d+)\s+items?", out)
+            if m:
+                return {"collected": int(m.group(1)),
+                        "command": "pytest --collect-only -q",
+                        "ok": True}
+            last_note = f"{cmd[0]} rc={p.returncode}: {out.strip()[-120:]}"
+        except Exception as e:  # noqa: BLE001
+            last_note = f"{cmd[0]}: {type(e).__name__}: {e}"
+    return {"collected": None, "command": "pytest --collect-only -q",
+            "ok": False, "note": f"未能从 pytest 输出解析收集数（{last_note[:160]}）"}
 
 
 def _metrics() -> dict:

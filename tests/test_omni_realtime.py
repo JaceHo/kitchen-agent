@@ -839,6 +839,34 @@ def test_aec_patch_source_transform_is_minimal_and_version_guarded():
     assert "max(0, self._far_n - self._near_n)" in fixed
 
 
+def test_aec_fixed_delay_is_reapplied_after_reset():
+    """固定延迟不能只在 __init__ 设置：AudioIO.start_mic() 会 reset() 清零。"""
+    from kitchen import omni_aec
+    src = (
+        "class S:\n"
+        "    def __init__(self):\n"
+        "        sr = 16000\n"
+        "        self._jump = []                              # 锁定后大跳变投票缓存\n"
+        "\n"
+        "        # STFT 流式状态\n"
+        "        self._in_buf = None\n"
+        "    def _env_xcorr(self, near_end):\n"
+        "        tip = min(self._far_n, near_end)\n"
+        "        return tip\n"
+        "    def _maybe_lock(self) -> None:\n"
+        "        near_end = self._near_n\n"
+        "        if not self._locked:\n"
+        "            return\n"
+    )
+    out = omni_aec.patch_subband_source(src)
+    assert out is not None
+    assert "_fixed_delay_samples" in out
+    # reset() 后 _maybe_lock 每帧重新钉住固定延迟
+    i = out.index("def _maybe_lock")
+    assert 'getattr(self, "_fixed_delay_samples", 0) > 0' in out[i:]
+    assert "self._delay = self._fixed_delay_samples" in out[i:]
+
+
 def test_aec_patch_apply_is_idempotent_and_can_be_disabled(tmp_path, monkeypatch):
     import importlib
     from kitchen import omni_aec
