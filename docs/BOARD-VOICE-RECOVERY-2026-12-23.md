@@ -25,7 +25,9 @@
 3. `close()` 先停保活线程再释放 ASR。
 4. 回归测试：`tests/test_board_voice_recovery.py`（卸载后自动重载、心跳、静音不重载）。
 
-## 部署状态
+## 部署与真机验证（2026-12-23 21:20）
 
-代码与单测已通过；板端因诊断时误触发卡顿需断电重启，重启后执行
-`./scripts/deploy_zaoling.sh --apply` 并真机复验「巡检模式 / 烹饪模式」。
+- 已通过 SSH 将 `575059f` 从干净 worktree 同步到板端 `/maixapp/zaoling`（`COMPILE_OK`，未带工作区未提交改动）。
+- 断电重启后四个服务均 active；SenseVoice `/status` 为 `loaded`；8770 `/api/dashboard`、`/api/photo/health`、`/capture` 均 200。
+- 自愈实测：`POST /stop_model` 后 `/status` 变为 `not loaded`；客户端保活线程下一轮轮询在 21:20:18 自动 `POST /start_model`，App 日志出现 `[kitchen] SenseVoice 模型已自动重载`，`/status` 恢复 `loaded`。
+- 语音识别实测（板端 `12347/asr`，TTS 16k 单声道）：Eddy 说「巡检模式」→ 识别「巡检模式。」→ `classify_mode_command` 返回 `patrol`；「烹饪模式」→ 识别「烹饪模式。」→ 返回 `recipe`。
