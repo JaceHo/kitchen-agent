@@ -2639,6 +2639,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.omni_state = "active"
                     ui.omni_status = "正在听你说…"
                     ui.omni_reply = ""
+            elif kind == "interrupted":
+                if ui.omni_state:
+                    ui.omni_reply = ""
+                    ui.omni_status = "已打断，请说新的问题…"
+                    ui.recipe_status = "已打断，请说新的问题"
+                    _append_ui_event(ui_log, "omni_interrupted",
+                                     reason=str(payload.get("reason") or "voice")[:40])
             elif kind == "initial_question":
                 if ui.omni_state:
                     ok_iq = bool(payload.get("ok"))

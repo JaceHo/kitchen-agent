@@ -112,3 +112,24 @@ MAP `GET /v1/models`（2026-12-23 本机实测）返回 10 个模型：
 - `/tmp/zaoling_audit/map_force_listen_probe.py`：把 FL 加在 Q2 第一帧上的反例（第一秒被跳过）
 - `/tmp/zaoling_audit/map_barge_probe.py`：普通输入（无 FL）无法打断的对照
 - `/tmp/zaoling_audit/package/dist/session.js`、`protocol.js`：SDK `interrupt()`/`force_listen` 实现依据
+## 7. 实现进展（Round 14，2026-12-23）
+
+### 7.1 已落地并通过数字验证
+
+- `RealtimeSession.send_input(..., force_listen=True)` 已接入独立静音 FL 控制帧；
+- `RealtimeEngine` 打断路径：清空播放队列 → 重建扬声器 → FL → **等待服务端 `listen`（超时 0.45s）** →
+  以约 `0.95s/1s单元` 的实时节奏重放 `BargeAudioBuffer` 前缀，修复了「FL 后瞬间灌完重放音频，MAP 只续答旧问题」的问题；
+- Mac 真 MAP + 数字麦克风端到端已通过：回答播放中注入「盐什么时候放？」→ `interrupted` →
+  FL/listen → 前缀重放 → 新回答「……都可以，视个人口味加。」（由 `tests/test_omni_barge.py` 数字单测与
+  `/tmp/zaoling_audit/mac_barge_digital.py` 双确认）；
+- `BargeVad` 改为按 PCM 块时长累计语音、`BargeAudioBuffer` 保留 onset 前 0.12s 前缀；
+- 板端启用 `barge_require_aec=True`：AEC 未锁定/未收敛时只缓冲不触发，避免开头几秒原始回声造成假打断；
+- 数字回归：`tests/test_omni_barge.py + tests/test_omni_realtime.py` 29 passed。
+
+### 7.2 尚未通过：真板声学 P1
+
+- 板端回放期存在 300–730ms 采集断裂/欠载，且 AEC 约播放 4s 后才锁定、锁定后抑制仅 2–4dB；
+- 原始近端能量仍会被 TTS 回声顶到 0.2–0.9 RMS：放宽 gap 容忍会假打断，收紧 gap 又因采集碎片无法累计 0.3s 人声；
+- 因此 **`PITCH.md`/`EVAL.md`/`DEMO-SCRIPT.md` 仍保持「可连续追问」口径，`board_ui.py` 不改「可随时打断」**；
+- 下一步优先级：① 降低/规避板端回放期录音欠载（硬件/驱动/播放缓冲）；② 用 AEC 锁定后的残留回声分布重调阈值；
+  ③ 通过「板端真声学回答中插话 + 噪声/回声不误触发」两组实测后再更新对外口径。

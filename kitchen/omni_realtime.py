@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from . import brand, settings
+from . import brand, omni_barge, settings
 
 DEFAULT_MODEL = "MiniCPM-o-4.5-Realtime"
 DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime"
@@ -53,6 +53,38 @@ INITIAL_TRAILING_SILENCE_SEC = 1.0  # 首问后补 1s 静音，让双工模型�
 MAP_FORCE_LISTEN_WARMUP_UNITS = 3
 
 
+def _env_raw(key: str) -> str | None:
+    v = os.environ.get(key)
+    return None if v is None or not str(v).strip() else str(v).strip()
+
+
+def _bool_env(key: str, default: bool) -> bool:
+    raw = _env_raw(key)
+    if raw is None:
+        return bool(default)
+    return raw.lower() not in ("0", "off", "false", "no")
+
+
+def _int_env(key: str, default: int) -> int:
+    raw = _env_raw(key)
+    if raw is None:
+        return int(default)
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _float_env(key: str, default: float) -> float:
+    raw = _env_raw(key)
+    if raw is None:
+        return float(default)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 # ---------------------------------------------------------------- 配置 / URL
 @dataclass
 class OmniConfig:
@@ -65,8 +97,20 @@ class OmniConfig:
     apps_dir: str = DEFAULT_APP_DIR
     handoff_app: str = DEFAULT_HANDOFF_APP
     output_volume: int = 70
+    input_volume: int = 100
     mic_duck: float = 0.2
     aec_mode: str = "subband"
+    barge_in: bool = True
+    barge_threshold: float = 0.22
+    barge_max_threshold: float = 0.40
+    barge_echo_ratio: float = 1.8
+    barge_min_speech_s: float = 0.30
+    barge_gap_s: float = 0.18
+    barge_warmup_s: float = 0.35
+    barge_cooldown_s: float = 1.2
+    barge_listen_wait_s: float = 0.45
+    barge_replay_gap_s: float = 0.95
+    barge_require_aec: bool = True
     ready_timeout_s: float = 60.0
     poll_s: float = 0.2
     audio_settle_s: float = 0.25
@@ -137,9 +181,33 @@ class OmniConfig:
             system_prompt=str(_get("system_prompt", "") or ""),
             apps_dir=apps_dir,
             handoff_app=handoff_app,
-            output_volume=max(0, min(100, _num("output_volume", 70, int))),
+            output_volume=max(0, min(100, _int_env("KITCHEN_OMNI_OUTPUT_VOLUME",
+                                                    _num("output_volume", 70, int)))),
+            input_volume=max(0, min(100, _int_env("KITCHEN_OMNI_INPUT_VOLUME",
+                                                    _num("input_volume", 100, int)))),
             mic_duck=max(0.0, min(1.0, _num("mic_duck", 0.2, float))),
             aec_mode=str(_get("aec_mode", "subband") or "subband").strip().lower(),
+            barge_in=_bool_env("KITCHEN_OMNI_BARGE", bool(_get("barge_in", True))),
+            barge_threshold=max(0.02, _float_env("KITCHEN_OMNI_BARGE_THRESHOLD",
+                                                 _num("barge_threshold", 0.22, float))),
+            barge_max_threshold=max(0.02, _float_env("KITCHEN_OMNI_BARGE_MAX",
+                                                      _num("barge_max_threshold", 0.40, float))),
+            barge_echo_ratio=max(1.0, _float_env("KITCHEN_OMNI_BARGE_RATIO",
+                                                 _num("barge_echo_ratio", 1.8, float))),
+            barge_min_speech_s=max(0.05, _float_env("KITCHEN_OMNI_BARGE_MIN_SPEECH",
+                                                    _num("barge_min_speech_s", 0.30, float))),
+            barge_gap_s=max(0.02, _float_env("KITCHEN_OMNI_BARGE_GAP",
+                                             _num("barge_gap_s", 0.18, float))),
+            barge_warmup_s=max(0.0, _float_env("KITCHEN_OMNI_BARGE_WARMUP",
+                                               _num("barge_warmup_s", 0.35, float))),
+            barge_cooldown_s=max(0.1, _float_env("KITCHEN_OMNI_BARGE_COOLDOWN",
+                                                 _num("barge_cooldown_s", 1.2, float))),
+            barge_listen_wait_s=max(0.05, _float_env("KITCHEN_OMNI_BARGE_LISTEN_WAIT",
+                                                     _num("barge_listen_wait_s", 0.45, float))),
+            barge_replay_gap_s=max(0.0, _float_env("KITCHEN_OMNI_BARGE_REPLAY_GAP",
+                                                  _num("barge_replay_gap_s", 0.95, float))),
+            barge_require_aec=_bool_env("KITCHEN_OMNI_BARGE_REQUIRE_AEC",
+                                        bool(_get("barge_require_aec", True))),
             ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
             audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
@@ -557,7 +625,8 @@ class RealtimeSession:
             return {"type": "closed", "reason": reason}
         return {"type": "ignored"}
 
-    async def send_input(self, pcm_f32_16k: bytes, jpeg: bytes) -> None:
+    async def send_input(self, pcm_f32_16k: bytes, jpeg: bytes, *,
+                         force_listen: bool = False) -> None:
         if self.state != "ready":
             raise RuntimeError("Wait for session.created before sending media")
         if (not isinstance(pcm_f32_16k, (bytes, bytearray))
@@ -569,13 +638,16 @@ class RealtimeSession:
                 or not bytes(jpeg).startswith(b"\xff\xd8")
                 or not bytes(jpeg).endswith(b"\xff\xd9")):
             raise ValueError("JPEG frame required (up to 512 KiB)")
+        inp = {
+            "audio": base64.b64encode(bytes(pcm_f32_16k)).decode("ascii"),
+            "video_frames": [base64.b64encode(bytes(jpeg)).decode("ascii")],
+            "max_slice_nums": 1,
+        }
+        if force_listen:
+            inp["force_listen"] = True
         await self.ws.send(json.dumps({
             "type": "input.append",
-            "input": {
-                "audio": base64.b64encode(bytes(pcm_f32_16k)).decode("ascii"),
-                "video_frames": [base64.b64encode(bytes(jpeg)).decode("ascii")],
-                "max_slice_nums": 1,
-            },
+            "input": inp,
         }))
 
     async def close(self) -> None:
@@ -707,6 +779,7 @@ def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[
 
         def factory():
             return AudioIO(
+                input_volume=cfg.input_volume,
                 output_volume=cfg.output_volume,
                 aec_mode=cfg.aec_mode,
                 mic_duck=cfg.mic_duck,
@@ -793,13 +866,28 @@ class PacedSpeaker:
         self._speaker = speaker
         self._q: queue.Queue = queue.Queue()
         self._stop = threading.Event()
+        self._end_time = 0.0
+        self._put_lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name=name, daemon=True)
         self._thread.start()
 
     def put(self, pcm: bytes, sample_rate: int = 24000) -> None:
         if self._stop.is_set() or not pcm:
             return
+        now = time.monotonic()
+        dur = (len(pcm) / 2.0) / max(1, int(sample_rate))
+        with self._put_lock:
+            self._end_time = max(self._end_time, now) + max(dur, 0.001)
         self._q.put((bytes(pcm), int(sample_rate)))
+
+    def playing(self) -> bool:
+        """是否仍有音频在排队或正在播（给 barge-in 门控用）。"""
+        if self._stop.is_set():
+            return False
+        if not self._q.empty():
+            return True
+        with self._put_lock:
+            return time.monotonic() < self._end_time + 0.12
 
     def _run(self) -> None:
         next_at = 0.0
@@ -826,9 +914,106 @@ class PacedSpeaker:
 
     def stop(self, timeout: float = 1.0) -> None:
         self._stop.set()
+        with self._put_lock:
+            self._end_time = 0.0
         with suppress(Exception):
             self._q.put_nowait(None)
         self._thread.join(timeout)
+
+
+class InterruptiblePlayer:
+    """可随时清空队列并重置板端扬声器的播放代理。
+
+    普通 stop 只在会话结束时调用；打断（barge-in）时要保留同一个音频对象
+    继续下一轮，所以单独 stop_speaker() 清掉 aplay 设备缓冲，再 start_speaker()
+    建一条新的播放通道，并把新的 PacedSpeaker 挂到接收协程继续使用。
+    """
+
+    def __init__(self, audio, speaker):
+        self._audio = audio
+        self._lock = threading.Lock()
+        self._speaker = speaker
+        self._player = PacedSpeaker(speaker)
+
+    def put(self, pcm: bytes, sample_rate: int = 24000) -> None:
+        player = self._player
+        if player is not None:
+            player.put(pcm, sample_rate)
+
+    def playing(self) -> bool:
+        player = self._player
+        return bool(player is not None and player.playing())
+
+    def interrupt(self) -> bool:
+        """立即丢弃未播分片并重置播放设备；返回是否成功重建扬声器。"""
+        with self._lock:
+            old = self._player
+            self._player = None
+            if old is not None:
+                with suppress(Exception):
+                    old.stop(timeout=0.8)
+            with suppress(Exception):
+                self._audio.stop_speaker()
+            new_speaker = None
+            try:
+                new_speaker = self._audio.start_speaker()
+            except Exception:
+                new_speaker = None
+            if new_speaker is not None:
+                self._speaker = new_speaker
+                self._player = PacedSpeaker(new_speaker)
+                return True
+            # 极端情况：重建失败，保持静默而不是把旧队列放出来。
+            self._player = None
+            return False
+
+
+def _install_near_probe(audio, on_live) -> bool:
+    """把 AudioIO 的实时小块（post-AEC pre-duck + post-duck）接到 VAD。
+
+    优先用显式 set_on_near（测试/后续接口）；板端官方 AudioIO 用
+    `_duck_scale(data, deep)` 钩子：它正好在 AEC 之后、duck 倍率前后各拿一次，
+    且仅在播放 ducking 窗口被调用，不会额外拖慢空闲采集。
+    """
+    setter = getattr(audio, "set_on_near", None)
+    if callable(setter):
+        try:
+            setter(on_live)
+            return True
+        except Exception:
+            pass
+    duck = getattr(audio, "_duck_scale", None)
+    if not callable(duck):
+        return False
+    def _wrapped(data, deep=False):
+        out = duck(data, deep=deep)
+        try:
+            on_live(bytes(data), bytes(out), bool(deep))
+        except Exception:
+            pass
+        return out
+    try:
+        audio._duck_scale = _wrapped
+        return True
+    except Exception:
+        return False
+
+
+def pcm16_16k_units(pcm16: bytes) -> list[bytes]:
+    """把 16k S16 单声道 PCM 切成 1s float32 单元（末块补零到 1s）。"""
+    raw = bytes(pcm16 or b"")
+    if len(raw) % 2:
+        raw = raw[:-1]
+    if not raw:
+        return []
+    out: list[bytes] = []
+    for off in range(0, len(raw), 16000 * 2):
+        chunk = raw[off:off + 16000 * 2]
+        f32 = pcm16_to_float16k(chunk)
+        if len(f32) < MAX_AUDIO:
+            f32 = f32 + b"\x00" * (MAX_AUDIO - len(f32))
+        out.append(f32)
+    return out
 
 
 # ---------------------------------------------------------------- 流式引擎
@@ -860,6 +1045,14 @@ class RealtimeEngine:
         self._text_buf = ""
         self.initial_question = str(initial_question or "").strip()[:160]
         self._initial_audio_fn = initial_audio_fn
+        # barge-in 共享状态（发送锁在 run() 里绑定当前事件循环创建）
+        self._send_lock: asyncio.Lock | None = None
+        self._drop_until_listen = False
+        self._barge_pending = False
+        self._barge_task: asyncio.Task | None = None
+        self._barge_gen = 0
+        self._barge_listen_evt: asyncio.Event | None = None
+        self._last_jpeg: bytes | None = None
 
     def _emit(self, kind: str, payload: dict | None = None) -> None:
         fn = self._on_event
@@ -930,6 +1123,8 @@ class RealtimeEngine:
                 continue
             kind = event.get("type")
             if kind == "text":
+                if self._drop_until_listen:
+                    continue
                 delta = str(event.get("text", "") or "")
                 if delta:
                     self._text_buf = (self._text_buf + delta)[-600:]
@@ -938,9 +1133,15 @@ class RealtimeEngine:
                     if shown:
                         self._emit("text", {"text": shown})
             elif kind == "listen":
+                self._drop_until_listen = False
                 self._text_buf = ""
+                if self._barge_listen_evt is not None:
+                    self._barge_listen_evt.set()
                 self._emit("listen", {})
             elif kind == "audio":
+                if self._drop_until_listen:
+                    # 打断后旧回答可能还有几片在途音频，丢弃直到服务端 listen。
+                    continue
                 try:
                     pcm = float24_to_cam2(event.get("pcm_f32_24k", b""))
                 except Exception:  # noqa: BLE001 — 单块坏音频跳过，不打断会话
@@ -983,8 +1184,18 @@ class RealtimeEngine:
                     self._emit("status", {"text": "等待摄像头画面…"})
                 continue
             missing = 0
+            self._last_jpeg = jpeg
             pcm = pcm16_to_float16k(unit)
-            await session.send_input(pcm, jpeg)
+            gen = self._barge_gen
+            lock = self._send_lock
+            if lock is None:
+                await session.send_input(pcm, jpeg)
+            else:
+                async with lock:
+                    if gen != self._barge_gen:
+                        # 等待发送锁期间发生了打断：这条旧单元已由前缀重放覆盖。
+                        continue
+                    await session.send_input(pcm, jpeg)
         if not self._stop.is_set() and recv_task.done():
             await recv_task  # 传播接收线程的异常（网络断开/服务端 error）
 
@@ -1131,6 +1342,86 @@ class RealtimeEngine:
             "seconds": round(len(pcm) / (4.0 * 16000.0), 2),
         })
 
+    def _start_barge(self, onset, session, player, audio, units, ring, recv_task) -> None:
+        if self._barge_pending or self._stop.is_set() or recv_task.done():
+            return
+        self._barge_pending = True
+        self._barge_task = asyncio.create_task(
+            self._handle_barge(onset, session, player, audio, units, ring))
+
+    async def _handle_barge(self, onset, session, player, audio, units, ring) -> None:
+        """近端 VAD 触发：本地立即停播清队列 → 发 force_listen → 等 listen → 实时节奏重放用户话头。
+
+        MAP 的输入是流式的：force_listen 之后若把重放音频瞬间灌完，服务端会把它们
+        当成打断之前的旧帧丢掉/合并（真板 12-23 实测只续答旧问题）。协议探针
+        （map_fl_interrupt_probe）的通过姿态是 FL 静音帧 → 约 0.35s/listen → 每秒
+        1 个 1s 音频单元；这里沿用同一节奏并等待服务端 listen 事件。
+        """
+        try:
+            self._drop_until_listen = True
+            self._text_buf = ""
+            # 在停播前取快照：停播后 AudioIO 的 duck 窗口关闭，近端探针不再收到小块。
+            snapshot = ring.snapshot(onset, time.monotonic()) if ring is not None else b""
+            self._emit("interrupted", {"reason": "voice"})
+            # 立刻停播并重建一个新的扬声器通道（旧队列/设备缓冲一并丢掉）。
+            await asyncio.to_thread(player.interrupt)
+            jpeg = self._latest_jpeg() or self._last_jpeg
+            if jpeg is None:
+                await asyncio.sleep(0.15)
+                jpeg = self._latest_jpeg() or self._last_jpeg
+            if jpeg is not None:
+                lock = self._send_lock
+                if lock is None:
+                    await self._send_barge_frames(session, units, snapshot, jpeg)
+                else:
+                    async with lock:
+                        await self._send_barge_frames(session, units, snapshot, jpeg)
+            self._emit("status", {"text": "已打断，正在听你说…"})
+            # 服务端若迟迟不发 listen，2.5s 后自动恢复接收，避免永久丢弃新回答。
+            gen = self._barge_gen
+            async def _release_later():
+                await asyncio.sleep(2.5)
+                if gen == self._barge_gen:
+                    self._drop_until_listen = False
+            asyncio.create_task(_release_later())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._drop_until_listen = False
+            self._emit("error", {"error": f"barge:{type(e).__name__}: {e}"})
+        finally:
+            self._barge_pending = False
+
+    async def _send_barge_frames(self, session, units, snapshot: bytes, jpeg: bytes) -> None:
+        self._barge_gen += 1
+        while True:
+            try:
+                units.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        evt = self._barge_listen_evt
+        if evt is not None:
+            evt.clear()
+        # 独立的静音 FL 控制帧：不能把用户话头只放在这一帧里（服务端会跳过解码）。
+        await session.send_input(b"\x00" * MAX_AUDIO, jpeg, force_listen=True)
+        # 等 MAP 真正回到 listen（或短超时，兼容部分不立即回 listen 的实现）。
+        if evt is not None and not evt.is_set():
+            wait_s = max(0.05, float(getattr(self.config, "barge_listen_wait_s", 0.45)))
+            try:
+                await asyncio.wait_for(evt.wait(), timeout=wait_s)
+            except asyncio.TimeoutError:
+                pass
+        replay_units = pcm16_16k_units(snapshot)
+        gap = max(0.0, float(getattr(self.config, "barge_replay_gap_s", 0.95)))
+        for i, unit in enumerate(replay_units):
+            if self._stop.is_set():
+                return
+            jpeg = self._latest_jpeg() or jpeg
+            await session.send_input(unit, jpeg)
+            if i + 1 < len(replay_units) and gap > 0:
+                # 实时流式节奏：1s 单元按 ~1s 间隔送，太快会被服务端当旧帧合并/丢弃。
+                await asyncio.sleep(gap)
+
     async def run(self) -> None:
         audio = None
         speaker = None
@@ -1175,7 +1466,12 @@ class RealtimeEngine:
                                        else "板端音频通道不可用")
                 audio = self.audio_factory()
                 speaker = audio.start_speaker()
-                player = PacedSpeaker(speaker)
+                self._send_lock = asyncio.Lock()
+                self._barge_listen_evt = asyncio.Event()
+                self._barge_gen = 0
+                self._drop_until_listen = False
+                self._barge_pending = False
+                player = InterruptiblePlayer(audio, speaker)
                 loop = asyncio.get_running_loop()
                 units: asyncio.Queue = asyncio.Queue(maxsize=8)
 
@@ -1199,6 +1495,57 @@ class RealtimeEngine:
                         loop.call_soon_threadsafe(_put, bytes(unit))
 
                 audio.set_on_unit(_on_unit)
+                # 近端 VAD + 前缀缓冲：只在模型播放期间检测，触发后走
+                # _handle_barge（stop/清队列 → force_listen → 重放用户话头）。
+                vad = None
+                ring = None
+                if bool(getattr(self.config, "barge_in", True)):
+                    vad = omni_barge.BargeVad(
+                        threshold=float(getattr(self.config, "barge_threshold", 0.22)),
+                        max_threshold=float(getattr(self.config, "barge_max_threshold", 0.40)),
+                        echo_ratio=float(getattr(self.config, "barge_echo_ratio", 1.8)),
+                        min_speech_s=float(getattr(self.config, "barge_min_speech_s", 0.30)),
+                        gap_s=float(getattr(self.config, "barge_gap_s", 0.18)),
+                        warmup_s=float(getattr(self.config, "barge_warmup_s", 0.35)),
+                        cooldown_s=float(getattr(self.config, "barge_cooldown_s", 1.2)),
+                    )
+                    ring = omni_barge.BargeAudioBuffer()
+
+                    _aec_obj = getattr(audio, "_aec", None)
+                    _aec_cache = [0.0, True]
+
+                    def _aec_ready(now):
+                        if _aec_obj is None or not bool(getattr(
+                                self.config, "barge_require_aec", True)):
+                            return True
+                        if now - _aec_cache[0] < 0.15:
+                            return _aec_cache[1]
+                        _aec_cache[0] = now
+                        try:
+                            st = _aec_obj.stats()
+                            _aec_cache[1] = bool(st.get("locked")) and bool(st.get("adapted"))
+                        except Exception:
+                            _aec_cache[1] = False
+                        return _aec_cache[1]
+
+                    def _on_live(pre, post, deep=False, _vad=vad, _ring=ring,
+                                 _player=player, _units=units):
+                        now = time.monotonic()
+                        _ring.append(now, post)
+                        playing = _player.playing()
+                        if playing and not _aec_ready(now):
+                            # AEC 未锁定/未收敛时板端回声就是原始满幅麦克风信号，
+                            # 纯能量 VAD 会把 TTS 回声当真打断；先只缓冲不触发。
+                            playing = False
+                        onset = _vad.feed(pre, now, playing=playing,
+                                          deep=bool(deep))
+                        if onset is not None and not self._barge_pending:
+                            with suppress(RuntimeError):
+                                loop.call_soon_threadsafe(
+                                    lambda o=onset: self._start_barge(
+                                        o, session, _player, audio, _units, _ring,
+                                        recv_task))
+                    _install_near_probe(audio, _on_live)
                 # 先启动接收协程，再注入「首问合成语音」，最后才开本机麦克风：
                 # 首轮问题不依赖用户重复，也不会被环境声/回声盖住。
                 recv_task = asyncio.create_task(self._receive_loop(session, player))
@@ -1213,6 +1560,11 @@ class RealtimeEngine:
             if not self._stop.is_set():
                 self._emit("error", {"error": f"{type(e).__name__}: {e}"})
         finally:
+            if self._barge_task is not None:
+                if not self._barge_task.done():
+                    self._barge_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await self._barge_task
             if prep_task is not None:
                 if not prep_task.done():
                     prep_task.cancel()
