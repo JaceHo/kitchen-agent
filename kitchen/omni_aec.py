@@ -8,13 +8,18 @@
 互相关永远看不到 400ms 峰，导致首轮长回答全程 `locked=false / adapted=false`
 （只剩 mic_duck 降 6dB，回声仍会回灌，打断也不可靠）。
 
-修补两处（均为最小改动，延迟估计/投票/STFT 子带抑制逻辑沿用官方）：
+修补三处（均为最小改动，延迟估计/投票/STFT 子带抑制逻辑沿用官方）：
 1. `_env_xcorr`：far 取样段整体回看 `max_delay_ms`，让 near 窗拥有完整的
    `maxlag` 未来回声数据；
 2. `resync`：麦克风采集断裂补时钟时，只补到 far 时钟（不越过 far）。
    真板长回答中 GIL 卡顿会让 far/near 同时停走，官方无条件补满 gap 会把
    near 推成比 far 超前 0.9~1.6s，之后每帧 `far_read(未来)` 返回 None，
    AEC 整段直通（实测 30s 回答只处理 51 帧）。
+3. STFT 帧内 G 学习：官方每帧调用 `np.nanpercentile(..., axis=1)` 在 AX630C
+   上单帧约 25ms，而 hop 只有 16ms → 处理速度只有 0.6x 实时，采集线程被拖到
+   欠载 300–700ms（真板 2026-12-23 定位）。改为每 4 帧用 `np.sort` 计算同一
+   分位数（在线滑窗 48 帧，更新粒度 64ms，对缓慢音量变化无感），单帧耗时
+   降到 ~2ms；仍保持同一条带能量抑制逻辑。
 环境变量 `KITCHEN_OMNI_AEC_FIX=0` 可关闭以便回退/对比。
 """
 from __future__ import annotations
@@ -48,6 +53,26 @@ _NEW_RESYNC_BLOCK = """        with self._lock():
             self._ring_write(self._near_ring, self._near_n,
                              np.zeros(n, np.float32))
             self._near_n += n"""
+_OLD_PCT_BLOCK = """        if far_active and self._ghist_n >= 8:
+            with np.errstate(invalid="ignore", all="ignore"):
+                q = np.nanpercentile(self._ghist, self._g_q * 100.0, axis=1)
+            ok = np.isfinite(q) & (q > 0)
+            self._G[ok] = q[ok]
+            self._g_seen |= ok"""
+_NEW_PCT_BLOCK = """        if far_active and self._ghist_n >= 8 and (self._ghist_n % 4) == 0:
+            # 与 np.nanpercentile(hist, q*100, axis=1) 同语义，但按行 sort 取代
+            # 通用 quantile（板端实测单帧 25ms -> <0.3ms，避免采集欠载）。
+            h = self._ghist
+            fin = ~np.isnan(h)
+            cnt = fin.sum(axis=1)
+            hs = np.sort(np.where(fin, h, np.inf), axis=1)
+            idx = np.clip((self._g_q * (cnt - 1)).astype(np.int32),
+                          0, self._GH - 1)
+            q = hs[np.arange(self._nb), idx]
+            q = np.where(cnt > 0, q, np.nan)
+            ok = np.isfinite(q) & (q > 0)
+            self._G[ok] = q[ok]
+            self._g_seen |= ok"""
 _MARKER = "_kitchen_lock_window_fixed"
 
 
@@ -64,6 +89,8 @@ def patch_subband_source(source: str) -> str | None:
         return None
     if _OLD_RESYNC_BLOCK in source:
         source = source.replace(_OLD_RESYNC_BLOCK, _NEW_RESYNC_BLOCK, 1)
+    if _OLD_PCT_BLOCK in source:
+        source = source.replace(_OLD_PCT_BLOCK, _NEW_PCT_BLOCK, 1)
     if _NEW_TIP_LINE not in source:
         return None
     return source

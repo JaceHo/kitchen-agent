@@ -59,6 +59,35 @@ python3 -m pytest tests/test_hardware_dev_angles.py -q      # 真扬声器↔USB
 ```
 
   dev 的 `sinks.voice` 字段保留 `console` 兼容语义；真实本机 TTS 由 `env/dev.yaml` 的 `voice.tts: local_voxcpm2` 选择（`board.make_voice_sink()`），qa/prod 仍走 MAP VoxCPM2。`LocalVoiceInput` 用本机麦克风（`sounddevice`）或 `KITCHEN_VOICE_WAV` 注入 WAV 测试。按模式分音色见 `docs/VOICE-PROFILES-2026-12-21.md`：巡检/告警沉稳男声、烹饪亲切女声，dev/qa/prod 三套 `voice.profiles` 同用 VoxCPM2 Voice Design 文本前缀，可用 `KITCHEN_VOICE_PATROL_INSTRUCTION` / `KITCHEN_VOICE_RECIPE_INSTRUCTION` 覆盖。
+
+### Mac 音频路由：dev / qa 分离（`scripts/audio_setup.py`）
+
+Mac 系统默认输入/输出可能落到 ToDesk Virtual Audio / Cam.OnSoundBridge 等虚拟声卡；
+`dev_setup.sh` 启动时自动加载 `~/.config/zaoling/audio.env`（600 权限，仓库外），
+并校验 dev/qa 两组设备都是「真实设备且输入≠输出」；缺失/设备改名时默认自动重新探测
+（`KITCHEN_AUDIO_SETUP=0` 关闭，`=require` 校验失败即退出）。
+
+```bash
+python3 scripts/audio_setup.py devices                         # 列本机设备（JSON）
+python3 scripts/audio_setup.py probe --mode dev --write-env    # 播放夹具人声实测选最佳对
+python3 scripts/audio_setup.py probe --mode qa  --write-env    # 写 KITCHEN_QA_* 路由
+python3 scripts/audio_setup.py check --mode dev                # 校验存在 + 输入输出分离
+python3 scripts/audio_setup.py check --mode qa
+```
+
+| 模式 | 输入（听/采集） | 输出（播/模拟人声） | 环境变量 |
+|---|---|---|---|
+| **dev** | USB 麦（实测 EMEET SmartCam C60E 4K） | Mac mini Speakers | `KITCHEN_VOICE_INPUT_DEVICE` / `KITCHEN_VOICE_OUTPUT_DEVICE`、`KITCHEN_OMNI_*`、`KITCHEN_TEST_MIC_DEVICE` / `KITCHEN_TEST_SPEAKER_DEVICE` |
+| **qa**（Mac 侧夹具） | USB 麦（采集/回听） | Mac mini Speakers（向松果CAM 模拟人声） | `KITCHEN_QA_CAPTURE_DEVICE` / `KITCHEN_QA_PLAYBACK_DEVICE` |
+
+板端 qa 的音频仍走板载 `card 0`（`plughw:0,1` + 内置麦），`env/qa.yaml` 的 `audio:` 只登记
+Mac 侧夹具路由，不改变板端播放/录音设备。
+
+**2026-12-23 真板打断验证边界（尚不能宣称「可随时打断」）**：
+- 板端采集欠载根因已修：`subband_aec.cancel` 的 `np.nanpercentile` 单帧 ~27ms → 运行时 patch 后 ~2ms，8s 基准 `gaps=0`。
+- 但板载官方 subband AEC 的延迟锁定仍会随机落在 ~118/130/400/590ms；错锁时残余回声可达 0.47–0.69 RMS，存在假打断。
+- Mac mini Speakers 向板载麦播放 0.98 满幅夹具，20ms 峰值仅 ~0.14 RMS，低于板端近端 VAD 默认 0.22 门槛（物理距离/内放音量限制）。
+- 结论：dev/qa 路由与 setup 已打通，但真板声学 P1 未过；对外仍保持「可连续追问」，待 AEC 稳定锁定 + 真声触发一次完整「打断→新回答」后再改口径。
 - **dev 全 mimic（`KITCHEN_DEV_MIMIC=full`）**：把全部运行时 I/O 都切到 `~/code/ai` 本机模型替身 + 虚拟设备，任何云端出口重开都会被 audit 判 FAIL。
 
 ```bash

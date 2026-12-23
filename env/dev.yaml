@@ -17,6 +17,15 @@ sinks:
   voice: console              # 高层兜底语义保留；真实 dev 本机语音由下面 voice: 指定
   screen: console
   push: none
+audio:
+  # 本机声卡分离路由（scripts/audio_setup.py 探测 → 600 权限，仓库外）；
+  # scripts/dev_setup.sh 默认自动加载并校验 dev/qa 两组设备。
+  env_file: ${KITCHEN_AUDIO_ENV_FILE:-~/.config/zaoling/audio.env}
+  setup_script: scripts/audio_setup.py
+  dev_input: ${KITCHEN_VOICE_INPUT_DEVICE:-}
+  dev_output: ${KITCHEN_VOICE_OUTPUT_DEVICE:-}
+  qa_playback: ${KITCHEN_QA_PLAYBACK_DEVICE:-}
+  qa_capture: ${KITCHEN_QA_CAPTURE_DEVICE:-}
 voice:
   # Mac 本机语音：SenseVoice ONNX(ASR) + VoxCPM2(TTS)，模型在 ~/code/ai/
   asr: local_sensevoice

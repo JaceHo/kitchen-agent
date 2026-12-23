@@ -100,6 +100,7 @@ class OmniConfig:
     input_volume: int = 100
     mic_duck: float = 0.2
     aec_mode: str = "subband"
+    aec_max_delay_ms: float = 650.0   # 声学延迟搜索窗（过宽会错锁 2× 周期峰）
     barge_in: bool = True
     barge_threshold: float = 0.22
     barge_max_threshold: float = 0.40
@@ -111,6 +112,7 @@ class OmniConfig:
     barge_listen_wait_s: float = 0.45
     barge_replay_gap_s: float = 0.95
     barge_require_aec: bool = True
+    barge_min_aec_suppress_db: float = 3.0  # AEC 锁定后仍需有效抑制，防错锁假打断
     ready_timeout_s: float = 60.0
     poll_s: float = 0.2
     audio_settle_s: float = 0.25
@@ -187,6 +189,9 @@ class OmniConfig:
                                                     _num("input_volume", 100, int)))),
             mic_duck=max(0.0, min(1.0, _num("mic_duck", 0.2, float))),
             aec_mode=str(_get("aec_mode", "subband") or "subband").strip().lower(),
+            aec_max_delay_ms=max(250.0, _float_env(
+                "KITCHEN_OMNI_AEC_MAX_DELAY_MS",
+                _num("aec_max_delay_ms", 650.0, float))),
             barge_in=_bool_env("KITCHEN_OMNI_BARGE", bool(_get("barge_in", True))),
             barge_threshold=max(0.02, _float_env("KITCHEN_OMNI_BARGE_THRESHOLD",
                                                  _num("barge_threshold", 0.22, float))),
@@ -208,6 +213,9 @@ class OmniConfig:
                                                   _num("barge_replay_gap_s", 0.95, float))),
             barge_require_aec=_bool_env("KITCHEN_OMNI_BARGE_REQUIRE_AEC",
                                         bool(_get("barge_require_aec", True))),
+            barge_min_aec_suppress_db=max(0.0, _float_env(
+                "KITCHEN_OMNI_BARGE_MIN_AEC_SUPPRESS_DB",
+                _num("barge_min_aec_suppress_db", 3.0, float))),
             ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
             audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
@@ -783,6 +791,7 @@ def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[
                 output_volume=cfg.output_volume,
                 aec_mode=cfg.aec_mode,
                 mic_duck=cfg.mic_duck,
+                aec_max_delay_ms=float(getattr(cfg, "aec_max_delay_ms", 650.0)),
             )
         return factory
     except Exception:  # noqa: BLE001 — 依赖/版本不符时由上层走 P0 交接
@@ -1523,7 +1532,12 @@ class RealtimeEngine:
                         _aec_cache[0] = now
                         try:
                             st = _aec_obj.stats()
-                            _aec_cache[1] = bool(st.get("locked")) and bool(st.get("adapted"))
+                            min_sup = float(getattr(
+                                self.config, "barge_min_aec_suppress_db", 3.0))
+                            sup = float(st.get("suppress_db", 999.0))
+                            _aec_cache[1] = (bool(st.get("locked"))
+                                             and bool(st.get("adapted"))
+                                             and sup >= min_sup)
                         except Exception:
                             _aec_cache[1] = False
                         return _aec_cache[1]

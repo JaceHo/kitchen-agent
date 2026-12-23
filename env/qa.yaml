@@ -45,6 +45,12 @@ sinks:
   audio_device: plughw:0,1                   # 板上 aplay 默认设备报错，必须指定（实测）
   screen: touch                              # 2.4" 触摸屏步骤卡/告警卡
   push: feishu                               # 默认推送：飞书自建应用机器人私聊
+audio:
+  # 本机（Mac）测试夹具的声卡路由，与板端 card 0 无关：playback 播放模拟人声，
+  # capture 用 USB 麦采集/回听；由 scripts/audio_setup.py 探测生成并校验。
+  env_file: ${KITCHEN_AUDIO_ENV_FILE:-~/.config/zaoling/audio.env}
+  playback_device: ${KITCHEN_QA_PLAYBACK_DEVICE:-}
+  capture_device: ${KITCHEN_QA_CAPTURE_DEVICE:-}
 voice:
   # MAP VoxCPM2 同款 Voice Design 文本前缀；巡检男声 / 烹饪女声
   model: VoxCPM2

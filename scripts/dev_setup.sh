@@ -61,6 +61,59 @@ if [ -f "$HOME/.config/zaoling/map.env" ]; then
   echo "[dev_setup] 已加载 ~/.config/zaoling/map.env（MAP key 已脱敏，不打印）"
 fi
 
+# 本机声卡路由（dev/qa 分离输入输出；scripts/audio_setup.py 探测生成，600 权限）。
+# 默认 auto：缺失/失效时自动探测一次；KITCHEN_AUDIO_SETUP=0 关闭，=require 时校验失败即退出。
+AUDIO_SETUP="${KITCHEN_AUDIO_SETUP:-auto}"
+AUDIO_ENV_FILE="${KITCHEN_AUDIO_ENV_FILE:-$HOME/.config/zaoling/audio.env}"
+if [ "$AUDIO_SETUP" != "0" ]; then
+  _audio_check() {
+    "$PY" scripts/audio_setup.py check --mode "$1" --env-file "$AUDIO_ENV_FILE" >/dev/null 2>&1
+  }
+  _audio_source() {
+    if [ -f "$AUDIO_ENV_FILE" ]; then
+      set -a
+      # shellcheck disable=SC1090
+      . "$AUDIO_ENV_FILE"
+      set +a
+      echo "[dev_setup] 已加载 ${AUDIO_ENV_FILE}（本机音频设备路由）"
+      return 0
+    fi
+    return 1
+  }
+  if ! _audio_source; then
+    if [ "$AUDIO_SETUP" = "auto" ]; then
+      echo "[dev_setup] 未找到 ${AUDIO_ENV_FILE}，自动探测本机音频设备（dev/qa）…"
+      "$PY" scripts/audio_setup.py probe --mode dev --write-env --env-file "$AUDIO_ENV_FILE" >/dev/null || true
+      "$PY" scripts/audio_setup.py probe --mode qa --write-env --env-file "$AUDIO_ENV_FILE" >/dev/null || true
+      _audio_source || true
+    fi
+  fi
+  if [ -f "$AUDIO_ENV_FILE" ]; then
+    for _am in dev qa; do
+      if ! _audio_check "$_am"; then
+        if [ "$AUDIO_SETUP" = "auto" ]; then
+          echo "[dev_setup] ${_am} 音频路由失效，重新探测…"
+          "$PY" scripts/audio_setup.py probe --mode "$_am" --write-env --env-file "$AUDIO_ENV_FILE" >/dev/null || true
+          _audio_source || true
+        fi
+      fi
+      if _audio_check "$_am"; then
+        echo "[dev_setup] 音频路由 ok（${_am}：输入/输出已分离）"
+      else
+        echo "[dev_setup][WARN] 音频路由校验未通过（${_am}）；运行 python3 scripts/audio_setup.py check --mode ${_am}" >&2
+        if [ "$AUDIO_SETUP" = "require" ]; then
+          exit 1
+        fi
+      fi
+    done
+  elif [ "$AUDIO_SETUP" = "require" ]; then
+    echo "[dev_setup][FAIL] 缺少 ${AUDIO_ENV_FILE}（KITCHEN_AUDIO_SETUP=require）" >&2
+    exit 1
+  else
+    echo "[dev_setup][WARN] 未配置本机音频设备路由；语音走系统默认设备" >&2
+  fi
+fi
+
 export KITCHEN_ENV="${KITCHEN_ENV:-dev}"
 echo "[dev_setup] verify_env.py all（当前 KITCHEN_ENV=${KITCHEN_ENV}）"
 "$PY" scripts/verify_env.py all
