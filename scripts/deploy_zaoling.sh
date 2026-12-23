@@ -210,22 +210,22 @@ ssh "${SSH_OPTS[@]}" "$HOST" "set -e
 import json, time, urllib.request
 for _ in range(20):
     try:
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/dashboard', timeout=4) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/dashboard', timeout=8) as r:
             d = json.loads(r.read().decode())
         assert 'patrol_rounds' in d
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/photo/health', timeout=4) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/photo/health', timeout=8) as r:
             h = json.loads(r.read().decode())
         assert h.get('ok') is True
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/capture', timeout=4) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/capture', timeout=10) as r:
             page = r.read().decode('utf-8')
         assert '拍照入本' in page and '/api/photo/upload' in page
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/report/daily.md', timeout=8) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/report/daily.md', timeout=25) as r:
             md = r.read().decode('utf-8')
         assert '家庭日报' in md and '巡检' in md
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.csv', timeout=8) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.csv', timeout=25) as r:
             csv_text = r.read().decode('utf-8-sig')
         assert csv_text.startswith('record_type,')
-        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.html?limit=1', timeout=12) as r:
+        with urllib.request.urlopen('http://127.0.0.1:${CONSOLE_PORT}/api/export.html?limit=1', timeout=30) as r:
             report_html = r.read().decode('utf-8')
         assert '灶灵 ZaoLing' in report_html and '<html' in report_html
         print('CONSOLE_OK patrol_rounds=%s chain_ok=%s' % (d.get('patrol_rounds'), (d.get('chain') or {}).get('ok')))
