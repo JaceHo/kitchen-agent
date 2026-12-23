@@ -2,8 +2,8 @@
   "schema": 1,
   "git": {
     "branch": "main",
-    "commit": "a8edf49",
-    "dirty": true
+    "commit": "71facc9",
+    "dirty": false
   },
   "recipes": {
     "total": 163,
@@ -272,6 +272,6 @@
     "command": "pytest --collect-only -q",
     "ok": true
   },
-  "generated_at": "2026-12-23T18:32:44+0800",
+  "generated_at": "2026-12-23T18:33:31+0800",
   "recompute": "python3 scripts/metrics_report.py"
 }
