@@ -5,6 +5,7 @@
 
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
 > 当前状态（2026-12-23）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
+> 本轮真板补测：历史巡检审计 unknown 3.53%（822 轮/45.3h，办公桌场景为主，真实厨房 6 场景动态评测未完成）；看门狗 `kill -9` 自恢复 3.523s；soak 发现管理台看板重哈希全部照片致 OOM 并已修复（看板只验最近 12 条 + 哈希缓存，API 1.37–1.66s）；post-fix 24h soak 进行中未满 24h。详见 `docs/EVAL.md` 与 `docs/SUBMISSION-READINESS-2026-12-23.md`。
 > 公开仓库：<https://github.com/JaceHo/kitchen-agent>（远端仓库名沿用旧名，默认分支 `main`；MIT 许可见 `LICENSE`；Gitee 为私有开发镜像）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.7-1B**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
@@ -172,7 +173,7 @@ ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
 
 ## 已知限制（诚实清单）
 
-- 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`），**双灶开火/空烧三态与 unknown 率尚未完整实测**；
+- 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`）；历史板端审计（822 轮/45.3h）给出 unknown 3.53%/目标 3.68%，但**场景以办公桌为主，真实厨房 6 场景×≥10 帧标签化动态评测仍未完成**；24h soak 未满时长；真机内置麦声学打断待复测；
 - 菜谱库 163 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
 - 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
 - 「离开厨房」模式目前靠语音/触屏切换，板端建议接门磁/地理围栏做自动切换（旧口令「我出门了」兼容保留）；

@@ -80,6 +80,10 @@ def _run_official_handoff(target: str) -> int:
 def main() -> int:
     _load_env(ENV_FILE)
     os.environ["KITCHEN_ENV"] = "qa"
+    # 板端 MAP 正常 p50≈1.3s；上游挂起时旧的 120s×2 次×3 目标最坏会阻塞巡检 ~12min。
+    # 收紧到 15s / 0 重试（可在 map.env 覆盖），单轮失败上界 ~45s，仍按 unknown 转人工。
+    os.environ.setdefault("KITCHEN_VLM_TIMEOUT", "15")
+    os.environ.setdefault("KITCHEN_VLM_RETRIES", "0")
     target = handoff_target()
     if target:
         return _run_official_handoff(target)

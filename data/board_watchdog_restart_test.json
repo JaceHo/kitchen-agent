@@ -1,0 +1,82 @@
+{
+  "test": "kill_sigkill_watchdog_recovery",
+  "ts": "2026-12-23T18:13:33+0800",
+  "killed_pids": [
+    100983,
+    101266
+  ],
+  "new_pids": [
+    101343
+  ],
+  "recovery_elapsed_sec": 3.523,
+  "under_10s": true,
+  "watchdog_active": "active",
+  "watchdog_snapshot": {
+    "schema": 1,
+    "generated_at": "2026-12-23T18:13:33+08:00",
+    "started_at": 1798020806.825164,
+    "updated_at": 1798020813.076358,
+    "checks": 2,
+    "restarts": 1,
+    "failures": 0,
+    "stale_lock_cleanups": 1,
+    "consecutive_dead": 0,
+    "backoff_sec": 0.0,
+    "next_attempt_in_sec": 0.0,
+    "last_action": "restarted",
+    "last_check": {
+      "ts": 1798020811.8745873,
+      "check": 2,
+      "app_pids": [],
+      "action": "restarted",
+      "restarted": true,
+      "launcher_active": true,
+      "stale_lock": {
+        "stale": true,
+        "removed": true,
+        "pid": 100983,
+        "reason": "pid_dead"
+      },
+      "restart_result": {
+        "ok": true,
+        "method": "run_app_restart_launcher",
+        "steps": [
+          {
+            "method": "prepare_run_app",
+            "result": {
+              "written": true,
+              "path": "/tmp/run_app.txt",
+              "app_id": "kitchen_agent"
+            }
+          },
+          {
+            "method": "restart_launcher",
+            "result": {
+              "rc": 0,
+              "err": ""
+            }
+          }
+        ]
+      },
+      "app_pids_after": [
+        101343
+      ]
+    },
+    "restart_history": [
+      {
+        "ts": 1798020811.8745873,
+        "action": "restarted",
+        "ok": true,
+        "method": "run_app_restart_launcher",
+        "pids_after": [
+          101343
+        ],
+        "stale_lock_removed": true,
+        "backoff_sec": 0.0
+      }
+    ],
+    "mode": "loop",
+    "interval_hint": null
+  },
+  "run_app_file_exists": false
+}

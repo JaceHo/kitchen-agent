@@ -1,4 +1,4 @@
-# EVAL · 实测数字与诚实边界（2026-12-21 更新；2026-12-23 模型升级注记）
+# EVAL · 实测数字与诚实边界（2026-12-21 更新；2026-12-23 动态评测 / 看门狗补测）
 
 所有数字附带条件；未测项明确写“未测”及原因，不编造。
 
@@ -40,7 +40,7 @@
 - `board_prefilter_bench.json`（真实厨房线缆/置物架视角，4 轮 × 3 目标，阈值 6.0，interval 2s）：
   `total=12, analyzed=5, skipped=7, save_pct=58.3`，末轮帧差 5.2–5.6 接近阈值。
 - `kitchen_real_prefilter_stove_view.json`（同日真实厨房灶台视角，4 轮 × 3 目标）：`total=12, analyzed=3, skipped=9, save_pct=75.0`，帧差 0.23–0.27。
-  边界：都只是静态机位小样本；真实动态帧（人走动/明火/蒸汽/光照变化）跳过率未测。
+  边界：都只是静态机位小样本；真实厨房 6 场景×≥10 帧标签化动态评测仍未完成（历史审计见 §3.3）。
 - `lan_local_vlm_board.json`：真实厨房帧 → LAN 本地 MiniCPM-V 4.6（线缆/置物架视角，2 目标）：`stove` 报电线杂乱高置信（`screen_alert+voice_callout`），`appliance state=unknown`；`person` 返回顶层 `item/hazards` 错位结构（结构化漂移）；事件链 2 条 ok。单帧 8.48s 为早前单样本，不是均值；不代表板上直接跑模型（板 447MB/avail 210MB/swap0）；因此默认 qa 仍用 MAP。
 - `board_offline_failure.json`：真实厨房 MAP 不可达 → `risk=unknown`（不假报 safe），两目标「判定失败转人工」（`未知`）执行 `screen_alert+manual_confirm`，local_yolo 补 `person_present=false`，链 2 条 ok。
 - `board_p0_p1_evidence.json`：以上真实厨房证据汇总与链校验（ok）。
@@ -75,6 +75,23 @@
 | dev 集成 | 烹饪页/巡检页语音链路、做菜完成「开饭」、今日粗估条、审计饮食筛选 | `tests/test_nutrition_ui_integration.py`；UI 条带仅在今日有记录时显示，不遮主 CTA |
 
 **未验证/诚实边界**：没有真实用户基线；没有称重/实验室对照（误差只给 ±30% 估算区间，不等于真实误差分布）；家庭每个人实际摄入量未知；真实厨房/真板上的营养 UI 像素与语音识别未在本节声称，需部署后补证。
+
+## 3.3 长稳 / 看门狗 / 历史动态审计（2026-12-23 真板补测）
+
+- `data/board_dynamic_eval.json`（只读解析板端 `audit.jsonl` + 历史照片，不搬运照片）：
+  - 历史审计 **857 条记录**，其中巡检 **822 轮**，跨度 **45.3h**（含 1 段约 21.1h 停机间隔）；
+  - 巡检 `risk=safe 788 / unknown 34`，**unknown 轮次率 3.53%**；目标判定 2447 条，unknown 90，**目标 unknown 率 3.68%**；原因：`RuntimeError` 72、`URLError` 9、`TimeoutError` 9；
+  - 预筛按会话累计 **19 会话 / total 2277 / analyzed 129 / skipped 2148，省 94.3%**；已出现 `max_reuse_sec=60` 上限字段（旧历史会话多为旧代码无 cap）；
+  - 历史照片相邻帧差（16×16 灰度、阈值 6.0）**797 对**：静态 <6 共 756、动态 ≥6 共 41，**历史动态占比 5.1%**（p50 0.309 / p95 6.034 / max 91.02）。
+  - **边界**：历史照片/摘要绝大多数是办公桌/工作台，不是真实厨房；5.1% 不能冒充「真实厨房 6 场景动态评测」。真实厨房 6 场景×≥10 帧标签化评测仍需现场采帧后补（4–8h，0 现金）。
+- `data/board_watchdog_restart_test.json`（看门狗真板 kill -9 受控测试）：
+  - `zaoling-watchdog.service` 常驻（interval 5s / dead-threshold 1）；`kill -9` App 后 **3.523s 自动恢复**（≤10s 通过），路径 `write /tmp/run_app.txt -> restart launcher`（`method=run_app_restart_launcher`；stale busy lock 已清理；`restarts=1 / failures=0`）。
+  - 关键修复：launcher 启动时读 `/tmp/run_app.txt` 决定立即拉起 App；不写该文件时只停在桌面（此前 25s/失败根因）。`board_watchdog.py` 已将该写入内置并配退避与 launcher inactive 维护态跳过。
+- 长稳 soak 与 OOM 修复（2026-12-23）：
+  - **pre-fix 失败证据（真实发现）**：`data/board_soak_pre_console_fix.json`（15 样本 / 206.68s / console 失败 14 / 可用内存最低 9.4MB）与 `data/board_soak_24h_pre_console_fix.json`（10 样本 / 466.79s / stale=1 / console 失败 10 / 可用内存最低 9.1MB）。根因：`/api/dashboard` 每次刷新对全部 800+ 历史照片重哈希，447MB 板端管理台线程堆积，CPU 5min37s、anon-rss ~140MB 后被 OOM killer 杀掉（console 服务被 systemd 重启）。
+  - **修复**：`kitchen/console.py` 看板只校验最近 12 条照片（`start_line` 保留真实行号）；`kitchen/audit_log.py` 按 `(path,size,mtime,declared_sha)` 缓存照片哈希；`scripts/board_soak.py` 内存下限按 447MB 板带相机基线调为 50MB、console 超时 5s。修复后板端 `/api/dashboard` 实测 **1.66 / 1.50 / 1.37s**（链 872 条 ok；修复前 >10s 超时/堆积）。
+  - **post-fix 300s 基线**（`data/board_soak.json`）：26 样本 / 294.14s（<300s 标 `SMOKE`，不冒充长稳）；console **0 失败**（delay p50 1652.6ms / max 2903.3ms）；可用内存 min 81.7 / p50 84.85MB；App RSS 93.9–96.7MB；restarts 0；stale 0；温度最高 46.35°C；audit +18.91KB / events +41.9KB。
+  - **post-fix 24h soak 阶段快照**（`data/board_soak_24h_inprogress.json`）：321.23s / 11 样本 / `PASS`（仅 5 分钟检查点）；console 0 失败（p50 1779.6ms / max 3119.9ms）；可用内存 min 80.2MB；restarts 0；stale 0；温度最高 45.35°C。板端 86400s soak（`board_soak_24h.json/.jsonl`）**仍在运行，未满 24h，不提前写通过**。
 
 ## 4. MiniCPM-o 板端实测（qa profile，2026-12-21）
 
@@ -130,14 +147,15 @@
 | 指标 | 条件 | 状态 / 原因 |
 |---|---|---|
 | 真实厨房双灶三态（开火/关火/空烧）unknown 率 | 自家厨房机位、≥3 张/态 | **部分实测/未完成**：关火态已测（灶台视角 MAP 判 `off` 高置信，锅具无火焰）；开火/空烧未在无人值守下开启真实明火，unknown 率样本不足未统计；另一次采集机位指向灶台旁线缆/置物架视角 |
-| 动态厨房帧预筛跳过率 | 真实灶台动态帧、帧差预筛 vs 完整推理 | **部分实测/未完成**：真实厨房静态小样本 12→5（58.3%）与 12→3（75.0%）；真正动态帧跳过率**未测** |
+| 动态厨房帧预筛跳过率 | 真实灶台动态帧、帧差预筛 vs 完整推理 | **部分实测/未完成**：真实厨房静态小样本 12→5（58.3%）与 12→3（75.0%）；历史板端审计（办公桌场景为主）+帧差归档 797 对 → 动态占比 5.1%、预筛省 94.3%（19 会话/2277 次目标）；**真实厨房 6 场景×≥10 帧标签化动态评测仍未完成** |
 | 并行语音负载时帧率 / 最大帧间隔 | o5 通话中跑巡检 | **未测**（未做并发压测） |
 | 小时 token / 费用 | 1 小时真实使用 | **未测**（按 MAP 计费页核对后回填） |
 | 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（已有真实厨房 2 目标单轮 + 早前屏幕帧样本；观察到结构化漂移与高置信线缆告警；样本不足统计均值/unknown 率） |
 | 真实厨房 MAP 误报/unknown 率 | 真实厨房小样本 | **未统计**（灶台视角 1 轮 3 目标中水槽目标误报置物架瓶罐 1 次；仅小样本观察） |
 | 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环与顺序多轮已真板实测；产品已接入近端 VAD + `force_listen` 停播重放，QA USB 输入路径 3 轮通过（`ENVIRONMENTS.md`）；**真机内置麦/外放声学打断未通过/待复测**（声压不足、AEC 锁定不稳/采集欠载）；**真人自然语音与真实厨房噪声仍未测** |
 | 闲时省电整机功耗（瓦/电流） | active/dim/sleep 各 10 分钟，USB 功率计 | **未测**（无功率计；只测了背光硬件值、预览帧率、`/proc/stat` CPU 忙占比） |
-| 闲时省电 24h 长稳/语音唤醒率 | 真实厨房常驻 | **未测**（真机 bench 约 7.8s，2 轮 dim/sleep/wake，巡检用固定 safe 假分析；`--idle-sleep-audio` 真机声学唤醒未测） |
+| 闲时省电 24h 长稳/语音唤醒率 | 真实厨房常驻 | **进行中/未满 24h**：post-fix 300s 基线 `data/board_soak.json`（294s SMOKE，console 0 失败、mem min 81.7MB、restarts 0）+ 5 分钟快照 `data/board_soak_24h_inprogress.json`（321s PASS checkpoint）；板端 86400s soak 运行中；`--idle-sleep-audio` 真机声学唤醒未测 |
+| 看门狗 kill -9 自恢复 | 板端 `zaoling-watchdog.service`，受控 kill -9 | **通过（单次实测）**：3.523s 恢复（≤10s 目标），`data/board_watchdog_restart_test.json`；stale busy lock 清理成功，退避逻辑单测覆盖 |
 | 营养粗估误差/份量真实克重 | 实际称重对照（≥20 道） | **未测**（菜谱无克重，只按食材类别默认克重 + ±30% 区间；不声称临床/精确） |
 | 饮食记忆真实用户留存/首次记录率 | 真实家庭使用 | **未验证**（本轮仅 dev 集成测试；无用户基线，不编造漏斗数字） |
 | 营养 UI 真板 640×480 像素验收 | 部署后真板 `KitchenUI.render/snapshot` | **部分实测**：烹饪页有今日记录时「今日粗估：369千卡 · 蛋白16/60g · 蔬菜300g」条真实渲染（`data/board_nutrition_ui.png`，640×480；脚本预置 1 顿，预览为无实时帧占位）；不遮底部食材条与主 CTA。审计页饮食筛选真板像素未单独截图 |

@@ -25,6 +25,10 @@ FILTER_KINDS = {
     "diet": frozenset({"diet"}),
 }
 VALID_PHOTO_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+# 逐照片哈希缓存：(abs_path, size, mtime_ns, declared_sha) -> "ok" | "mismatch"
+# 看板/巡检照片归档增长后，重复验全部照片会拖慢 447MB 板端管理台；内容没变就复用结果。
+_PHOTO_HASH_CACHE: dict[tuple, str] = {}
+_PHOTO_HASH_LOCK = threading.Lock()
 
 
 def _canonical(entry: dict) -> str:
@@ -130,12 +134,21 @@ def verify_audit_chain(path: str | Path) -> dict:
     return {"ok": True, "count": len(events), "broken_at": None, "reason": ""}
 
 
-def verify_photos(path: str | Path, entries: list[dict] | None = None) -> dict:
-    """逐条复核照片文件与 photo_sha256；返回 {ok, total, ok_count, missing, mismatch}。"""
+def verify_photos(path: str | Path, entries: list[dict] | None = None,
+                  start_line: int = 1) -> dict:
+    """逐条复核照片文件与 photo_sha256；返回 {ok, total, ok_count, missing, mismatch}。
+
+    `start_line` 用于只校验子集时保留真实审计行号（管理台看板只校验最近事件，
+    避免每次刷新都重读/哈希全部历史照片）。照片内容未变时复用哈希结果。
+    """
     entries = read_audit(path) if entries is None else entries
     total = ok_count = missing = mismatch = 0
     issues: list[dict] = []
-    for i, e in enumerate(entries, 1):
+    try:
+        base_line = max(0, int(start_line))
+    except (TypeError, ValueError):
+        base_line = 1
+    for i, e in enumerate(entries, base_line):
         declared = str(e.get("photo_sha256") or "")
         rel = str(e.get("photo") or "")
         if not declared and not rel:
@@ -146,13 +159,26 @@ def verify_photos(path: str | Path, entries: list[dict] | None = None) -> dict:
             missing += 1
             issues.append({"line": i, "kind": e.get("kind"), "reason": "missing"})
             continue
+        cache_key = None
         try:
-            actual = _sha_bytes(p.read_bytes())
+            st = p.stat()
+            cache_key = (str(p.resolve()), st.st_size, st.st_mtime_ns, declared)
+            with _PHOTO_HASH_LOCK:
+                cached = _PHOTO_HASH_CACHE.get(cache_key)
         except OSError:
-            missing += 1
-            issues.append({"line": i, "kind": e.get("kind"), "reason": "unreadable"})
-            continue
-        if declared and actual != declared:
+            cached = None
+        if cached is None:
+            try:
+                actual = _sha_bytes(p.read_bytes())
+            except OSError:
+                missing += 1
+                issues.append({"line": i, "kind": e.get("kind"), "reason": "unreadable"})
+                continue
+            cached = "mismatch" if (declared and actual != declared) else "ok"
+            if cache_key is not None:
+                with _PHOTO_HASH_LOCK:
+                    _PHOTO_HASH_CACHE[cache_key] = cached
+        if cached == "mismatch":
             mismatch += 1
             issues.append({"line": i, "kind": e.get("kind"), "reason": "hash_mismatch"})
         else:

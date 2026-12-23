@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-23T18:04:08+08:00",
+  "audit_file": "/maixapp/zaoling/data/audit.jsonl",
+  "records_total": 857,
+  "bad_lines": 0,
+  "patrol": {
+    "rounds": 822,
+    "first_ts": 1797857161.638,
+    "last_ts": 1798020234.737,
+    "span_hours": 45.3,
+    "max_gap_sec": 75913.219,
+    "risk_counts": {
+      "safe": 788,
+      "unknown": 34
+    },
+    "unknown_round_rate": 0.0353,
+    "target_verdicts": 2447,
+    "target_unknown": 90,
+    "target_unknown_rate": 0.0368,
+    "unknown_reasons": [
+      {
+        "reason": "采集/判定失败（RuntimeError），转人工确认",
+        "count": 72
+      },
+      {
+        "reason": "判定失败（URLError）",
+        "count": 9
+      },
+      {
+        "reason": "判定失败（TimeoutError）",
+        "count": 9
+      }
+    ],
+    "vlm_calls_sum": 45,
+    "scene_hints": {
+      "灶": 15,
+      "厨房": 78,
+      "桌面": 352,
+      "线缆": 9,
+      "办公": 1494
+    },
+    "top_summaries": [
+      {
+        "summary": "办公桌上摆放着保温杯、打印机等物品，环境整洁。",
+        "count": 603
+      },
+      {
+        "summary": "办公桌上有保温杯、打印机及杂物，环境静止无活动。",
+        "count": 450
+      },
+      {
+        "summary": "办公桌面物品摆放，无异常活动",
+        "count": 186
+      },
+      {
+        "summary": "画面为杂乱的工作台，无可见烹饪器具，状态未知",
+        "count": 156
+      },
+      {
+        "summary": "画面为电子工作区，无明确电器，电线较乱。",
+        "count": 138
+      },
+      {
+        "summary": "办公桌上杂物摆放，无异常活动",
+        "count": 96
+      },
+      {
+        "summary": "采集/判定失败（RuntimeError），转人工确认",
+        "count": 72
+      },
+      {
+        "summary": "A computer monitor displays a user profile on a desk.",
+        "count": 60
+      },
+      {
+        "summary": "A computer monitor displaying a settings screen on a desk.",
+        "count": 57
+      },
+      {
+        "summary": "办公桌面场景，无人员活动，物品摆放有序。",
+        "count": 51
+      }
+    ]
+  },
+  "prefilter": {
+    "sessions": 19,
+    "total": 2277,
+    "analyzed": 129,
+    "skipped": 2148,
+    "save_pct": 94.3,
+    "forced_max_age": 0,
+    "max_reuse_cap_seen": true,
+    "per_session": [
+      {
+        "first_ts": 1797960102.865,
+        "last_ts": 1797960743.106,
+        "rounds": 22,
+        "total": 33,
+        "analyzed": 3,
+        "skipped": 30,
+        "save_pct": 90.9,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797960762.768,
+        "last_ts": 1797960848.645,
+        "rounds": 6,
+        "total": 15,
+        "analyzed": 3,
+        "skipped": 12,
+        "save_pct": 80.0,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797962094.504,
+        "last_ts": 1797963170.969,
+        "rounds": 53,
+        "total": 156,
+        "analyzed": 3,
+        "skipped": 153,
+        "save_pct": 98.1,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797984229.194,
+        "last_ts": 1797992893.113,
+        "rounds": 408,
+        "total": 1221,
+        "analyzed": 36,
+        "skipped": 1185,
+        "save_pct": 97.1,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797992926.631,
+        "last_ts": 1797993271.642,
+        "rounds": 18,
+        "total": 51,
+        "analyzed": 3,
+        "skipped": 48,
+        "save_pct": 94.1,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797993298.969,
+        "last_ts": 1797993602.76,
+        "rounds": 16,
+        "total": 45,
+        "analyzed": 3,
+        "skipped": 42,
+        "save_pct": 93.3,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1797994205.495,
+        "last_ts": 1797995462.991,
+        "rounds": 60,
+        "total": 177,
+        "analyzed": 3,
+        "skipped": 174,
+        "save_pct": 98.3,
+        "forced_max_age": 0,
+        "has_cap": false
+      },
+      {
+        "first_ts": 1798020031.223,
+        "last_ts": 1798020234.737,
+        "rounds": 4,
+        "total": 6,
+        "analyzed": 6,
+        "skipped": 0,
+        "save_pct": 0.0,
+        "forced_max_age": 0,
+        "has_cap": true
+      }
+    ]
+  },
+  "frame_diff_archive": {
+    "enabled": true,
+    "threshold": 6.0,
+    "pairs_compared": 797,
+    "missing_photos": 0,
+    "static_lt_threshold": 756,
+    "dynamic_ge_threshold": 41,
+    "dynamic_share_pct": 5.1,
+    "diff_p50": 0.309,
+    "diff_p95": 6.034,
+    "diff_max": 91.02,
+    "diff_mean": 2.234,
+    "note": "帧差来自历史巡检照片相邻帧（16×16 灰度、阈值 6.0）；若画面静止为主，dynamic_share 会偏低，不等同于厨房明火/蒸汽动态评测"
+  },
+  "notes": [
+    "只输出聚合统计，不包含个人照片内容；照片仅从板端 data/ 本地只读。",
+    "历史板端运行可能包含办公桌/非厨房画面；scene_hints 如实显示，不能冒充真实厨房场景。",
+    "unknown 率来自 audit.jsonl 的 patrol detail；old board code may lack max_reuse_sec cap/model_contrib."
+  ]
+}

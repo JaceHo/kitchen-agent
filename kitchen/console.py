@@ -1238,8 +1238,19 @@ class ConsoleApp:
         except Exception:  # noqa: BLE001
             chain = {"ok": False, "count": len(entries), "broken_at": None,
                      "reason": "审计链校验不可用"}
+        recent_entries = entries[-12:]
+        recent_start = len(entries) - len(recent_entries) + 1
         try:
-            photos = audit_mod.verify_photos(self.audit_path(), entries)
+            # 看板只展示最近 12 条，不必每次刷新都哈希全部历史照片（447MB 板端
+            # 在审计/照片增长到 800+ 后会把 /api/dashboard 拖到超时并堆积线程）。
+            photos = audit_mod.verify_photos(self.audit_path(), recent_entries,
+                                             start_line=recent_start)
+        except TypeError:
+            # 兼容旧测试替身/旧函数签名
+            try:
+                photos = audit_mod.verify_photos(self.audit_path(), entries)
+            except Exception:  # noqa: BLE001
+                photos = {"issues": []}
         except Exception:  # noqa: BLE001
             photos = {"issues": []}
         issue_lines = {}
@@ -1249,7 +1260,7 @@ class ConsoleApp:
             except (TypeError, ValueError):
                 continue
         recent = []
-        for j, e in enumerate(reversed(entries[-12:])):
+        for j, e in enumerate(reversed(recent_entries)):
             line = len(entries) - j
             pstatus, pname = _audit_photo_status(e, line, issue_lines)
             meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}

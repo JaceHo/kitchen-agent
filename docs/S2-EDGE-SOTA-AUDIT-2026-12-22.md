@@ -140,3 +140,35 @@
 - 真板证据：`data/board_evidence.json`（12-20 10 PASS；324MB/447MB；maix 可用）、`data/map_latency.json`（3/3；p50 1.29s；max 1.62s；英文漂移 coverage 0）、`data/board_p0_p1_evidence.json`（真实厨房静态小样本；LAN 本地 VLM 单样本 8.48s 与结构漂移）、`data/board_offline_failure.json`（断网 URLError → unknown + local_yolo）、`data/board_power_test.json`（7.81s / 2 cycles / 固定 safe 假分析）。
 - 文档：`docs/PITCH.md`（65、75 行）、`docs/PROJECT.md`（60 行）、`docs/EVAL.md`（14 行 vs §4 79–92 行；102–122 行未测表）、`docs/REVIEW-PACKET.md`（3/18/29/37 行）、`docs/SUBMISSION-CHEATSHEET.md`（25 行）、`docs/JUDGE-QUICKSTART.md`（49 行）。
 - 当前工作区测试收集：`pytest --collect-only -q` → `1803 tests collected`（含并行未提交改动，仅用于核对材料漂移，不当作提交基线）。
+---
+
+## 5. 2026-12-23 复审销项 / 剩余差距（增补注记）
+
+> 本节为 12-23 真板补测后的复审，不修改历史审计原文；数字以 `docs/EVAL.md`、`docs/SUBMISSION-READINESS-2026-12-23.md` 与 `data/` 证据为准。
+
+### P0 已闭环
+
+- **P0-1 切页/Omni 后台巡检 + 全局告警**：已实现并单测（烹饪/复盘/Omni 期间后台巡检继续，复用主线程帧；Omni 语音告警暂存补播）。
+- **P0-2 预筛 `max_reuse_sec=60`**：已实现到期强制重判并记录 `forced_reason=max_age`；真板历史审计已见 cap 字段。
+- **P0-3 对外口径/数字/评审包**：`claims_lint.py` PASS（19 文件）；README/PITCH/EVAL/METRICS/REVIEW-PACKET 已刷新；GitHub `JaceHo/kitchen-agent` 已 public。
+
+### P1 进展与仍未清项
+
+- **P1-1 真实厨房动态评测——部分推进，未完全闭环**：
+  - 新增 `scripts/board_dynamic_eval.py` + `data/board_dynamic_eval.json`：板端历史 **822 轮 / 45.3h**，巡检 unknown **34/822=3.53%**（目标 90/2447=3.68%），unknown 原因 RuntimeError 72 / URLError 9 / TimeoutError 9；预筛 **19 会话 / 2277 次目标 / 省 94.3%**；历史相邻照片帧差 797 对，动态占比 **5.1%**（阈值 6.0）。
+  - **边界与剩余**：历史照片/摘要绝大多数为**办公桌/工作台**，不是真实厨房；**真实厨房 6 场景×≥10 帧标签化动态评测仍未完成**（4–8h，0 现金，需现场采帧）。不能把 5.1% 当作真实厨房动态率。
+  - MAP 上游抖动如实记录：采集中出现 2 轮 `/chat/completions` 超时 → `unknown + TimeoutError`（`vlm_calls=1`），随后恢复；板端 `KITCHEN_VLM_TIMEOUT=15 / KITCHEN_VLM_RETRIES=0` 将快速失败上界压低，旧 120s×2×3 目标阻塞约 12min 的问题已缓解。
+- **P1-2 长稳/看门狗——部分推进，24h 未满**：
+  - 新增 `scripts/board_watchdog.py` + systemd `zaoling-watchdog.service`（interval 5s / dead-threshold 1 / 退避 5–60s / 清理死 PID busy 锁 / launcher inactive 跳过）。关键修复：launcher 启动时读取 `/tmp/run_app.txt` 立即拉起 App；不写该文件只停在桌面。真板受控 `kill -9` 实测 **3.523s 恢复（≤10s）**，`data/board_watchdog_restart_test.json`（`method=run_app_restart_launcher`，`restarts=1/failures=0`，stale lock 清理成功）。
+  - 新增 `scripts/board_soak.py`。**pre-fix soak 发现真实 OOM bug**：`/api/dashboard` 每次刷新对全部 800+ 历史照片重哈希，447MB 板端管理台线程堆积，CPU 5min37s / anon-rss ~140MB 后被 OOM killer 杀掉；pre-fix 证据 `data/board_soak_pre_console_fix.json`（15 样本/206.68s/console 失败 14/内存最低 9.4MB）与 `data/board_soak_24h_pre_console_fix.json`（10 样本/466.79s/stale=1/console 失败 10/内存最低 9.1MB）。
+  - 已修：`kitchen/console.py` 看板仅验证最近 12 条照片（`start_line` 保留行号），`kitchen/audit_log.py` 按 `(path,size,mtime,declared_sha)` 缓存照片哈希；`board_soak.py` 内存下限按 447MB 板带相机基线调为 50MB、console 超时 5s。修复后板端 `/api/dashboard` 实测 **1.66 / 1.50 / 1.37s**（链 872 条 ok）。
+  - **剩余**：post-fix 24h soak（86400s/interval 30s）已启动但**未满 24h**；300s 基线烟测进行中；`--idle-sleep-audio` 真机声学唤醒未测；多轮 kill/退避演练可补。
+- **P1-3 Omni 首响延迟/自适应视觉帧率**：仍未做（10 轮 p50/p95、上行字节、真实厨房噪声/内置麦打断待测）。
+- **P1-4 `model_contrib`**：已闭环（逐轮记录 vision/prefilter/local_cv/audio 贡献）。
+- **P1-5 冷启动三阶段时延**：仍未做（3 次冷启动中位/最大、ASR 异步加载评估）。
+
+### 终评牌面变化
+
+- **W2** 从「缺数字」升为「有历史可复算统计 + 明确真实厨房边界」；最高性价比剩余动作仍是真实厨房 6 场景×≥10 帧标签化评测。
+- **W6** 从「无守护/无长稳」升为「看门狗 3.523s 实测 + soak 工具 + 真实 OOM 发现并修复」；24h 满时长与内置麦声学复测仍待补，不提前宣称通过。
+- **F5** 真板实拍成片仍是唯一投稿硬缺口（当前仅 170.02s 分镜草稿 `video/zaoling_demo_animatic_draft.mp4`）。

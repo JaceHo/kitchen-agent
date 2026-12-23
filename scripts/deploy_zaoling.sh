@@ -11,6 +11,7 @@
 #      管理台 `/` 与手机补拍 `/capture`，共用一套鉴权；不再启动 8765 第二服务）
 #   4) 健康检查：本机回环检查管理台、统一补拍 API、App 进程，并打印唯一入口 URL
 #   5) 前端 App 重启：重启 launcher.service → maix.app.switch_app("kitchen_agent") 拉起新版
+#   5b) App 看门狗：安装 zaoling-watchdog.service（崩溃自动拉起、陈旧 busy 锁清理、指数退避）
 #   6) 输出手机/电脑统一入口（http://<lan>:8770/ 与 /capture）
 #
 # 用法：
@@ -26,6 +27,7 @@ LEGACY_APP_DIR="/maixapp/kitchen-agent"
 CONFIG_DIR="/root/.config/zaoling"
 LEGACY_CONFIG_DIR="/root/.config/kitchen-agent"
 CONSOLE_SERVICE="zaoling-console.service"
+WATCHDOG_SERVICE="zaoling-watchdog.service"
 # 历史独立手机补拍服务（已合并进 8770 统一站；变量仅用于停用/归档/清理旧端口）
 PHOTO_SERVICE="zaoling-photo-inbox.service"
 APPS_DIR="/maixapp/apps"
@@ -83,7 +85,7 @@ if [ "$APPLY" = 0 ]; then
   echo "[dry-run] 前屏 App 同步：${RSYNC_APP[*]}"
   echo "[dry-run] 安装并重启统一站服务：${CONSOLE_SERVICE} (:$CONSOLE_PORT，管理台 / + 手机补拍 /capture)"
   echo "[dry-run] 退役旧独立补拍服务：${PHOTO_SERVICE} (:$LEGACY_PHOTO_PORT) 与 kitchen-photo-inbox.service"
-  echo "[dry-run] 重启 launcher + 拉起 ${APP_ID}（可用 --no-restart-app 跳过）"
+  echo "[dry-run] 重启 launcher + 拉起 ${APP_ID}，安装并启动 ${WATCHDOG_SERVICE}（可用 --no-restart-app 跳过）"
   echo "== dry-run 结束；加 --apply 执行（每次执行都会替换为新版，可反复跑）"
   exit 0
 fi
@@ -267,8 +269,42 @@ PY
       echo 'APP_NOT_RUNNING'
     fi
     systemctl is-active launcher.service"
+
+  echo "-- 5b/6 安装/刷新并启动 App 看门狗（${WATCHDOG_SERVICE}）"
+  ssh "${SSH_OPTS[@]}" "$HOST" "set -e
+    cat > /etc/systemd/system/${WATCHDOG_SERVICE} <<'UNIT'
+[Unit]
+Description=ZaoLing Board App Watchdog (auto-restart kitchen_agent with backoff)
+After=launcher.service
+[Service]
+Type=simple
+WorkingDirectory=${APP_DIR}
+Environment=KITCHEN_ENV=qa
+Environment=LD_LIBRARY_PATH=/usr/local/lib:/usr/lib:/opt/lib:/opt/usr/lib:/soc/lib
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/env python3 ${APP_DIR}/scripts/board_watchdog.py --loop --interval 5 --out ${APP_DIR}/data/board_watchdog.json --event-log ${APP_DIR}/data/board_watchdog.jsonl --busy-lock /maixapp/modelbest/run/busy --dead-threshold 1 --backoff-base 5 --backoff-max 60
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable '${WATCHDOG_SERVICE}' >/dev/null 2>&1 || true
+    systemctl restart '${WATCHDOG_SERVICE}'
+    sleep 2
+    systemctl is-active '${WATCHDOG_SERVICE}'
+    python3 - <<'PY'
+import json
+from pathlib import Path
+p = Path('${APP_DIR}/data/board_watchdog.json')
+try:
+    d = json.loads(p.read_text(encoding='utf-8'))
+    print('WATCHDOG_OK checks=%s restarts=%s last_action=%s' % (d.get('checks'), d.get('restarts'), d.get('last_action')))
+except Exception as e:
+    print('WATCHDOG_STATUS_PENDING', type(e).__name__, e)
+PY"
 else
-  echo "-- 5/6 跳过 App 重启（--no-restart-app）"
+  echo "-- 5/6 跳过 App 重启（--no-restart-app）；看门狗不启动，避免维护期间自动拉起"
 fi
 
 echo "-- 6/6 输出手机 / 局域网统一入口"

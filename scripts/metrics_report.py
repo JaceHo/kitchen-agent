@@ -36,6 +36,11 @@ PREFILTER_BENCH = ROOT / "data" / "board_prefilter_bench.json"
 PREFILTER_REAL = ROOT / "data" / "kitchen_real_prefilter_stove_view.json"
 POWER_JSON = ROOT / "data" / "board_power_test.json"
 MAP_JSON = ROOT / "data" / "map_latency.json"
+DYNAMIC_JSON = ROOT / "data" / "board_dynamic_eval.json"
+WATCHDOG_TEST_JSON = ROOT / "data" / "board_watchdog_restart_test.json"
+SOAK_JSON = ROOT / "data" / "board_soak.json"
+SOAK_PRE_FIX_JSON = ROOT / "data" / "board_soak_pre_console_fix.json"
+SOAK_24H_PROGRESS_JSON = ROOT / "data" / "board_soak_24h_inprogress.json"
 
 
 def _read_json(path: Path) -> dict | None:
@@ -191,6 +196,76 @@ def _metrics() -> dict:
         "note": mp.get("note") or "板端 MAP MiniCPM-V 真实请求时延（含网络）",
     }
 
+    # W2 历史审计/动态帧差 + W6 看门狗/长稳（2026-12-23 真板补测）
+    de = _read_json(DYNAMIC_JSON) or {}
+    patrol = de.get("patrol") or {}
+    pf = de.get("prefilter") or {}
+    fd = de.get("frame_diff_archive") or {}
+    wd = _read_json(WATCHDOG_TEST_JSON) or {}
+    wsnap = wd.get("watchdog_snapshot") or {}
+    soak = _read_json(SOAK_JSON) or {}
+    soak_pre = _read_json(SOAK_PRE_FIX_JSON) or {}
+    soak_24 = _read_json(SOAK_24H_PROGRESS_JSON) or {}
+    def _soak_brief(d: dict) -> dict:
+        if not d:
+            return {}
+        return {
+            "verdict": d.get("verdict"),
+            "samples": d.get("samples"),
+            "duration_sec": d.get("duration_sec"),
+            "reasons": d.get("reasons") or [],
+            "console": d.get("console") or {},
+            "memory_avail_mb": ((d.get("memory") or {}).get("mem_avail_mb") or {}),
+            "app_rss_mb": ((d.get("app") or {}).get("rss_mb") or {}),
+            "restarts": (d.get("app") or {}).get("restarts"),
+        }
+    metrics["board_w2_w6"] = {
+        "dynamic_eval": {
+            "source": "data/board_dynamic_eval.json",
+            "records_total": de.get("records_total"),
+            "rounds": patrol.get("rounds"),
+            "span_hours": patrol.get("span_hours"),
+            "max_gap_sec": patrol.get("max_gap_sec"),
+            "risk_counts": patrol.get("risk_counts") or {},
+            "unknown_round_rate": patrol.get("unknown_round_rate"),
+            "target_verdicts": patrol.get("target_verdicts"),
+            "target_unknown_rate": patrol.get("target_unknown_rate"),
+            "prefilter": {
+                "sessions": pf.get("sessions"), "total": pf.get("total"),
+                "analyzed": pf.get("analyzed"), "skipped": pf.get("skipped"),
+                "save_pct": pf.get("save_pct"),
+                "max_reuse_cap_seen": pf.get("max_reuse_cap_seen"),
+            },
+            "frame_diff": {
+                "pairs_compared": fd.get("pairs_compared"),
+                "threshold": fd.get("threshold"),
+                "static_lt_threshold": fd.get("static_lt_threshold"),
+                "dynamic_ge_threshold": fd.get("dynamic_ge_threshold"),
+                "dynamic_share_pct": fd.get("dynamic_share_pct"),
+                "diff_p50": fd.get("diff_p50"),
+                "diff_p95": fd.get("diff_p95"),
+                "diff_max": fd.get("diff_max"),
+            },
+            "note": "历史审计照片/摘要以办公桌为主，不是真实厨房 6 场景动态评测",
+        },
+        "watchdog": {
+            "source": "data/board_watchdog_restart_test.json",
+            "recovery_elapsed_sec": wd.get("recovery_elapsed_sec"),
+            "under_10s": wd.get("under_10s"),
+            "restarts": wsnap.get("restarts"),
+            "failures": wsnap.get("failures"),
+            "last_history": (wsnap.get("restart_history") or [])[-1:] ,
+            "note": "write /tmp/run_app.txt + restart launcher 的自恢复实测",
+        },
+        "soak": _soak_brief(soak),
+        "soak_pre_fix": _soak_brief(soak_pre),
+        "soak_24h_progress": dict(
+            _soak_brief(soak_24),
+            source="data/board_soak_24h_inprogress.json",
+            note="post-fix 24h soak 5 分钟阶段快照，仍在板端运行，未满 24h",
+        ),
+    }
+
     # 声光电屏规范规模
     try:
         from kitchen import feedback
@@ -217,6 +292,12 @@ def _md(metrics: dict) -> str:
     pfs = (metrics.get("prefilter") or {}).get("runs") or []
     pw = metrics.get("power") or {}
     mp = metrics.get("map_latency") or {}
+    w2 = metrics.get("board_w2_w6") or {}
+    de = w2.get("dynamic_eval") or {}
+    wd = w2.get("watchdog") or {}
+    soak = w2.get("soak") or {}
+    soak_pre = w2.get("soak_pre_fix") or {}
+    soak_24 = w2.get("soak_24h_progress") or {}
     tests = metrics.get("tests") or {}
     git = metrics.get("git") or {}
     fb = metrics.get("feedback") or {}
@@ -276,6 +357,18 @@ def _md(metrics: dict) -> str:
         "|---|---|---|",
         f"| 唤醒首帧预览 | {('触摸 ' + str(wake.get('touch')) + ' ms') if wake.get('touch') is not None else '未测'} · {('语音 ' + str(wake.get('voice')) + ' ms') if wake.get('voice') is not None else '未测'} | 休眠中触摸/语音唤醒到预览刷新；来源 `data/board_power_test.json` |",
         f"| 降亮 / 熄屏背光 | {pw.get('dim_backlight')} / {pw.get('sleep_backlight')}（初始 {pw.get('initial_backlight')}） | 熄屏时停止 UI 重绘与相机高频预览，语音监听保持 |",
+        "",
+        "## 6.5 W2/W6 真板补测（2026-12-23）",
+        "",
+        "| 指标 | 数值 | 说明 / 边界 |",
+        "|---|---|---|",
+        f"| 历史巡检审计（W2） | {de.get('rounds')} 轮 / {de.get('span_hours')}h；unknown 轮次率 **{(float(de.get('unknown_round_rate') or 0) * 100):.2f}%**；目标 unknown 率 {(float(de.get('target_unknown_rate') or 0) * 100):.2f}% | 来源 `data/board_dynamic_eval.json`；**历史场景以办公桌为主，不是真实厨房动态评测** |",
+        f"| 历史预筛节省（W2） | {(de.get('prefilter') or {}).get('sessions')} 会话 / {(de.get('prefilter') or {}).get('total')} 次目标 / 省 **{(de.get('prefilter') or {}).get('save_pct')}%** | `max_reuse_cap_seen={(de.get('prefilter') or {}).get('max_reuse_cap_seen')}`（旧历史会话多无 cap） |",
+        f"| 历史相邻帧差（W2） | {(de.get('frame_diff') or {}).get('pairs_compared')} 对；动态占比 **{(de.get('frame_diff') or {}).get('dynamic_share_pct')}%**（阈值 {(de.get('frame_diff') or {}).get('threshold')}，p95={(de.get('frame_diff') or {}).get('diff_p95')}） | 只输出聚合，不搬运照片；不代表真实厨房动态率 |",
+        f"| 看门狗 kill -9 自恢复（W6） | **{wd.get('recovery_elapsed_sec')}s**（≤10s pass={wd.get('under_10s')}） | 来源 `data/board_watchdog_restart_test.json`；`write /tmp/run_app.txt + restart launcher` |",
+        f"| soak pre-fix（发现问题） | verdict **{soak_pre.get('verdict') or '-'}** · {soak_pre.get('samples') or '-'} 样本 · console 失败 {((soak_pre.get('console') or {}).get('failures')) if soak_pre else '-'} | 看板每次重哈希全部历史照片导致线程堆积/OOM；见 `data/board_soak_pre_console_fix.json` |",
+        f"| soak post-fix 基线 | verdict **{soak.get('verdict') or '运行中'}** · {soak.get('samples') if soak.get('samples') is not None else '-'} 样本 · {soak.get('duration_sec') if soak.get('duration_sec') is not None else '-'}s · console 失败 {((soak.get('console') or {}).get('failures'))} | 来源 `data/board_soak.json`；294s 短测标 SMOKE，不冒充 24h |",
+        f"| 24h soak 阶段快照 | verdict **{soak_24.get('verdict') or '运行中'}** · {soak_24.get('samples') if soak_24.get('samples') is not None else '-'} 样本 · {soak_24.get('duration_sec') if soak_24.get('duration_sec') is not None else '-'}s · console 失败 {((soak_24.get('console') or {}).get('failures')) if soak_24 else '-'} | 来源 `data/board_soak_24h_inprogress.json`；板端 86400s soak 仍在运行，未满 24h |",
         "",
         "## 7. 声光电屏反馈规范",
         "",

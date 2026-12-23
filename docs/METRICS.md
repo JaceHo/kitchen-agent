@@ -1,14 +1,14 @@
 # 灶灵 ZaoLing · 硬数字与口径清账（唯一真源）
 
-> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-23 17:44:52。
+> 由 `scripts/metrics_report.py` 自动生成；生成时间 2026-12-23 18:32:44。
 > 对外材料（README / PITCH / 提交材料）不再手写散落计数，统一引用本页并由 `scripts/claims_lint.py` 守门。
 
 ## 1. 代码与测试
 
 | 指标 | 数值 | 复算命令 / 说明 |
 |---|---|---|
-| 分支 / 提交 | `main` @ `6b3fe33` | `git rev-parse --short HEAD` |
-| 全量 pytest 收集用例 | 1916 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
+| 分支 / 提交 | `main` @ `a8edf49` | `git rev-parse --short HEAD` |
+| 全量 pytest 收集用例 | 1927 例 | `python3 -m pytest --collect-only -q`（以本机实测为准） |
 | claims 口径守门 | `python3 scripts/claims_lint.py` | 禁词 + 必含口径 + 数字对齐 `data/metrics.json` |
 
 ## 2. 菜谱库与覆盖率（本地确定性检索）
@@ -49,6 +49,18 @@
 |---|---|---|
 | 唤醒首帧预览 | 触摸 156 ms · 语音 267 ms | 休眠中触摸/语音唤醒到预览刷新；来源 `data/board_power_test.json` |
 | 降亮 / 熄屏背光 | 25.0 / 0.0（初始 49.47） | 熄屏时停止 UI 重绘与相机高频预览，语音监听保持 |
+
+## 6.5 W2/W6 真板补测（2026-12-23）
+
+| 指标 | 数值 | 说明 / 边界 |
+|---|---|---|
+| 历史巡检审计（W2） | 822 轮 / 45.3h；unknown 轮次率 **3.53%**；目标 unknown 率 3.68% | 来源 `data/board_dynamic_eval.json`；**历史场景以办公桌为主，不是真实厨房动态评测** |
+| 历史预筛节省（W2） | 19 会话 / 2277 次目标 / 省 **94.3%** | `max_reuse_cap_seen=True`（旧历史会话多无 cap） |
+| 历史相邻帧差（W2） | 797 对；动态占比 **5.1%**（阈值 6.0，p95=6.034） | 只输出聚合，不搬运照片；不代表真实厨房动态率 |
+| 看门狗 kill -9 自恢复（W6） | **3.523s**（≤10s pass=True） | 来源 `data/board_watchdog_restart_test.json`；`write /tmp/run_app.txt + restart launcher` |
+| soak pre-fix（发现问题） | verdict **FAIL** · 15 样本 · console 失败 14 | 看板每次重哈希全部历史照片导致线程堆积/OOM；见 `data/board_soak_pre_console_fix.json` |
+| soak post-fix 基线 | verdict **SMOKE** · 26 样本 · 294.14s · console 失败 0 | 来源 `data/board_soak.json`；294s 短测标 SMOKE，不冒充 24h |
+| 24h soak 阶段快照 | verdict **PASS** · 11 样本 · 321.23s · console 失败 0 | 来源 `data/board_soak_24h_inprogress.json`；板端 86400s soak 仍在运行，未满 24h |
 
 ## 7. 声光电屏反馈规范
 

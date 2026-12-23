@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -111,13 +112,23 @@ def _retryable_error(exc: BaseException) -> bool:
     return isinstance(exc, (urllib.error.URLError, TimeoutError, OSError))
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(float(str(raw).strip()))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def analyze_image(
     path: str,
     api: str | None = None,
     model: str | None = None,
     prompt: str = PROMPT,
-    timeout: int = 120,
-    retries: int | None = 1,
+    timeout: int | None = None,
+    retries: int | None = None,
     retry_delay: float = 0.4,
 ) -> dict:
     """返回 {"scene":..., "hazards":[...], "normal":bool, "summary":...}。
@@ -125,7 +136,15 @@ def analyze_image(
     未显式传参时按 KITCHEN_ENV（dev/qa/prod）取 model.api_base / model.model。
     retries：对断网/超时/429/5xx 做有界指数退避重试（默认 1 次）；4xx/坏响应
     不重试。最终失败仍按「判定失败/未知」返回，由 patrol 转人工。
+    timeout/retries 未显式传入时读 KITCHEN_VLM_TIMEOUT / KITCHEN_VLM_RETRIES
+    （默认 120s / 1 次，兼容既有调用；板端入口可收紧，避免上游挂起阻塞整轮巡检）。
     """
+    if timeout is None:
+        timeout = max(1, _env_int("KITCHEN_VLM_TIMEOUT", 120))
+    else:
+        timeout = max(1, int(timeout))
+    if retries is None:
+        retries = max(0, _env_int("KITCHEN_VLM_RETRIES", 1))
     api = settings.chat_completions_url(api or settings.model_endpoint(DEFAULT_API))
     model = model or settings.get("model.model", DEFAULT_MODEL)
     try:
