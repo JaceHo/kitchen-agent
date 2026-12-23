@@ -232,6 +232,7 @@ def test_classify_mode_command_user_examples_and_variants():
     assert classify_mode_command("结束巡检模式") == "recipe"
     assert classify_mode_command("从巡检切到菜谱") == "recipe"
     assert classify_mode_command("从巡检切到烹饪") == "recipe"
-    # 否定/无关闲聊/空不猜
-    for text in ("不要切菜谱", "别巡检", "今天天气不错", "我出门了", "", "   "):
+    # 否定/无关闲聊/空不猜；ASR 截断尾「模式。」不能反向切回烹饪
+    for text in ("不要切菜谱", "别巡检", "今天天气不错", "我出门了", "",
+                 "   ", "模式", "模式。", "的模式。", "个模式", "切换模式"):
         assert classify_mode_command(text) is None, (text, classify_mode_command(text))

@@ -479,7 +479,18 @@ def classify_mode_command(text: str) -> str | None:
         lr = max(r_positions) if r_positions else -1
         return "patrol" if lp > lr else "recipe"
     if has_pattern:
-        return "recipe"              # 容忍「烹饪模式 / 菜谱模式」被 ASR 听成「爱股模式」
+        # 容忍「烹饪模式 / 菜谱模式」被 ASR 听成「爱股模式 / 爱虎模式」，
+        # 但裸「模式。」是「巡检模式。」被截断后的尾片（2026-12-23 真机事故：
+        # 巡检应答后 3s 又来一句「模式。」，旧逻辑把它误切回烹饪）。
+        # 只有「模式」前有至少两个实义汉字、且不是通用切换/指代词时才认烹饪。
+        idx = t.find("模式")
+        prefix = t[:idx] if idx > 0 else ""
+        prefix_cn = re.findall(r"[\u4e00-\u9fff]", prefix)
+        if len(prefix_cn) >= 2 and prefix not in (
+                "那个", "这个", "什么", "怎么", "切换", "回到", "进入",
+                "打开", "开始", "关闭", "结束", "退出", "停止"):
+            return "recipe"
+        return None
     return None
 
 
