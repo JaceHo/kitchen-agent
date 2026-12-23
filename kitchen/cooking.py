@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import interaction, recipe_qa, settings, social, voice_attention
+from . import culinary_tips, interaction, recipe_qa, settings, social, voice_attention
 from .camera import image_data_url
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
@@ -2080,6 +2080,18 @@ class CookSession:
         # L2 菜谱上下文问答：疑问句（这一步怎么做/火候/用量/为什么…）优先确定性回答
         qa = (self._lookup_recipe_question(text, now=arg_now)
               if act == "unknown" else None)
+        if qa is None and act == "unknown":
+            # 步骤锚定的口语时长问句（「排骨焯水要多久」）不走修复，直接答本步时长。
+            if culinary_tips.is_step_duration_question(
+                    text, self.dish, self.idx, self.done):
+                qa = self._lookup_recipe_question(
+                    text, intent="step_time", now=arg_now)
+            else:
+                # L1.5：菜谱没写的家常常识（如排骨焯水用冷水还是热水）。
+                # ASR 常把问句截短（「排骨焯水用什」「排骨焯水的水」），
+                # 这里按“当前步骤 + 关键词”兜底，不要求完整疑问句。
+                qa = culinary_tips.answer_step_tip(
+                    text, self.dish, self.idx, self.done)
         if qa is not None and suppress_ai_deferral:
             # 上层已判断这是手动/唤醒的开放问题且 Omni 可用：
             # 确定性菜谱没写答案时不要先播「可以说问AI」再让用户重复一遍。
@@ -2099,9 +2111,12 @@ class CookSession:
             return {"voice": "", "screen": "", "done": self.done,
                     "step": None, "ignored": True, "deduped": False}
         self._unknown_streak += 1
+        step_text = ""
+        if 1 <= self.idx <= len(self.steps):
+            step_text = str(self.steps[self.idx - 1] or "").strip()
         msg = social.cook_unknown_reply(
             dish_name(self.dish), self.idx, len(self.steps), self.done,
-            attempt=self._unknown_streak)
+            attempt=self._unknown_streak, step=step_text)
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None,
                 "unknown": True, "attempt": self._unknown_streak}

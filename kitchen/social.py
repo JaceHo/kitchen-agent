@@ -83,7 +83,7 @@ def completion_voice(dish: str) -> str:
 
 
 def cook_unknown_reply(dish: str, idx: int, total: int, done: bool,
-                       attempt: int = 1) -> str:
+                       attempt: int = 1, step: str = "") -> str:
     """做菜中没听懂：分级修复（第1次给状态+二选一，第2次收窄选项，第3次停止猜测）。
 
     保留「没听懂」诚实口径与当前进度/出口；环境噪声由上层（ambient 静默）拦截，
@@ -112,12 +112,16 @@ def cook_unknown_reply(dish: str, idx: int, total: int, done: bool,
         return (f"我先不猜了——{name}已经做好，屏幕上有最后一步；"
                 "需要时说「重复」或「问AI」。")
     if i >= 1 and n >= 1:
+        step_txt = str(step or "").strip()
+        step_hint = f"，当前是「{step_txt[:18]}」" if step_txt else ""
         if tier <= 1:
-            return (f"我在呢，刚才没听懂——现在第{i}步，共{n}步。"
-                    "你是问「这一步多久」，还是让我「下一步」？")
+            return (f"我在呢，刚才没听懂——现在第{i}步，共{n}步{step_hint}。"
+                    "你是问「这一步多久」、这一步怎么做，还是让我「下一步」？"
+                    "也可以直接说「问AI」。")
         if tier == 2:
             return (f"还是没听懂——还在第{i}步，共{n}步。"
-                    "直接说「下一步」或「重复」；问时长就说「这一步多久」。")
+                    "直接说「下一步」或「重复」；想问这一步怎么做或多久就直接问，"
+                    "想自由问就说「问AI」。")
         return (f"我先不猜了——还在第{i}步，共{n}步；看屏幕，"
                 "或者说「下一步」「重复」「问AI」。")
     if tier <= 1:
