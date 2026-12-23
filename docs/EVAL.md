@@ -11,7 +11,7 @@
 | qa 板上视觉判定（**LAN 本地 MiniCPM-V**） | 板端真实 640×480 相机帧 → 局域网 Mac 本机 `MiniCPM-V-4_6-Q4_K_M.gguf` :18081 | 真实厨房 1 轮 2 目标：stove 报「电线杂乱」高置信（触发 screen_alert+voice_callout），appliance state=unknown；person 返回顶层 `item/hazards` 错位结构（结构化漂移如实记录）；事件链 `ok=2`。单帧 `vision.analyze_image` 早前实测 **8.48s**（单样本）；原始 `data/lan_local_vlm_board.json`、`data/board_p0_p1_evidence.json` |
 | 降本预筛 | 16×16 帧差 `PrefilterState`，阈值 6.0，interval 2s，真实厨房静态机位 4 轮×3 目标（stove/sink/person） | 线缆/置物架视角 `total=12, analyzed=5, skipped=7, save_pct=58.3`（末轮 diff 5.2–5.6，接近阈值）；同日灶台视角 `12→3, save_pct=75.0`（diff 0.23–0.27）；真动态帧**未测**；原始 `data/board_prefilter_bench.json`、`data/kitchen_real_prefilter_stove_view.json` |
 | 断网/不可达降级 | 真实厨房机位，板端 `MAP_API_BASE=http://127.0.0.1:9/v1`，away 模式 2 目标 | 两目标 `normal=false`、`判定失败（URLError）`；整体 **`risk=unknown`（不假报 safe）**；事件动作 `screen_alert+manual_confirm`；`local_cv.available=true`、`person_present_source=local_yolo`；事件链 `ok=2`；原始 `data/board_offline_failure.json` |
-| qa 板端实时问答 Omni | MAP `MiniCPM-o-4.5-Realtime`，板端真实相机帧 + AudioIO | ready 1.3s（UI 同跑 1.79s）；首文本约 4.2s（含 1.5s 播报）；30 分片 ≈3.0s；UI 闭环通过；回声/打断/真人触控**未测**；详见 §4 |
+| qa 板端实时问答 Omni | MAP `MiniCPM-o-4.5-Realtime`，板端真实相机帧 + AudioIO | ready 1.3s（UI 同跑 1.79s）；首文本约 4.2s（含 1.5s 播报）；30 分片 ≈3.0s；UI 闭环通过；真板真实外放回声与顺序多轮已补测，生成中打断未通过，真人触控未测；详见 §4 / §4.2 |
 | dev 本地 Omni | 本机 `MiniCPM-o 4.5 GGUF` + `llama.cpp-omni` :19080 `/backend` WebSocket；音频 WAV 回放/虚拟设备 | 主链路已接（`OmniMode` local `/backend` + 夹具帧 + `FileOmniAudio` WAV 回放）；实测 ready 4.09s（空闲 1.47s）、首文本 16.44s（空闲 6.81s）、首音频 20.06s、10 片/48000 B；详见 §4.1；真实 Mac 声卡双工**未测** |
 
 ## 2. dev 食材识别（本机 llama.cpp）
@@ -88,7 +88,8 @@
 | UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸 + 真实屏/相机/ASR/AudioIO | 通过；返回烹饪页并显示「已结束实时问答」 |
 | 回声闭环（修复后短问答，真实外放） | 板端 AudioIO subband + mic_duck=0.2 + PacedSpeaker + AEC 时钟修补；主机播报「鸡蛋要煎多久？」 | **AEC locked=true / delay=589ms / adapted=true / suppress_db=8.2dB / far_frames=49**；回答「鸡蛋倒进锅里，中小火煎。」；结束后 4s 静默仅 listen，无自触发 |
 | 回声闭环（修复后长回答） | 主机播报「西红柿炒鸡蛋怎么做？」；连续 TTS 播放 | **locked 持续 true / far_frames=860 / delay 434–856ms**；播放期麦克风峰值 RMS 从修复前 4032–4053 降到 ~1.6–1.9k；无多段自触发 |
-| 真人插话打断 / 真实厨房噪声 | 真人操作 | **未测**（自动播报回声闭环已测；真人打断听感、真实厨房噪声仍需实测） |
+| 真实外放回声 / 连续多轮 / 生成中打断（2026-12-23 补测） | 松果CAM 真实 AudioIO + Mac 扬声器合成语音 + MAP | **顺序多轮通过**（Q1→答完后 Q3 均答出）；**生成中插话打断未通过**（真声学与协议层数字注入均未打断）；AEC 抑制仅 2–5dB，主要靠 `mic_duck=0.2`；详见 §4.2 |
+| 真人自然语音插话 / 真实厨房噪声 | 真人操作 | **未测**（本轮只测 Mac 合成语音；真实厨房噪声、真人听感仍需实测） |
 | 真人手指触屏 | 物理触摸 | **未测**（本轮为脚本注入触摸） |
 
 ## 4.1 MiniCPM-o dev 本机实测（Mac，2026-12-21，非板端）
@@ -106,6 +107,22 @@
 | 本地人形预筛 | dev `DevPersonProbe(auto)` OpenCV HOG，夹具帧 | **~0.56s**，`available=true person_present=false source=local_cv_mac`；mimic 模式 <1ms |
 | 真实 Mac 麦克风/扬声器双工一轮 | `omni_audio_worker.py` + `~/code/ai/voice-venv`；UGREEN USB MIC-CM564（input idx=2）+ Mac mini Speakers（output idx=3） | **已测**：ready=1.03s；提问期麦克风 RMS 712/595/765/215，静默期 1–7；最终文本「看菜谱，鸡蛋中小火煎一分钟就好啦。」；音频 10 片 / 48000B（24k S16）；无 error、worker healthy、停止后 `_proc=None`。Mac 无 AEC，外放被自麦拾到 RMS 171/368 属平台边界 |
 
+
+## 4.2 MiniCPM-o 真板声学专项验证（2026-12-23，qa board + dev）
+
+条件：QA 板 `maixcam2-943c` 直连 Mac；真实 `AudioIO`（`subband` AEC / `mic_duck=0.2`）与真实 `RealtimeEngine` + MAP；Mac 扬声器 `Mac mini Speakers` 播报 MAP TTS 合成问题（测试时临时把 Mac 输出音量 38→72，测完已恢复 38）；为独占音频硬件，测试期间停 `launcher.service`/`kitchen_agent`，测完已恢复在线（`zaoling-console.service`、`launcher.service` active，App pid 35469，dashboard 200）。
+
+| 验证项 | 实测 |
+|---|---|
+| MAP 文本事件 | 逐块 `response.output.delta kind=text` 无 `text/delta/transcript` 字段；长回答末尾可补发一次全文快照 `{'kind':'text','response_id':..., 'text':'…'}`（多轮探针 Q1/Q2 均有）。**无流式转写，UI 文字是 best-effort 末次快照；语音仍是主通道** |
+| 板端麦克风拾取 Mac 扬声器（音量 38） | 基线 RMS≈0.004；播报「下一步，把鸡蛋倒进锅里」时 unit RMS 0.00985/0.01181（peak 0.0505/0.0606），声学耦合成立但电平偏低 |
+| AudioIO 回声对比（MAP TTS 5.44s 真实外放） | `aec=off, duck=1.0`：播放期 RMS 中位 0.50106（max 0.63051）；`subband, duck=0.2`：播放期 0.03952（max 0.05849），AEC locked=1/adapted=1/suppress_db=2.16/delay=932.56ms；`subband, duck=1.0`：播放期 0.38295，AEC suppress_db=3.23/delay=481.12ms。**AEC 单独仅 2–3dB，主要靠 duck 0.2 压回声**；播放期反复出现 300–575ms 采集断裂并深压 0.5s |
+| QA 真声学端到端（Mac 扬声器 TTS 三问） | Q1「西红柿炒鸡蛋怎么做？」→ 答出（44 段音频 4.4s，末次文字快照「先炒鸡蛋，再炒西红柿，合炒调味。」）；**Q2「盐什么时候放？」在 Q1 回答播放中插入 → 无任何文字/新音频响应**；Q3「要炒多久？」在安静后问 → 答出「嗯，大概五六分钟就可以了。」（33 段音频 3.3s）。**顺序多轮通过；生成中打断未通过** |
+| 协议层数字插话（排除声学） | Q1 回答流式输出期间，直接把 Q2 的 16k PCM16（MAP TTS 合成）按 1s unit 注入麦克风输入；Q1 继续输出 82 段音频并结束，Q2 在随后 14s 内无响应。官方 MAP 协议只有 `session.close`，无 `response.cancel/interrupt`。**生成中打断失败不是纯声学问题** |
+| dev 真声学（Mac 本机） | `KITCHEN_DEV_MIMIC=0 KITCHEN_ENV=dev KITCHEN_TEST_HARDWARE=1 pytest tests/test_current_hardware_angles.py::test_c3_...` → **1 passed in 24.19s**：Mac 扬声器播报含「下一步」被 pause 不自触发，真人「下一步」只生效一次。Mac 无硬件 AEC 仍是平台边界 |
+
+结论：**顺序多轮可在真板声学环境验证；AEC 回声闭环可控但抑制量弱（2–5dB）；生成中 barge-in 在 MAP 实时协议/服务端层面不支持，不能对外宣称「全双工可打断」。** 真实厨房噪声与真人自然语音仍未测。
+
 ## 5. 未验证清单（诚实边界）
 
 | 指标 | 条件 | 状态 / 原因 |
@@ -116,7 +133,7 @@
 | 小时 token / 费用 | 1 小时真实使用 | **未测**（按 MAP 计费页核对后回填） |
 | 本地 MiniCPM-V 多帧统计延迟 / unknown 率 | LAN 本地模式、≥30 帧 | **未测**（已有真实厨房 2 目标单轮 + 早前屏幕帧样本；观察到结构化漂移与高置信线缆告警；样本不足统计均值/unknown 率） |
 | 真实厨房 MAP 误报/unknown 率 | 真实厨房小样本 | **未统计**（灶台视角 1 轮 3 目标中水槽目标误报置物架瓶罐 1 次；仅小样本观察） |
-| 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环已在真板修复并验证（AEC locked/adapted、4s 静默无自触发）；**真人插话打断听感与真实厨房噪声仍未测** |
+| 真人厨房外放回声/打断 | 真实厨房环境 | 自动播报回声闭环与顺序多轮已真板实测；**生成中插话打断未通过**（MAP 无 `cancel`、生成中丢弃输入；见 §4.2）；**真人自然语音与真实厨房噪声仍未测** |
 | 闲时省电整机功耗（瓦/电流） | active/dim/sleep 各 10 分钟，USB 功率计 | **未测**（无功率计；只测了背光硬件值、预览帧率、`/proc/stat` CPU 忙占比） |
 | 闲时省电 24h 长稳/语音唤醒率 | 真实厨房常驻 | **未测**（真机 bench 约 7.8s，2 轮 dim/sleep/wake，巡检用固定 safe 假分析；`--idle-sleep-audio` 真机声学唤醒未测） |
 | 营养粗估误差/份量真实克重 | 实际称重对照（≥20 道） | **未测**（菜谱无克重，只按食材类别默认克重 + ±30% 区间；不声称临床/精确） |

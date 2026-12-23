@@ -1404,7 +1404,7 @@ class KitchenUI:
             self._draw_text(c, image, right_x + 12, body_y, reply, FG,
                             scale=sc, max_chars=mc, max_lines=ml, line_h=lh)
         else:
-            hint = ("直接说话，可随时打断；\n可问：这一步怎么做？火候怎么判断？"
+            hint = ("直接说话，可连续追问；\n可问：这一步怎么做？火候怎么判断？"
                     if self.omni_state == "active"
                     else "正在连接 AI，稍等几秒…")
             body_y = top + 38
@@ -1416,7 +1416,7 @@ class KitchenUI:
 
         tip = ("正在连接 AI，准备好后直接说话即可"
                if self.omni_state == "connecting"
-               else "直接说话，可随时打断 · 例：火候怎么判断？")
+               else "直接说话，可连续追问 · 例：火候怎么判断？")
         c.draw_string(16, band_y + 5, tip, self._color(image, MUTED), scale=0.64)
         rects = self.button_rects()
         self._draw_button(c, image, "omni_stop", rects["omni_stop"],
