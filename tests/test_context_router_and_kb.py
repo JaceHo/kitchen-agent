@@ -164,3 +164,72 @@ def test_ui_context_only_truncated_question_auto_escalates_omni(tmp_path):
     assert req and req[0].get("trigger") == "context_auto", req
     assert req[0].get("route_escalate") is True
     assert not any("没听懂" in s for s in spoken), spoken
+
+
+def test_anchored_cooking_question_escalates_after_dialog_window():
+    """烹饪模式中 30s 接力窗过期，带当前步骤锚定的问句仍应升级 Omni；
+    无步骤/菜名锚定的闲聊与噪声仍不升级。"""
+    step = "生核桃仁摆入平盘摊开，微波炉高火烘30秒翻面再10秒至熟透，晾凉变脆"
+    for text in ("在翻那微波炉不是封闭的吗？这在。",
+                 "封闭的吗？可再停下来取出来再翻面。"):
+        d = context_router.decide(text, step=step, dish="琥珀核桃仁",
+                                  in_dialog_window=False, cooking_mode=True)
+        assert d["escalate"] is True and d["anchored_escalate"] is True, (text, d)
+        assert "anchored_cooking_question" in d["reasons"]
+    # 非问句碎片 / 噪声 / 无锚定闲聊不升级
+    for text in ("微波炉30秒。", "微波炉30秒再翻面，微波炉不是。", "I."):
+        d = context_router.decide(text, step=step, dish="琥珀核桃仁",
+                                  in_dialog_window=False, cooking_mode=True)
+        assert d["escalate"] is False, (text, d)
+    d = context_router.decide("这个能定时吗？", step=step, dish="琥珀核桃仁",
+                              in_dialog_window=False, cooking_mode=True)
+    assert d["escalate"] is False and d["anchored_escalate"] is False
+
+
+def test_ui_ambient_anchored_question_escalates_without_dialog_window(tmp_path):
+    import queue
+    import time
+    from kitchen import board_ui, recipe_qa
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_recipe_voice_sota_p0_p1 as fx
+
+    text = "下锅不是要先热锅吗？"
+    assert recipe_qa.is_open_question(text) is False
+    ui, touch = fx._make_ui()
+    fx._recipe_ready(ui)
+    ui.omni_available = True
+    touch.events = fx._press(ui.button_rects()["recipe_step"])
+    q = queue.Queue()
+    spoken, started = [], []
+    state = {"sent": False, "t0": time.time()}
+
+    def start_fn(ctx):
+        started.append(dict(ctx))
+        return {"ok": True, "session_id": 22, "mode": "inline"}
+
+    def live():
+        if ui.cook is not None and ui.cook_step and not state["sent"]:
+            ui.cook_voice_until = 0.0
+            q.put(text)
+            state["sent"] = True
+        return None
+
+    def done():
+        if time.time() - state["t0"] > 8.0:
+            return True
+        return bool(started)
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **fx._base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+            omni_start_fn=start_fn, omni_stop_fn=lambda: None,
+        ),
+    )
+    assert started, f"环境声中的步骤锚定问句应升级 Omni; events={fx._events(tmp_path)}"
+    req = [e for e in fx._events(tmp_path) if e["event"] == "voice_ai_request"]
+    assert req and req[0].get("trigger") == "context_auto", req
+    assert "anchored_cooking_question" in str(req[0].get("route_reasons") or ""), req
+    assert not any("没听懂" in s for s in spoken), spoken

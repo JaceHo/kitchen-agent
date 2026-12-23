@@ -89,12 +89,20 @@ def _conf_proxy(q: str, raw: str) -> float:
 
 def decide(text: str, *, step: str = "", dish: str = "",
            confidence=None, in_dialog_window: bool = True,
-           manual: bool = False, threshold: float = 0.55) -> dict:
-    """返回升级建议（不负责确定性回答，调用方须先跑 L1/L2/L1.5）。"""
+           manual: bool = False, cooking_mode: bool = False,
+           threshold: float = 0.55) -> dict:
+    """返回升级建议（不负责确定性回答，调用方须先跑 L1/L2/L1.5）。
+
+    cooking_mode=True 时，即使 30s 语音接力窗已过期，只要当前烹饪步骤/菜名
+    与问句有明确锚定（step_overlap/dish_mention）且带问句语气，也允许升级——
+    用户做菜时手上沾油/离开厨房，不会每次都先按语音或等 30s 窗口。
+    无锚定的环境闲聊仍受 directed 门控，保持沉默。
+    """
     raw = str(text or "").strip()
     q = _norm(raw)
     if not raw or not q:
-        return {"escalate": False, "score": 0.0, "threshold": float(threshold),
+        return {"escalate": False, "anchored_escalate": False,
+                "score": 0.0, "threshold": float(threshold),
                 "reasons": ["empty"], "signals": {}, "question_like": False,
                 "noise_like": True}
     directed = bool(manual or in_dialog_window)
@@ -111,6 +119,7 @@ def decide(text: str, *, step: str = "", dish: str = "",
     noise_like = (cn_count == 0 or cn_count <= 1 or
                   bool(_NOISE_WORDS_RE.match(raw or "")) or
                   all(ch in _STEP_STOP for ch in q))
+    question_like = bool(question_tone or truncated_tail)
 
     provided = _provided_conf(confidence)
     proxy = _conf_proxy(q, raw)
@@ -145,15 +154,22 @@ def decide(text: str, *, step: str = "", dish: str = "",
         score -= 0.45
         reasons.append("noise_like")
     score = round(max(0.0, min(1.0, score)), 3)
-    escalate = bool(directed and not noise_like and score >= float(threshold))
+    anchored = bool(cooking_mode and not directed and not noise_like
+                    and question_like and (step_overlap or dish_mention)
+                    and score >= float(threshold))
+    if anchored:
+        reasons.append("anchored_cooking_question")
+    escalate = bool(not noise_like and score >= float(threshold)
+                    and (directed or anchored))
     if escalate:
         reasons.append("escalate_to_omni")
     return {
         "escalate": escalate,
+        "anchored_escalate": anchored,
         "score": score,
         "threshold": float(threshold),
         "reasons": reasons,
-        "question_like": bool(question_tone or truncated_tail),
+        "question_like": question_like,
         "noise_like": noise_like,
         "step_overlap": step_overlap,
         "truncated_tail": truncated_tail,
@@ -165,6 +181,8 @@ def decide(text: str, *, step: str = "", dish: str = "",
             "truncated_tail": truncated_tail,
             "dish_mention": dish_mention,
             "directed": directed,
+            "cooking_mode": bool(cooking_mode),
+            "anchored": anchored,
             "cn_chars": cn_count,
         },
     }

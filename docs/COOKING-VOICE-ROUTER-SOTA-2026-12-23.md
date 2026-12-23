@@ -19,11 +19,11 @@ SenseVoice 截短成「呃，排骨焯水用什。」「排骨焯水的水。」
 | L2 菜谱真值 | `kitchen/recipe_qa.py` + `kitchen/cooking.py::_lookup_recipe_question` | 只答菜谱里写明的内容（步骤/用量/时长/原因） |
 | L1.5 厨房常识 | `kitchen/culinary_tips.py` + `kitchen/culinary_tips.json` | 动态水温规则 + 31 条可检索常识库（火候/煎鱼/腌肉/豆角安全/米饭水比…） |
 | 上下文路由 | `kitchen/context_router.py` | 只在 L1/L2/L1.5 未命中时打分：步骤词重叠 + 截断尾 + 疑问语气 + ASR 置信度/代理 |
-| L3 Omni | `kitchen/board_ui.py` | 仅在烹饪对话窗/手动语音且有明确上下文问句时自动升级；环境噪声永不升级 |
+| L3 Omni | `kitchen/board_ui.py` | 烹饪对话窗/手动语音，或烹饪模式下带当前步骤/菜名锚定的问句时自动升级；无锚定环境噪声永不升级 |
 
 ### 1. 上下文路由（替代 `is_open_question` 作为烹饪态自动升级条件）
 
-`kitchen/context_router.py::decide(text, step=..., dish=..., confidence=..., in_dialog_window=..., manual=...)`
+`kitchen/context_router.py::decide(text, step=..., dish=..., confidence=..., in_dialog_window=..., manual=..., cooking_mode=...)`
 返回 `escalate / score / reasons / signals`，核心信号：
 
 - `step_overlap`：当前步骤/菜名的 2-gram、动作字（水/火/油/盐…）与问句重叠（+0.25）
@@ -31,7 +31,7 @@ SenseVoice 截短成「呃，排骨焯水用什。」「排骨焯水的水。」
 - `truncated_tail`：以「用什/用啥/放什/的水/怎/什…」结尾的 ASR 截断尾（+0.20）
 - `asr_confidence`：若上游透传 `confidence`（0-1 或 0-100）直接用；没有时用文本质量代理（长度/非中文/口头噪声/重复字），并如实标记 `asr_conf_source="proxy"`
 - `noise_like`：英文/韩文/数字/单字/虚词碎片直接压分，强制不升级
-- 阈值默认 0.55；只有 `manual` 或 `in_dialog_window`（烹饪对话接力窗/唤醒）允许 `escalate=True`
+- 阈值默认 0.55；`manual` 或 `in_dialog_window`（烹饪对话接力窗/唤醒）允许 `escalate=True`；另外 `cooking_mode=True` 时，30s 接力窗过期后只要问句同时满足「有当前步骤/菜名锚定（`step_overlap` 或 `dish_mention`）+ 问句语气/截断尾 + 非噪声 + 分数过阈值」，也允许 `anchored_escalate` 升级 Omni（真机事故：琥珀核桃仁第1步「微波炉高火烘30秒…」，用户 35s 后问「微波炉不是封闭的吗？」因窗口过期被整段静默）。无锚定闲聊仍不升级。
 
 `kitchen/board_ui.py::_handle_recipe_voice` 集成：
 
