@@ -39,9 +39,10 @@ from . import audit_log as audit_mod
 from . import board
 from . import brand
 from . import camera as camera_mod
-from . import continuity, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
+from . import continuity, context_router, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
 from . import experience_memory
 from . import feedback as feedback_mod
+from . import pantry_store
 from . import state as state_mod
 from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
@@ -158,8 +159,10 @@ class KitchenUI:
         self.recipe_message = ""
         self.recipe_busy = False
         self.recipe_status = "把食材放镜头下，会自动识别；也可手机补图或随口说"
-        # 统一食材池（相机/手机/口述）+ 用户确认门
+        # 统一食材池（相机/手机/口述 + 管理台家里食材本）+ 用户确认门
         self.pool = IngredientPool()
+        self._pantry_path: str | None = None   # run_ui_loop 绑定共享 pantry.json 后启用持久化
+        self._pantry_last_error: str = ""
         self.pool_confirm = False       # 显示食材池确认页（点食材可去掉/恢复）
         self.pool_page = 0              # 食材池确认页翻页（每页 8 块，CRO v4）
         self.recipe_confirmed = False   # 用户已确认食材池，才允许出推荐/进教学
@@ -173,7 +176,7 @@ class KitchenUI:
         self.voice_prompt = ""
         self.cook_voice_until = 0.0     # 烹饪对话接力窗截止时间（time.time）
         # MiniCPM-o 实时问答（可选模式；不接管巡检/步骤状态机）
-        self.omni_available = False     # 顶栏「问AI」按钮是否显示
+        self.omni_available = False     # 实时问答能力是否可用（入口为语音口令/开放问题自动升级）
         self.omni_state = ""            # "" | connecting | active
         self.omni_mode = ""             # inline
         self.omni_status = ""
@@ -631,9 +634,66 @@ class KitchenUI:
             self.live_error = str(error or "画面暂不可用")
 
     # ------------------------------------------------------------ 统一食材池
+    def bind_pantry(self, path: str | None) -> None:
+        """绑定管理台共用的 pantry.json；已有关联的本地食材先并入，避免丢状态。"""
+        self._pantry_path = str(path) if path else None
+        self._pantry_last_error = ""
+        if not self._pantry_path or not self.pool.active_names():
+            return
+        for name in self.pool.active_names():
+            srcs = self.pool.sources_of(name) or ["manual"]
+            self._persist_pantry_add([name], "+".join(srcs))
+
+    def sync_from_pantry_items(self, items: list[dict], *, replace: bool = False) -> None:
+        """把 pantry.json 条目装进食材池（管理台来源/手机/口述/相机来源保留）。"""
+        pool = IngredientPool() if replace else self.pool
+        for name, srcs in pantry_store.to_pool_items(items):
+            for src in srcs:
+                pool.add([name], src)
+        if replace:
+            self.pool = pool
+        self.ingredients = self.pool.active_names()
+
+    def _persist_pantry_add(self, names, source: str) -> dict | None:
+        if not self._pantry_path:
+            return None
+        try:
+            res = pantry_store.add_items(self._pantry_path, names,
+                                         source=str(source or "manual"))
+            if isinstance(res, dict) and not res.get("ok"):
+                self._pantry_last_error = str(res.get("error") or "add_failed")[:80]
+            else:
+                self._pantry_last_error = ""
+            return res
+        except Exception as e:  # noqa: BLE001 — 共享文件异常不能拖垮板端交互
+            self._pantry_last_error = type(e).__name__
+            return None
+
+    def _persist_pantry_remove(self, name: str) -> dict | None:
+        if not self._pantry_path:
+            return None
+        try:
+            res = pantry_store.remove_item(self._pantry_path, name)
+            if isinstance(res, dict) and not res.get("ok"):
+                # 不在全局本里属于幂等成功，不记错误；仅记录真实参数错误
+                err = str(res.get("error") or "")
+                self._pantry_last_error = "" if "没有" in err else err[:80]
+            else:
+                self._pantry_last_error = ""
+            return res
+        except Exception as e:  # noqa: BLE001
+            self._pantry_last_error = type(e).__name__
+            return None
+
     def add_ingredients(self, names, source: str) -> list[str]:
-        """把某来源（camera/phone/voice）的食材并入池；推荐/做菜中不静默改动。"""
+        """把某来源（camera/phone/voice）的食材并入池并回写共享食材本。"""
         added = self.pool.add(names, source)
+        if self._pantry_path:
+            # 已在确认页被用户点掉的条目不能被相机/手机/口述静默重新加回全局本
+            persist = [nm for nm in pantry_store.split_names(names)
+                       if not self.pool.is_excluded(nm)]
+            if persist:
+                self._persist_pantry_add(persist, source)
         self.ingredients = self.pool.active_names()
         if self.pool.all_names():
             self.pool_confirm = True
@@ -678,9 +738,17 @@ class KitchenUI:
         self.recipe_status = "核对食材池：点食材可去掉/恢复，确认后推荐"
 
     def toggle_pool_item(self, name: str) -> bool | None:
+        prev_sources = self.pool.sources_of(name)
         res = self.pool.toggle(name)
         if res is None:
             return None
+        if self._pantry_path:
+            if res is False:
+                # 核对页去掉 = 当前家里没有/不用误识别：从全局食材本移除，重启不再带回
+                self._persist_pantry_remove(name)
+            else:
+                self._persist_pantry_add(
+                    [name], "+".join(prev_sources) if prev_sources else "manual")
         self.ingredients = self.pool.active_names()
         self.recipe_confirmed = False
         self.dishes = []
@@ -906,13 +974,9 @@ class KitchenUI:
         if self.omni_state:
             # 实时问答模式：只保留结束按钮，避免误触巡检/切页/退出
             return {"omni_stop": (16, y, w - 32, 74)}
-        if self.omni_available and not self.voice_state:
-            # 顶栏右侧空档（换一道/菜谱 Tab 与退出之间），不挤占主 CTA
-            rects["omni_btn"] = (w - 158, 4, 58, 44)
         if self.page == "audit":
-            # 复盘页只读：无语音/问AI入口（避免误触发模式），底部三条翻页/筛选
+            # 复盘页只读：无语音入口（避免误触发模式），底部三条翻页/筛选
             rects.pop("voice_btn", None)
-            rects.pop("omni_btn", None)
             if not self.voice_state:
                 bw = (w - 32 - 24) // 3
                 rects.update({
@@ -1174,19 +1238,6 @@ class KitchenUI:
             c.draw_rect(rx, ry, rw, rh, self._color(image, bg), thickness=-1)
             tx = self._centered_x(rx, rw, label, 0.68)
             c.draw_string(tx, ry + 11, label, self._color(image, fg), scale=0.68)
-        if "omni_btn" in rects:
-            ox, oy, ow, oh = rects["omni_btn"]
-            # 顶栏次级入口：描边深底，不与「语音」主输入/选中 Tab 抢注意力。
-            # 问AI 是同一语音能力的显式快捷入口，不是与「语音」并列的第二套主流程。
-            pressed_omni = self.pressed == "omni_btn"
-            obg = BLUE if pressed_omni else CARD
-            ofg = BG if pressed_omni else BLUE
-            c.draw_rect(ox, oy, ow, oh, self._color(image, obg), thickness=-1)
-            c.draw_rect(ox, oy, ow, oh,
-                        self._color(image, BLUE if pressed_omni else CARD_LIGHT),
-                        thickness=1)
-            c.draw_string(self._centered_x(ox, ow, "问AI", 0.62),
-                          oy + 13, "问AI", self._color(image, ofg), scale=0.62)
         if "voice_btn" in rects:
             vx, vy, vw, vh = rects["voice_btn"]
             vlabel = "听…" if self.voice_state else "语音"
@@ -1606,11 +1657,11 @@ class KitchenUI:
         c.draw_string(34, top + 16, title, self._color(image, ACCENT), scale=1.05)
         if page == "patrol":
             prompt = self.voice_prompt or "请说：烹饪 / 开始巡检 / 或直接提问"
-            hint = ("口令切页；开放问题自动转问AI"
+            hint = ("口令切页；开放问题自动转问 AI"
                     if listening else "识别中，稍等…")
         else:
             prompt = self.voice_prompt or "请说：还有西红柿、鸡蛋；也可直接提问"
-            hint = ("口令/食材本地处理；开放问题转问AI"
+            hint = ("口令 / 食材本地处理；开放问题转问 AI"
                     if listening else "识别中，稍等…")
         self._draw_text(c, image, 34, top + 62, prompt,
                         FG, scale=0.78, max_chars=24, max_lines=2, line_h=36)
@@ -1998,6 +2049,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 need_exit: Callable[[], bool] | None = None,
                 snapshot_path: str | None = None,
                 resume_path: str | None = None,
+                pantry_path: str | None = None,
                 recognize_fn: Callable[[str], dict] | None = None,
                 recommend_fn: Callable[[list], dict] | None = None,
                 request_upload_fn: Callable[[str, list], object] | None = None,
@@ -2085,6 +2137,23 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     if getattr(ui, "preferences", None) is None:
         ui.preferences = interaction.PreferenceMemory(
             normalizer=cooking.normalize_ingredient)
+    # 共享家里的食材本（管理台 editor 同一份 data/pantry.json）：启动载入上次食材；
+    # 手机补图/口述/相机对池的增删也写回同一文件，管理台与下一轮烹饪复用。
+    pantry_file = (str(pantry_path) if pantry_path
+                   else (str(Path(log_path).with_name(pantry_store.DEFAULT_FILENAME))
+                         if log_path else None))
+    ui.bind_pantry(pantry_file)
+    if pantry_file and not ui.pool.all_names():
+        _pantry_items = pantry_store.load_items(pantry_file)
+        if _pantry_items:
+            ui.sync_from_pantry_items(_pantry_items, replace=True)
+            ui.pool_confirm = True
+            ui.recipe_confirmed = False
+            ui.pool_page = 0
+            ui.recipe_status = (f"已载入家里食材本 {len(ui.ingredients)} 样"
+                                " · 核对后点「确认看推荐」")
+            _append_ui_event(ui_log, "pantry_loaded",
+                             count=len(ui.ingredients), source="startup")
     # SOTA 第六轮：启动加载上一次落盘的偏好与未完做菜快照；只形成「续做提议」，
     # 绝不自动开做/自动恢复计时（断电期间锅还在不在、火关没关，必须用户确认）。
     resume_file = (str(resume_path) if resume_path
@@ -2115,6 +2184,36 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             age_bucket=_loaded_age.get("bucket", "unknown"))
     elif resume_file and os.path.isfile(resume_file):
         _append_ui_event(ui_log, "resume_load_failed", source="startup")
+    def _sync_pantry_from_file(source_tag: str = "tab") -> bool:
+        """进入/切回烹饪页时把管理台或其它进程写入的最新食材本同步进内存池。
+
+        仅在「未推荐、未做菜、未确认」的新一轮核对态替换；正在做菜/已出推荐时
+        不动当前会话，避免把用户眼前步骤打断。文件不存在时不覆盖测试/内存态。
+        """
+        if not pantry_file or ui.cook is not None or ui.dishes or ui.recipe_confirmed:
+            return False
+        if not os.path.isfile(pantry_file):
+            return False
+        items = pantry_store.load_items(pantry_file)
+        before = [(x.get("name"), tuple(x.get("sources") or []), bool(x.get("excluded")))
+                  for x in ui.pool.snapshot().get("items", [])]
+        ui.sync_from_pantry_items(items, replace=True)
+        after = [(x.get("name"), tuple(x.get("sources") or []), bool(x.get("excluded")))
+                 for x in ui.pool.snapshot().get("items", [])]
+        ui.pool_confirm = bool(ui.pool.all_names())
+        ui.recipe_confirmed = False
+        ui.pool_page = 0
+        if after and ui.page == "recipe" and not ui.dishes and ui.cook is None:
+            ui.recipe_status = (f"已同步家里食材本 {len(ui.ingredients)} 样"
+                                " · 核对后点「确认看推荐」")
+        elif not after and before:
+            ui.recipe_status = "家里食材本已空——放食材到镜头下、手机补图或随口说"
+        if after != before:
+            _append_ui_event(ui_log, "pantry_synced", source=source_tag,
+                             count=len(ui.ingredients), before=len(before))
+            return True
+        return False
+
     # 饮食记忆：与 events/audit 同目录的 diet_log.jsonl + diet_profile.json；
     # 只加载汇总用于 UI，不自动记任何餐（只有用户明确「开饭/记一下」才入账）。
     diet_file = (str(diet_path) if diet_path
@@ -2604,6 +2703,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                "ingredients": list(ui.pool.active_names()),
                "steps": steps, "mins": (dish_obj.get("mins")
                                         if isinstance(dish_obj, dict) else None)}
+        if steps:
+            ctx["step_total"] = len(steps)
+        try:
+            prefs = (ui.preferences.snapshot()
+                     if getattr(ui, "preferences", None) is not None else None)
+        except Exception:  # noqa: BLE001 — 脏偏好不拖累问答上下文
+            prefs = None
+        if isinstance(prefs, dict) and (prefs.get("tags") or prefs.get("ingredients")):
+            ctx["preferences"] = prefs
         if ui.cook is not None and ui.cook_step:
             try:
                 ctx["step_index"] = int(ui.cook.idx)
@@ -2719,15 +2827,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _append_ui_event(ui_log, "omni_stopped")
                 omni_session["id"] = None
 
-    cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None}
+    cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None,
+                        "next_at": 0.0, "empty_streak": 0, "err_streak": 0}
     last_cam_sig: dict = {"sig": None, "frame": None}
     # 巡检后台任务：VLM/MAP 判定可能 10–30s，绝不能阻塞 UI 主循环（否则启动即冻结实时预览）。
     patrol_job: dict = {"thread": None, "result": None, "error": None,
                         "alerts": [], "spawn_mode": mode}
 
-    def _start_omni_session(reason: str = "button", text: str = "") -> bool:
-        """进入「问AI/教学模式」：按钮、显式语音口令与开放问题自动升级共用入口。"""
-        voice_triggered = reason in ("voice", "voice_auto")
+    def _start_omni_session(reason: str = "voice", text: str = "") -> bool:
+        """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵」唤醒共用入口。"""
+        voice_triggered = reason in ("voice", "voice_auto", "voice_wake")
         if patrol_job["thread"] is not None and patrol_job["thread"].is_alive():
             msg = "巡检进行中，完成后再进实时问答"
             _append_ui_event(ui_log, "omni_blocked", reason="patrol_running",
@@ -2755,7 +2864,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.snapshot(snapshot_path)
             return False
         if not callable(omni_start_fn):
-            msg = "问AI还没配置好，先按步骤做；需要时点「问AI」"
+            msg = "问AI还没配置好，先按步骤做；需要时说「问AI」"
             _append_ui_event(ui_log, "omni_unavailable", error="not_configured",
                              trigger=reason)
             if voice_triggered:
@@ -2771,7 +2880,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ctx = _omni_context()
         ctx["on_event"] = _omni_event
         q_text = str(text or "").strip()
-        if q_text and (reason == "voice_auto"
+        if reason == "voice_wake":
+            ctx["trigger"] = "wake"
+            ctx["wake_word"] = "小灵"
+        elif reason == "voice_auto":
+            ctx["trigger"] = "auto"
+        elif reason == "voice":
+            ctx["trigger"] = "explicit"
+        if q_text and (reason in ("voice_auto", "voice_wake")
                        or (reason == "voice"
                            and not recipe_qa.is_explicit_ai_request(q_text))):
             ctx["initial_question"] = q_text[:160]
@@ -2801,6 +2917,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.recipe_status = (
                     "进入问AI：正在回答你的问题，不用重复；点结束退出" if has_iq
                     else "进入问AI：直接说话，可问这一步怎么做/火候；点结束退出")
+            elif reason == "voice_wake":
+                ui.recipe_status = (
+                    "小灵已唤醒：正在回答你的问题，不用重复；点结束退出" if has_iq
+                    else "小灵已唤醒：我在听，直接说问题；点结束退出")
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
@@ -2834,6 +2954,41 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.snapshot(snapshot_path)
         return False
 
+    def _handle_omni_wake(text: str, source: str) -> bool:
+        """「小灵」是 Omni 双向实时会话的专用唤醒词（类似主界面「语音」入口）。
+
+        - 「小灵」：直接开启 Omni 实时聆听，模型用一句短回应确认「我在」后等用户提问；
+        - 「小灵，<问题/请求>」：直接把后续话语作为 initial_question 连同当前
+          厨房上下文（菜品/步骤/食材/计时/偏好）送进 Omni，用户不用重复第二遍。
+        未命中/「灶灵」唤醒不走此函数，仍由原有本地确定性路由处理。
+        """
+        woke, rest = voice_attention.strip_omni_wake_word(text)
+        if not woke:
+            return False
+        rest = str(rest or "").strip()
+        _append_ui_event(ui_log, "voice_wake", text=str(text or ""),
+                         source=source, ok=True, wake="小灵",
+                         has_followup=bool(rest))
+        _user_activity("voice")
+        if ui.omni_state:
+            msg = "已经在实时对话里了，直接说就行。"
+            ui.recipe_status = msg
+            ui.set_status(msg)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return True
+        # 裸唤醒词后如果只剩「问AI」这类显式口令，不算首问；避免让模型回答「问AI」。
+        q = rest
+        if q and recipe_qa.is_explicit_ai_request(q) and len(q) <= 12:
+            q = ""
+        _ok = _start_omni_session("voice_wake", q)
+        _append_ui_event(ui_log, "voice_ai_request", text=str(text or ""),
+                         source=source, trigger="wake", wake="小灵",
+                         has_followup=bool(q), ok=bool(_ok))
+        return True
+
     def _live_grab() -> str | None:
         """实时抓一帧：优先用注入的轻量抓帧器，否则复用台面目标抓帧。"""
         if live_frame_fn is not None:
@@ -2866,7 +3021,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         return cooking.recommend_or_tell(ing, top_k=4, **prefs)
 
     def _start_cam_recognize(frame: str) -> bool:
-        """满足「画面有变化」才启动后台识别，避免同一画面每轮烧模型。"""
+        """满足「画面有变化」才启动后台识别，避免同一画面每轮烧模型。
+
+        另设冷却窗口：空识别/失败后即使相机有噪声或手在镜头前晃动，
+        也不能每 0.25s 重新拉起 VLM（会把弱 CPU 板子拖死）；只有明显的
+        场景切换（签名差 ≥30）才允许越过冷却立即重扫一次。
+        """
         t = cam_worker["thread"]
         if t is not None and t.is_alive():
             return False
@@ -2875,12 +3035,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         except Exception:  # noqa: BLE001 — 测帧签名失败仍允许识别
             sig = None
         prev = last_cam_sig["sig"]
+        diff = None
         if sig is not None and prev is not None:
             try:
-                if camera_mod.signature_diff(prev, sig) < frame_diff_threshold:
-                    return False
+                diff = camera_mod.signature_diff(prev, sig)
             except Exception:  # noqa: BLE001
-                pass
+                diff = None
+        if diff is not None and diff < frame_diff_threshold:
+            return False
+        now = time.time()
+        if now < float(cam_worker.get("next_at") or 0.0):
+            # 冷却期内仅放行一次明显换场景；签名失败/没有签名一律等冷却结束
+            if diff is None or diff < 30.0:
+                return False
         last_cam_sig["sig"] = sig
         last_cam_sig["frame"] = frame
 
@@ -2925,6 +3092,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return False
         if err is not None:
             last_cam_sig["sig"] = None
+            cam_worker["err_streak"] = int(cam_worker.get("err_streak") or 0) + 1
+            # 允许同场景重试一次；连续失败则冷却，避免 VLM 超时把 UI 拖死。
+            cam_worker["next_at"] = (time.time() + 10.0
+                                     if cam_worker["err_streak"] >= 2 else 0.0)
             ui.camera_message = f"看台面失败：{type(err).__name__}"
             ui.recipe_status = "相机识别失败——可换角度，或用手机补图/随口说"
             _append_ui_event(ui_log, "camera_recognize_failed", error=type(err).__name__)
@@ -2937,6 +3108,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ing = []
         ing = [str(x).strip() for x in ing if str(x).strip()]
         if ing:
+            cam_worker["empty_streak"] = 0
+            cam_worker["err_streak"] = 0
+            cam_worker["next_at"] = time.time() + 8.0
             added = ui.add_ingredients(ing, "camera")
             if frame:
                 ui.set_live_frame(frame, now=time.time())
@@ -2952,6 +3126,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                 **({"feedback": ui.feedback_meta(
                                     "recognized", source="camera")} if added else {})})
         else:
+            cam_worker["empty_streak"] = int(cam_worker.get("empty_streak") or 0) + 1
+            cam_worker["err_streak"] = 0
+            # 空识别退避：连续看不到食材时逐步拉长重扫间隔（8s→12s→16s，封顶20s）
+            cam_worker["next_at"] = time.time() + min(
+                20.0, 8.0 + 4.0 * (cam_worker["empty_streak"] - 1))
             ui.camera_message = "没看到食材——换个角度或换样食材"
             if not ui.pool.all_names():
                 ui.recipe_status = "还没看到食材——手机补图或随口说"
@@ -3058,9 +3237,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if target == "recipe":
                 last_cam_sig["sig"] = None
                 last_cam_sig["frame"] = None
+                cam_worker["next_at"] = 0.0
+                cam_worker["empty_streak"] = 0
                 next_live = 0.0
             _append_ui_event(ui_log, "page_view", page=target, source="voice",
                              layout=LAYOUT_VERSION)
+        if target == "recipe":
+            # 管理台可能刚更新了家里食材本：语音进入/回到烹饪时先同步再走确认门
+            _sync_pantry_from_file("voice")
         _append_ui_event(ui_log, "voice_mode_switch", text=text, target=target,
                          source=source, from_page=old_page, changed=changed)
         _record_audit("patrol" if target == "patrol" else "select", "mode_switch",
@@ -3698,9 +3882,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if (ui.page == "recipe" and ui.cook is not None and ui.cook_step):
             ui.cook_voice_until = time.time() + COOK_DIALOG_WINDOW_SEC
 
-    def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
+    def _handle_recipe_voice(text: str, source: str, *, manual: bool,
+                             confidence=None) -> str:
         """烹饪页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
+        if _handle_omni_wake(text, source):
+            return "ai"
         # SOTA 注意力门控：常驻监听只对「显式唤醒」或正在进行的烹饪对话接力窗
         # 放开非严格/修复链路；纯环境声严格只认整句口令与锚定问句，未知直接沉默。
         _focus_now = time.time()
@@ -3708,6 +3895,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.page == "recipe" and ui.cook is not None and ui.cook_step
             and _focus_now < float(getattr(ui, "cook_voice_until", 0.0) or 0.0))
         directed = manual or window_active
+        # 只有「手动点语音」或「明确唤醒词」才算显式请求，允许出现没听懂的修复播报。
+        # 接力窗内只是放宽识别（可接续追问），绝不把环境噪声升级成 TTS 修复话术。
+        explicit_request = manual
         if not manual:
             _woke, _wake_rest = voice_attention.strip_wake_word(text)
             if _woke:
@@ -3724,6 +3914,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     return "wake"
                 text = _wake_rest
                 directed = True
+                explicit_request = True
         # SOTA：用户叫停播报——清空未播队列 + 可选 sink stop 钩子；只给视觉反馈，不再 TTS
         if interaction.is_stop_request(text):
             cleared = _flush_spoken_queue()
@@ -4089,18 +4280,39 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _voice_change_dish(text, source)
                 return "change_dish"
             before_idx, before_done = ui.cook.idx, bool(ui.cook.done)
-            _auto_ai = (directed and recipe_qa.is_open_question(text)
+            _dish_obj = (ui.dishes[ui.dish_idx] if ui.dishes else {})
+            _dish_name = (str(_dish_obj.get("name", ""))
+                          if isinstance(_dish_obj, dict) else "") or ""
+            # SOTA：确定性 L1/L2/L1.5 未命中时，用上下文路由（步骤词重叠 +
+            # 截断尾 + 疑问语气 + ASR 置信度/代理）决定是否自动升级 Omni；
+            # 不再是只看 is_open_question；烹饪模式下带步骤锚定的问句即使
+            # 30s 接力窗已过也允许升级，无锚定环境噪声仍永不升级。
+            _route = context_router.decide(
+                text, step=str(ui.cook_step or ""), dish=_dish_name,
+                confidence=confidence, in_dialog_window=directed,
+                manual=manual, cooking_mode=True)
+            _regex_open = recipe_qa.is_open_question(text)
+            _auto_ai = (((directed and _regex_open) or bool(_route.get("escalate")))
                         and callable(omni_start_fn) and not ui.omni_state)
+            _route_meta = {
+                "route_score": float(_route.get("score") or 0.0),
+                "route_escalate": bool(_route.get("escalate")),
+                "route_reasons": ",".join(_route.get("reasons") or [])[:160],
+                "asr_confidence": _route.get("asr_confidence"),
+                "asr_conf_source": str(_route.get("asr_conf_source") or ""),
+            }
             res = ui.cook.handle(text,
-                                 allow_unknown_repair=(directed and not _auto_ai),
+                                 allow_unknown_repair=(explicit_request and not _auto_ai),
                                  strict=not directed,
                                  suppress_ai_deferral=_auto_ai)
             if res.get("ignored") and _auto_ai:
-                # 手动/唤醒的开放问题：确定性问答没命中 → 自动升级问AI，
-                # 保持当前做菜步骤不前进；环境噪声(directed=False)永不自动拉起模型。
+                # 手动/唤醒/对话接力窗的开放问题或上下文问句：确定性问答没命中
+                # → 自动升级问AI，保持当前步骤不前进；环境噪声(directed=False)永不拉起。
+                _trigger = "auto" if _regex_open else "context_auto"
                 _ok = _start_omni_session("voice_auto", text)
                 _append_ui_event(ui_log, "voice_ai_request", text=text,
-                                 source=source, trigger="auto", ok=bool(_ok))
+                                 source=source, trigger=_trigger,
+                                 ok=bool(_ok), **_route_meta)
                 return "ai"
             if res.get("ignored"):
                 # P0：环境噪声/空识别不播报、不改状态，只留日志（屏幕/复盘可查）
@@ -4109,11 +4321,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                  deduped=False, undo=False, prev_info=False,
                                  recap=False, timer_paused=False,
                                  timer_resumed=False, timer_extended=False,
-                                 qa=False, intent="", ignored=True)
+                                 qa=False, intent="", ignored=True,
+                                 **_route_meta)
                 _append_ui_event(ui_log, "voice_ignored_noise", text=text,
                                  source=source, idx=ui.cook.idx,
                                  done=bool(ui.cook.done))
                 return "ignored"
+            _unknown_repair = bool(res.get("unknown"))
             _sync_cook_ui(res)
             if res.get("social"):
                 _append_ui_event(ui_log, "voice_social", text=text,
@@ -4135,7 +4349,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              timer_extended=bool(res.get("timer_extended")),
                              qa=bool(res.get("qa")),
                              intent=str(res.get("intent") or ""),
-                             ignored=False)
+                             unknown=_unknown_repair,
+                             ignored=False,
+                             **_route_meta)
             if res.get("timer_cmd"):
                 _timer_cmd = str(res.get("timer_cmd"))
                 _timer_ev = {
@@ -4229,7 +4445,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
-            return "cook"
+            # unknown 修复不算「被理解」：不得续开/刷新 30s 对话接力窗，否则
+            # 环境声会在窗外/窗内反复触发「听不懂」修复甚至自回声循环。
+            return "unknown" if _unknown_repair else "cook"
         # 0.3) 非做菜态问“上一步是什么”：没有步骤就诚实说，不误落入食材解析
         if interaction.is_prev_step_question(text):
             msg = "现在还没开始做菜，没有上一步；说第几个或菜名开始做。"
@@ -4550,19 +4768,24 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _handle_manual_text(raw, source: str) -> str:
         text = raw.get("text", "") if isinstance(raw, dict) else str(raw or "")
         text = str(text or "").strip()
-        target = (None if _should_diet_preempt_mode(text)
-                  else classify_mode_command(text))
-        if target:
-            _apply_voice_mode(text, target, source)
-            return "mode"
+        confidence = raw.get("confidence") if isinstance(raw, dict) else None
+        if _handle_omni_wake(text, source):
+            return "ai"
+        # 显式问AI口令优先于模式口令：否则「教学模式」会被「模式」后缀误判成切菜谱页。
         if recipe_qa.is_explicit_ai_request(text):
             _ok = _start_omni_session("voice", text)
             _append_ui_event(ui_log, "voice_ai_request", text=text,
                              source=source, trigger="explicit", ok=bool(_ok))
             return "ai"
+        target = (None if _should_diet_preempt_mode(text)
+                  else classify_mode_command(text))
+        if target:
+            _apply_voice_mode(text, target, source)
+            return "mode"
         if ui.page == "recipe":
-            outcome = _handle_recipe_voice(text, source, manual=True)
-            if outcome not in ("ignored", "empty", "ai"):
+            outcome = _handle_recipe_voice(text, source, manual=True,
+                                           confidence=confidence)
+            if outcome not in ("ignored", "empty", "ai", "unknown"):
                 _open_cook_dialog_window()
             return outcome
         # 巡检页常驻 only-output；但用户明确点的饮食口令（今天营养怎么样/记一下这顿）
@@ -4598,32 +4821,47 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 break
             except Exception:  # noqa: BLE001 — 队列异常不崩 UI
                 break
-            text = str(raw or "").strip()
+            if isinstance(raw, dict):
+                text = str(raw.get("text") or "").strip()
+                confidence = raw.get("confidence")
+            else:
+                text = str(raw or "").strip()
+                confidence = None
             if not text or not text.strip("。.，,！!？? "):
+                continue
+            if voice_attention.is_omni_wake_word(text):
+                _handle_omni_wake(text, "ambient")
+                continue
+            _woke_ai, _wake_ai_rest = voice_attention.strip_wake_word(text)
+            _ai_text = _wake_ai_rest if _woke_ai and _wake_ai_rest else text
+            # 显式问AI口令优先于模式口令，避免「教学模式」被当成切页。
+            if recipe_qa.is_explicit_ai_request(_ai_text):
+                _user_activity("voice")
+                _ok = _start_omni_session("voice", _ai_text)
+                _append_ui_event(ui_log, "voice_ai_request", text=text,
+                                 source="ambient", ok=bool(_ok))
                 continue
             target = (None if _should_diet_preempt_mode(text)
                       else classify_mode_command(text))
             if target:
+                _user_activity("voice")
                 _apply_voice_mode(text, target, "ambient")
-                continue
-            _woke_ai, _wake_ai_rest = voice_attention.strip_wake_word(text)
-            _ai_text = _wake_ai_rest if _woke_ai and _wake_ai_rest else text
-            if recipe_qa.is_explicit_ai_request(_ai_text):
-                _ok = _start_omni_session("voice", _ai_text)
-                _append_ui_event(ui_log, "voice_ai_request", text=text,
-                                 source="ambient", ok=bool(_ok))
                 continue
             # 饮食口令（查询/记账/缺口/清空/档案）是窄意图命令，任何页面都明确响应；
             # 其它闲聊仍遵守巡检页 only-output，只记 voice_heard 不执行/不播报。
             _diet_intent = _handle_diet_voice(text, "ambient", manual=False)
             if _diet_intent is not None:
+                _user_activity("voice")
                 continue
             if ui.page == "recipe" and not ui.voice_state:
                 # 烹饪页：常驻监听可继续口述食材/做菜口令（输入输出双向）；
                 # 任一次被理解的口语/唤醒都会续上 30s 对话接力窗，后续开放追问
                 # 不用再点「问AI」/「语音」；窗口外未知噪声仍严格沉默。
-                _outcome = _handle_recipe_voice(text, "ambient", manual=False)
-                if _outcome not in ("ignored", "empty", "ai"):
+                _outcome = _handle_recipe_voice(text, "ambient", manual=False,
+                                                confidence=confidence)
+                if _outcome not in ("ignored", "empty", "unknown"):
+                    _user_activity("voice")
+                if _outcome not in ("ignored", "empty", "ai", "unknown"):
                     _open_cook_dialog_window()
             else:
                 # 巡检页 only-output：常驻监听里的非模式口令只记日志，不执行、不播报
@@ -5082,14 +5320,6 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.exit_confirm = False
                 ui.set_status("待机")
                 ui.render()
-        if voice_queue is not None:
-            try:
-                voice_pending = not voice_queue.empty()
-            except Exception:
-                voice_pending = False
-            if voice_pending:
-                # 语音口令是最快的人工唤醒路径：先恢复屏幕/后台预览，再处理文本。
-                _user_activity("voice")
         _poll_cam_result()
         _drain_visual_verify_results()
         _drain_voice_queue()
@@ -5427,9 +5657,6 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if snapshot_path:
                     ui.snapshot(snapshot_path)
                 continue
-            if act == "omni_btn":
-                _start_omni_session("button")
-                continue
             if act == "voice_btn":
                 _voice_capture("voice_btn")
             elif act in ("tab_patrol", "tab_recipe"):
@@ -5439,11 +5666,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if page == "recipe":
                         last_cam_sig["sig"] = None
                         last_cam_sig["frame"] = None
+                        cam_worker["next_at"] = 0.0
+                        cam_worker["empty_streak"] = 0
                         next_live = 0.0
+                        _sync_pantry_from_file("tab")
                         entries = getattr(ui, "audit_entries", [])
                         if (ui.resume_offer is not None and ui.cook is None
-                                and not ui.pool.active_names()
                                 and not ui.dishes):
+                            # 续做提示优先于食材本同步提示；共享食材本仍留在池里可核对
                             status = continuity.resume_status_line(ui.resume_offer)
                             ui.recipe_status = status
                             ui.set_notice(status, seconds=4.0)

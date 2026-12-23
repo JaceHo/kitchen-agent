@@ -154,9 +154,13 @@ App 入口：`/maixapp/apps/kitchen_agent/main.py` 由 launcher 启动后常驻�
   画面变化才重新调 MiniCPM-V（默认 `MAP_MODEL=MiniCPM-V-4.7-1B`），同画面不重复烧模型；
   结果按来源 `camera` 并入食材池，空结果提示「没看到食材——换个角度或换样食材」；识别失败
   如实提示「相机识别失败——可换角度，或用手机补图/随口说」，下帧自动重试。
-- **统一食材池确认页**：三源（相机/手机/口述）按 `cooking.merge_inventory` 别名折叠去重
+- **统一食材池确认页（全局共享 `data/pantry.json`）**：启动或进入/切回烹饪时自动载入管理台
+  「家里的食材本」，再合并相机/手机/口述来源；多源按 `cooking.merge_inventory` 别名折叠去重
   （番茄→西红柿等），每个食材保留来源标记；右侧 chips（3 列×4 行，热区 ≥44px）点击切换
-  启用 / 已去掉；用户点掉的食材不会被后续识别重新激活；底部「确认看推荐」「手机补图」「随口说」。
+  启用 / 已去掉（去掉=从共享食材本移除，下次不再带回；恢复会重新加入）；用户点掉/移除的
+  食材不会被后续识别重新激活；相机识别/手机补图收下/口述增删都原子回写同一份 `pantry.json`
+  （`kitchen/pantry_store.py`，线程锁+flock+原子替换），管理台刷新即见；底部「确认看推荐」
+  「手机补图」「随口说」。
 - **确认门控**：食材池非空但未确认时**不推荐**；确认后调
   `cooking.recommend_or_tell(active_names, top_k=4)` 本地 163 道检索；确认后若再修改食材池
   （手机补图/口述/改食材）会回到确认页重新确认。推荐页底部「开始教学」「换一道 1/N」「改食材」。
@@ -186,7 +190,8 @@ pool_item_toggle/recipe_start/recipe_next/upload_requested/upload_merged/voice_a
 
 空状态或确认页用户点「手机补图」时：**板子主动发请求**（`request_upload_fn` 推送+
 屏幕提示「已发补图请求：手机拍冰箱/橱柜上传，好了点「收补图」」）；手机拍冰箱/橱柜内腔上传 →
-用户再点「收补图」→ 收件箱识别结果按来源 `phone` 并入统一食材池 → 回确认页。
+用户再点「收补图」→ 收件箱识别结果按来源 `phone` 并入统一食材池并回写共享 `pantry.json` → 回确认页
+（管理台「菜谱与食材 → 家里的食材本」立即可见，下一轮烹饪继续复用）。
 
 **怎么打开**（板上）：launcher 入口读环境变量 `KITCHEN_PHOTO_INBOX`（见 `board_app/main.py`）：
 ```sh
@@ -237,7 +242,7 @@ upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧�
 
 ### 6.5 MiniCPM-o 实时问答（2026-12-21，P0 + P1）
 
-顶栏新增「问AI」入口（需有实时预览 + 板端 `AudioIO` 或官方 `map_omni_cam2` 交接条件）：
+语音口令「问AI / 教学模式」或语音开放问题自动升级进入实时问答（顶栏只保留「语音」入口；需有实时预览 + 板端 `AudioIO` 或官方 `map_omni_cam2` 交接条件）：
 进入后本地常驻语音监听暂停、全屏显示实时台面与回复文本，底部「结束实时问答」退出并恢复；
 巡检进行中不允许进入，实时问答期间不触发巡检/不消费相机识别/不处理本地语音队列。
 进程内会话（P1）走 `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`，
@@ -245,7 +250,7 @@ upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧�
 交接到官方 `map_omni_cam2`（P0，退出主循环并释放相机/语音后 `app.switch_app`）。
 动作边界：o 只做问答，不控制灶台/电器/点火/计时器，步骤执行仍走原确定性 `voice_flow`。
 
-**开关**：`KITCHEN_NO_OMNI=1`（或 `--no-omni` / `KITCHEN_OMNI=off`）隐藏入口并关闭本模式；
+**开关**：`KITCHEN_NO_OMNI=1`（或 `--no-omni` / `KITCHEN_OMNI=off`）关闭本模式（语音口令/开放问题不再升级 Omni）；
 `KITCHEN_OMNI_MODEL` / `KITCHEN_OMNI_URL` 可覆盖模型与端点；qa/prod 的 `omni:` 配置在
 `env/qa.yaml` / `env/prod.yaml`。板端需先 `set -a; . /root/.config/zaoling/map.env; set +a`
 （当前已实测该 Key 能完成 realtime `queue_done → session.created` 握手；真板双工音频听感与

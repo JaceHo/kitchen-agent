@@ -16,8 +16,11 @@ from functools import lru_cache
 
 from . import cooking
 
-SOURCE_LABELS = {"camera": "相机", "phone": "手机", "voice": "口述"}
-SOURCE_ORDER = ("camera", "phone", "voice")
+SOURCE_LABELS = {"camera": "相机", "phone": "手机", "voice": "口述",
+                 "manual": "手动", "pool": "手动", "photo": "照片",
+                 "board": "设备", "admin": "管理台"}
+SOURCE_ORDER = ("camera", "phone", "voice", "manual", "pool", "photo",
+                "board", "admin")
 
 
 def source_label(src: str) -> str:

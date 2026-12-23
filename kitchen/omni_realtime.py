@@ -748,16 +748,63 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     timer_txt = str(ctx.get("timer", "") or "").strip()[:80]
     if timer_txt:
         parts.append(f"计时状态：{timer_txt}。")
+    reminder_txt = str(ctx.get("reminder", "") or "").strip()[:80]
+    if reminder_txt:
+        parts.append(f"独立提醒：{reminder_txt}。")
     ingredients = ctx.get("ingredients") or []
     if isinstance(ingredients, (list, tuple)):
         names = [str(x).strip()[:20] for x in ingredients if str(x).strip()][:8]
         if names:
             parts.append("食材池：" + "、".join(names) + "。")
+    step_idx = ctx.get("step_index")
+    raw_total = ctx.get("step_total")
+    if raw_total is None and isinstance(raw_steps, (list, tuple)):
+        raw_total = len(cleaned_steps) if "cleaned_steps" in locals() else len(raw_steps)
+    try:
+        idx_n = int(step_idx) if step_idx not in (None, "") else None
+    except (TypeError, ValueError, OverflowError):
+        idx_n = None
+    try:
+        total_n = int(raw_total) if raw_total not in (None, "") else None
+    except (TypeError, ValueError, OverflowError):
+        total_n = None
+    if idx_n is not None and idx_n >= 0:
+        if total_n and total_n > 0:
+            parts.append(f"当前步骤进度：第{min(idx_n + 1, total_n)}步/共{total_n}步。")
+        else:
+            parts.append(f"当前步骤进度：第{idx_n + 1}步。")
+    prefs = ctx.get("preferences")
+    if isinstance(prefs, dict):
+        tags = [str(x).strip()[:12] for x in (prefs.get("tags") or [])
+                if str(x).strip()][:6]
+        avoid = [str(x).strip()[:12] for x in (prefs.get("ingredients") or [])
+                 if str(x).strip()][:6]
+        if tags or avoid:
+            bits = []
+            if tags:
+                bits.append("偏好/" + "、".join(tags))
+            if avoid:
+                bits.append("避开/" + "、".join(avoid))
+            parts.append("家庭口味：" + "；".join(bits) + "。")
     initial_q = str(ctx.get("initial_question", "") or "").strip()[:160]
+    trigger = str(ctx.get("trigger", "") or "").strip()
+    wake_word = str(ctx.get("wake_word", "") or "").strip()[:12]
+    is_wake = trigger in ("wake", "voice_wake") or bool(wake_word)
     if initial_q:
         parts.append(
             f"用户刚通过语音问了：{initial_q}。系统会把这句话作为首轮语音送入，"
             "请结合上述上下文直接回答，不要复述问题，也不要让用户再说一遍。")
+    if is_wake:
+        ww = wake_word or "小灵"
+        if initial_q:
+            parts.append(
+                f"这次会话由唤醒词「{ww}」直接开启并带上了首问；先用一句很短的口语回应，"
+                "结合上下文回答，不要要求用户重复。")
+        else:
+            parts.append(
+                f"用户刚用唤醒词「{ww}」叫醒实时语音伙伴，还没说具体问题；"
+                "请先用一句很短的口语回应（如「我在，你说」），然后保持聆听等待用户提问，"
+                "不要长篇自我介绍，不要重复唤醒词。")
     extra_text = str(extra or "").strip()
     if extra_text:
         parts.append(extra_text[:400])

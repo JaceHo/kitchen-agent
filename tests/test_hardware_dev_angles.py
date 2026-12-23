@@ -522,6 +522,7 @@ def test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert(tmp_path, acou
     now = time.time()
     state0 = KitchenState(mode="away", stove_hot=0.9, person_present=False,
                           away_since=now - 120, updated_ts=now, last_risk="safe")
+    q: queue.Queue = queue.Queue()
     track = {"stage": 0, "t0": time.time(), "blocked_seen": False}
 
     def analyze(path):
@@ -535,7 +536,7 @@ def test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert(tmp_path, acou
 
     def live():
         if track["stage"] == 0 and started.is_set():
-            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            q.put("问AI")
             track["stage"] = 1
         elif (track["stage"] == 1 and not track["blocked_seen"]
               and any(e["event"] == "omni_blocked" for e in _events(tmp_path))):
@@ -561,7 +562,7 @@ def test_h4_real_voice_mode_switch_during_slow_patrol_keeps_alert(tmp_path, acou
         ui, lambda t: str(frame), analyze,
         need_exit=done,
         **_base_kwargs(
-            tmp_path, live_frame_fn=live, state=state0, mode="away",
+            tmp_path, live_frame_fn=live, voice_queue=q, state=state0, mode="away",
             targets=[{"id": "stove", "label": "灶台"},
                      {"id": "person", "label": "人在场"}],
             sinks={"screen_alert": ui.alert_sink,

@@ -138,8 +138,10 @@
   跳过，闲聊不猜）；
 - **实时相机**：烹饪页后台抓帧 + `frame_signature/signature_diff`，画面变化才重新识别；
   结果按来源 `camera` 并入；换角度/换食材再识别；失败如实提示、下帧重试；
-- **统一食材池**（`kitchen/ingredient_pool.py`）：三源（相机/手机/口述）按别名折叠去重并保留来源；
-  确认页 3×4 chips 点选去掉误识别/已用完；用户点掉的不被后续识别重新激活；
+- **统一食材池**（`kitchen/ingredient_pool.py` + 共享 `kitchen/pantry_store.py` → `data/pantry.json`）：
+  启动/进入或切回烹饪自动载入管理台维护的「家里的食材本」，再并入相机/手机/口述并按别名折叠去重、
+  保留来源；确认页 3×4 chips 点选去掉误识别/已用完（同步从全局本移除），用户点掉的不被后续识别
+  重新激活；所有增删回写同一份 `pantry.json`，管理台刷新可见、下一轮烹饪继续复用；
 - **确认门控**：确认前不出推荐；确认后 `cooking.recommend_or_tell(active_names, top_k=4)`；
   之后修改食材会回到确认页重新确认；推荐页「开始教学 / 换一道 1/N / 改食材」；
 - **做菜**：`CookSession.start/next` 步骤卡 + 右侧实时台面小窗；真机 640×480 验证见

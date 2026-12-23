@@ -40,6 +40,7 @@ from kitchen import audit_log as audit_mod  # noqa: E402
 from kitchen import brand as brand_mod  # noqa: E402
 from kitchen import feedback as feedback_mod  # noqa: E402
 from kitchen import household_presets as presets_mod  # noqa: E402
+from kitchen import pantry_store  # noqa: E402
 from kitchen import state as state_mod  # noqa: E402
 
 DEFAULT_PORT = 8770
@@ -492,137 +493,35 @@ class ConsoleApp:
 
     # ------------------------------------------------------------ 家里的食材本
     def pantry_path(self) -> Path:
-        return self.data_dir / "pantry.json"
+        """全屋共享食材池真源：管理台、板端烹饪、手机补图识别、口述共用。"""
+        return self.data_dir / pantry_store.DEFAULT_FILENAME
 
     @staticmethod
     def _pantry_norm(raw) -> str:
-        """食材名归一：去空白/别名归一（西红柿/番茄），未知名字保留原文，限长 40。"""
-        if raw is None:
-            return ""
-        name = str(raw).strip()
-        if not name:
-            return ""
-        try:
-            from kitchen import cooking
-            norm = cooking.merge_inventory([name])
-            if norm:
-                name = norm[0]
-        except Exception:  # noqa: BLE001 — 纯展示/管理，归一失败仍保留原文
-            pass
-        return name[:40].strip()
+        return pantry_store.normalize_name(raw)
 
     def _read_pantry(self) -> dict:
-        raw = _read_json(self.pantry_path()) or {}
-        items: list[dict] = []
-        seen: set[str] = set()
-        for it in (raw.get("items") or []) if isinstance(raw, dict) else []:
-            if not isinstance(it, dict):
-                continue
-            name = self._pantry_norm(it.get("name"))
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            items.append({
-                "name": name,
-                "source": str(it.get("source") or "manual")[:20],
-                "note": str(it.get("note") or "")[:160],
-                "added_at": _safe_float(it.get("added_at"), 0.0),
-                "updated_at": _safe_float(it.get("updated_at"), 0.0),
-            })
-        return {"version": 1, "items": items,
-                "updated_at": _safe_float(raw.get("updated_at"), 0.0) if isinstance(raw, dict) else 0.0}
-
-    def _write_pantry(self, data: dict) -> None:
-        path = self.pantry_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        return pantry_store.load(self.pantry_path())
 
     def pantry_payload(self) -> dict:
         with self._pantry_lock:
-            data = self._read_pantry()
-        items = data["items"]
-        sources = sorted({str(x.get("source") or "manual") for x in items})
-        return {"ok": True, "items": items, "count": len(items),
-                "sources": sources, "updated_at": data.get("updated_at", 0.0),
-                "note": "管理台本地食材本（data/pantry.json）；可手动添加、从常见食材池点选或把手机补拍图导入后维护。"}
+            return pantry_store.payload(self.pantry_path())
 
     def pantry_add(self, names, *, source: str = "manual", note: str = "") -> dict:
-        if isinstance(names, str):
-            raw_items = [names]
-        elif isinstance(names, (list, tuple, set)):
-            raw_items = [x for x in names if x is not None]
-        else:
-            raw_items = []
-        raw_names = [part for item in raw_items
-                     for part in str(item).replace("，", ",").replace("、", ",").split(",")]
-        clean: list[str] = []
-        for raw in raw_names:
-            nm = self._pantry_norm(raw)
-            if nm and nm not in clean:
-                clean.append(nm)
-        if not clean:
-            return {"ok": False, "error": "请填写食材名称（可用逗号一次添加多个）"}
-        src = str(source or "manual").strip()[:20] or "manual"
-        now = _now(self.now_fn)
-        added: list[str] = []
-        updated: list[str] = []
         with self._pantry_lock:
-            data = self._read_pantry()
-            by_name = {it["name"]: it for it in data["items"]}
-            for nm in clean:
-                if nm in by_name:
-                    if note:
-                        by_name[nm]["note"] = str(note)[:160]
-                        by_name[nm]["updated_at"] = now
-                    if src and src != by_name[nm].get("source"):
-                        if src not in str(by_name[nm].get("source") or "").split("+"):
-                            by_name[nm]["source"] = (str(by_name[nm].get("source") or "") + "+" + src).strip("+")[:40]
-                    updated.append(nm)
-                else:
-                    it = {"name": nm, "source": src, "note": str(note or "")[:160],
-                          "added_at": now, "updated_at": now}
-                    data["items"].append(it)
-                    by_name[nm] = it
-                    added.append(nm)
-            data["updated_at"] = now
-            self._write_pantry(data)
-        return {"ok": True, "added": added, "updated": updated, "count": len(data["items"])}
+            return pantry_store.add_items(
+                self.pantry_path(), names, source=source, note=note,
+                now=_now(self.now_fn))
 
     def pantry_remove(self, name: str) -> dict:
-        nm = self._pantry_norm(name)
-        if not nm:
-            return {"ok": False, "error": "缺少食材名称"}
         with self._pantry_lock:
-            data = self._read_pantry()
-            before = len(data["items"])
-            data["items"] = [it for it in data["items"] if it["name"] != nm]
-            if len(data["items"]) == before:
-                return {"ok": False, "error": f"食材本里没有「{nm}」"}
-            data["updated_at"] = _now(self.now_fn)
-            self._write_pantry(data)
-        return {"ok": True, "removed": nm, "count": len(data["items"])}
+            return pantry_store.remove_item(
+                self.pantry_path(), name, now=_now(self.now_fn))
 
     def pantry_update(self, name: str, *, note: str | None = None) -> dict:
-        nm = self._pantry_norm(name)
-        if not nm:
-            return {"ok": False, "error": "缺少食材名称"}
         with self._pantry_lock:
-            data = self._read_pantry()
-            found = None
-            for it in data["items"]:
-                if it["name"] == nm:
-                    found = it
-                    break
-            if found is None:
-                return {"ok": False, "error": f"食材本里没有「{nm}」"}
-            if note is not None:
-                found["note"] = str(note)[:160]
-            found["updated_at"] = _now(self.now_fn)
-            data["updated_at"] = found["updated_at"]
-            self._write_pantry(data)
-        return {"ok": True, "item": found, "count": len(data["items"])}
+            return pantry_store.update_note(
+                self.pantry_path(), name, note=note, now=_now(self.now_fn))
 
     # ---- data access ----
     def audit_path(self) -> Path:
@@ -2020,7 +1919,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
         </div>
       </div>
       <div class="share-row"><a id="captureLink" href="/capture" target="_blank" rel="noopener" aria-label="手机补拍链接">/capture</a></div>
-      <p class="tip">手机补拍是独立页面（与管理员同一套品牌/上传界面，不在管理台里）：复制上面的链接在手机打开，或电脑上直接打开；本页右侧也可选图导入。照片只在家里局域网流转。</p>
+      <p class="tip">手机补拍是独立页面（与管理员同一套品牌/上传界面，不在管理台里）：复制上面的链接在手机打开，或电脑上直接打开；本页右侧也可选图导入。照片只在家里局域网流转。这份食材本与灶灵烹饪模式共用：进入/切回烹饪模式会自动载入，随口说增删和手机补图收下识别也会回写到这里。</p>
       <div class="pantry-grid">
         <div class="pantry-col">
           <h3>食材本 · 现有食材 <small id="pantryMeta"></small></h3>
@@ -2772,7 +2671,7 @@ async function submitAuditReview(status){
 
 /* ---------- 家里的食材本：PC 管理 + 手机补拍链接 ---------- */
 function pantrySourceLabel(src){
-  const map = {manual:'手动添加', pool:'常见食材', photo:'照片导入', phone:'手机补拍'};
+  const map = {manual:'手动添加', pool:'常见食材', photo:'照片导入', phone:'手机补拍', voice:'随口说', camera:'相机识别', board:'设备确认'};
   return String(src || 'manual').split('+').map(x => map[x] || x).join(' + ');
 }
 function pantryFind(name){

@@ -10,8 +10,19 @@ from __future__ import annotations
 import re
 
 # 唤醒词：用户明确叫设备时，允许后续未知话语进入澄清/问 AI；纯环境声不进入。
+# 「小灵」是实时语音伙伴（Omni 双向会话）的专用唤醒词：听到后直接拉起
+# Omni 实时会话并带上当前厨房上下文；「灶灵/小灶灵」仍是本地确定性口令的
+# 唤醒词，避免把「灶灵，下一步」误送进生成式模型。
+# ASR 对 ling/ling 同音字常写成 小玲/晓灵/晓玲，按唤醒词表一并收；排除
+# 「小灵通」这种普通词，避免环境聊天误唤醒。
+_OMNI_WAKE_NAMES = r"(?:小灵(?!通)|小玲|晓灵|晓玲|小铃|晓铃|小伶)"
+_BRAND_WAKE_NAMES = r"(?:小灶灵|灶灵|小灶|造灵|灶玲|灶零|zaoling|zhaoling)"
 _WAKE_RE = re.compile(
-    r"^\s*(?:你好[\s,，]*)?(?:小灶灵|灶灵|小灶|造灵|灶玲|灶零|zaoling|zhaoling)"
+    r"^\s*(?:你好[\s,，]*)?(?:" + _OMNI_WAKE_NAMES + "|" + _BRAND_WAKE_NAMES + ")"
+    r"[\s,，。.!！?？:：、-]*(.*)$",
+    re.I | re.S)
+_OMNI_WAKE_RE = re.compile(
+    r"^\s*(?:你好[\s,，]*)?(?:" + _OMNI_WAKE_NAMES + ")"
     r"[\s,，。.!！?？:：、-]*(.*)$",
     re.I | re.S)
 
@@ -28,3 +39,22 @@ def strip_wake_word(text: str) -> tuple[bool, str]:
     if not m:
         return False, raw
     return True, str(m.group(1) or "").strip()
+
+
+def strip_omni_wake_word(text: str) -> tuple[bool, str]:
+    """只识别「小灵」实时语音唤醒词，返回 (是否唤醒, 后续话语)。
+
+    与 `strip_wake_word` 拆开：board_ui 用本函数把「小灵」直接路由到
+    Omni 双向实时模型；原有「灶灵」唤醒继续走本地确定性口令/问答。
+    """
+    raw = str(text or "")
+    m = _OMNI_WAKE_RE.match(raw)
+    if not m:
+        return False, raw
+    return True, str(m.group(1) or "").strip()
+
+
+def is_omni_wake_word(text: str) -> bool:
+    """文本是否以「小灵」类实时语音唤醒词开头（不消耗后续话语）。"""
+    woke, _rest = strip_omni_wake_word(text)
+    return woke

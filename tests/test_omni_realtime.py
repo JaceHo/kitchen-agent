@@ -582,14 +582,17 @@ def _make_ui(touch_events=None):
     return ui, touch
 
 
-def test_ui_omni_button_and_active_layout():
+def test_ui_single_voice_entry_and_active_layout():
     ui, _ = _make_ui()
     ui.omni_available = True
     rects = ui.button_rects()
-    assert "omni_btn" in rects and rects["omni_btn"][2] >= 44 and rects["omni_btn"][3] >= 44
-    assert ui.hit((rects["omni_btn"][0] + 2, rects["omni_btn"][1] + 2)) == "omni_btn"
+    # 单入口：顶栏只保留「语音」，不再有并列的「问AI」按钮
+    assert "voice_btn" in rects and "omni_btn" not in rects
+    assert rects["voice_btn"][2] >= 44 and rects["voice_btn"][3] >= 44
+    assert ui.hit((rects["voice_btn"][0] + 2, rects["voice_btn"][1] + 2)) == "voice_btn"
     ui.render()
-    assert "问AI" in [t[2] for t in ui._disp.last.texts]
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert "语音" in texts and "问AI" not in texts
 
     ui.omni_state = "active"
     ui.omni_reply = "先热锅再倒油。"
@@ -613,7 +616,8 @@ def test_run_ui_loop_omni_inline_lifecycle(tmp_path):
     ui.omni_available = False      # 由 omni_start_fn 推出可用
     ui.render()
     ui._ensure()
-    touch.events = [(500, 20, True), (500, 20, False)]  # omni_btn click
+    vb = ui.button_rects()["voice_btn"]
+    touch.events = [(vb[0] + 2, vb[1] + 2, True), (vb[0] + 2, vb[1] + 2, False)]
     started = {}
     stopped = {}
 
@@ -637,6 +641,7 @@ def test_run_ui_loop_omni_inline_lifecycle(tmp_path):
         lambda f: {"normal": True}, targets=[{"id": "stove", "label": "灶台"}],
         log_path=str(tmp_path / "events.jsonl"), interval=999, rounds=0,
         sinks={"screen_alert": ui.alert_sink, "log_only": lambda m: None},
+        listen_fn=lambda on_tick=None: "问AI",
         need_exit=lambda: bool(stopped.get("done")),
         omni_start_fn=start_fn, omni_stop_fn=stop_fn,
     )
@@ -655,7 +660,8 @@ def test_run_ui_loop_omni_handoff_returns_app(tmp_path):
     ui, touch = _make_ui()
     ui.page = "recipe"
     ui.render()
-    touch.events = [(500, 20, True), (500, 20, False)]
+    vb = ui.button_rects()["voice_btn"]
+    touch.events = [(vb[0] + 2, vb[1] + 2, True), (vb[0] + 2, vb[1] + 2, False)]
 
     def start_fn(ctx):
         return {"ok": False, "handoff": "map_omni_cam2", "reason": "未配置 MAP_API_KEY"}
@@ -665,6 +671,7 @@ def test_run_ui_loop_omni_handoff_returns_app(tmp_path):
         lambda f: {"normal": True}, targets=[{"id": "stove", "label": "灶台"}],
         log_path=str(tmp_path / "events.jsonl"), interval=999, rounds=0,
         sinks={"screen_alert": ui.alert_sink, "log_only": lambda m: None},
+        listen_fn=lambda on_tick=None: "问AI",
         omni_start_fn=start_fn, omni_stop_fn=lambda: None,
     )
     assert rep.get("handoff_app") == "map_omni_cam2"
@@ -678,7 +685,8 @@ def test_run_ui_loop_omni_inline_error_before_ready_hands_off(tmp_path):
     ui, touch = _make_ui()
     ui.page = "recipe"
     ui.render()
-    touch.events = [(500, 20, True), (500, 20, False)]
+    vb = ui.button_rects()["voice_btn"]
+    touch.events = [(vb[0] + 2, vb[1] + 2, True), (vb[0] + 2, vb[1] + 2, False)]
     stopped = []
 
     def start_fn(ctx):
@@ -691,6 +699,7 @@ def test_run_ui_loop_omni_inline_error_before_ready_hands_off(tmp_path):
         lambda f: {"normal": True}, targets=[{"id": "stove", "label": "灶台"}],
         log_path=str(tmp_path / "events.jsonl"), interval=999, rounds=0,
         sinks={"screen_alert": ui.alert_sink, "log_only": lambda m: None},
+        listen_fn=lambda on_tick=None: "问AI",
         omni_start_fn=start_fn, omni_stop_fn=lambda: stopped.append(1),
     )
     assert rep.get("handoff_app") == "map_omni_cam2"

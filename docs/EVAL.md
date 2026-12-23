@@ -104,7 +104,7 @@
 | 主机开始播报 → 首段文本 | 含约 1.5s 播报；未做回声/打断盲测 | 约 **4.2s** |
 | 音频输出 | 24k S16 单声道，100ms/分片 | 30 片 / 144000 B ≈ **3.0s** |
 | 麦克风输入 | 1s/unit | 一轮 9 units，`mic_healthy` 无报错 |
-| UI 闭环 | 「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸 + 真实屏/相机/ASR/AudioIO | 通过；返回烹饪页并显示「已结束实时问答」 |
+| UI 闭环 | 点「语音」说「问AI」→ 说话→回复→「结束实时问答」；脚本注入触摸 + 真实屏/相机/ASR/AudioIO | 通过；返回烹饪页并显示「已结束实时问答」 |
 | 回声闭环（修复后短问答，真实外放） | 板端 AudioIO subband + mic_duck=0.2 + PacedSpeaker + AEC 时钟修补；主机播报「鸡蛋要煎多久？」 | **AEC locked=true / delay=589ms / adapted=true / suppress_db=8.2dB / far_frames=49**；回答「鸡蛋倒进锅里，中小火煎。」；结束后 4s 静默仅 listen，无自触发 |
 | 回声闭环（修复后长回答） | 主机播报「西红柿炒鸡蛋怎么做？」；连续 TTS 播放 | **locked 持续 true / far_frames=860 / delay 434–856ms**；播放期麦克风峰值 RMS 从修复前 4032–4053 降到 ~1.6–1.9k；无多段自触发 |
 | 真实外放回声 / 连续多轮 / 生成中打断（2026-12-23 补测） | 松果CAM 真实 AudioIO + Mac 扬声器合成语音 + MAP / QA USB 输入路径 | **顺序多轮通过**（Q1→答完后 Q3 均答出）；Round12 普通输入未打断；Round13 实测 `force_listen` 可截断输出；Round14 App 已接入近端 VAD + 停播重放，**QA USB 输入路径 3 轮通过**（`ENVIRONMENTS.md`）；AEC 抑制仅 2–5dB；内置麦/外放声学路径仍未通过；详见 §4.2 / Round13 / `ENVIRONMENTS.md` |

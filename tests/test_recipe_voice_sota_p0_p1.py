@@ -278,8 +278,9 @@ def test_context_qa_is_grounded_and_does_not_invent_quantities():
 
 
 def test_explicit_ai_request_detection_does_not_hijack_start_cooking():
-    for t in ("问AI", "问一下AI", "打开问AI", "AI问答", "教学模式",
-              "进入教学模式", "切换到问AI", "教我一下", "我有个问题"):
+    for t in ("问AI", "问 AI", "问一下AI", "打开问AI", "AI问答", "教学模式",
+              "进入教学模式", "实时对话", "打开实时对话", "进入实时对话",
+              "实时问答", "切换到实时对话", "切换到问AI", "教我一下", "我有个问题"):
         assert recipe_qa.is_explicit_ai_request(t), t
     for t in ("开始教学", "下一步", "今天天气怎么样", "嗯啊", "换一道",
               "还要多久", "", "无问AI。", "请问AI是什么", "有用也。", "我."):
@@ -364,6 +365,96 @@ def test_ui_ambient_noise_silent_then_manual_noise_gets_repair(tmp_path):
     assert listen_calls, "手动「随口说」应调用 listen_fn"
     assert any("没听懂" in s for s in spoken), spoken
     # 当前步骤未被噪声推进
+    assert ui.cook_idx == 1 and ui.cook_step == "下锅"
+
+
+def test_ui_ambient_noise_inside_dialog_window_is_silent_and_never_renews_window(tmp_path):
+    """接力窗内环境噪声不得触发「没听懂」修复播报，也不得续开窗口（防复读/自回声循环）。"""
+    ui, touch = _make_ui()
+    _recipe_ready(ui)
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    q = queue.Queue()
+    spoken = []
+    state = {"stage": 0, "t0": time.time(), "window_until": 0.0}
+
+    def live():
+        if ui.cook is None or not ui.cook_step:
+            return None
+        if state["stage"] == 0:
+            # 先来一句有效进度查询：正常回答并打开 30s 接力窗
+            q.put("现在炒的咋样了")
+            state["stage"] = 1
+        elif state["stage"] == 1 and float(getattr(ui, "cook_voice_until", 0.0) or 0.0) > time.time():
+            state["window_until"] = float(ui.cook_voice_until)
+            # 接力窗内连续三句环境闲聊/噪声：都应静默忽略
+            q.put("今天天气怎么样")
+            q.put("那个谁把盐递一下")
+            q.put("嗯啊")
+            state["stage"] = 2
+        return None
+
+    def done():
+        evs = _events(tmp_path)
+        ignored = [e for e in evs if e["event"] == "voice_ignored_noise"
+                   and e.get("source") == "ambient"]
+        return len(ignored) >= 3 or (time.time() - state["t0"] > 10.0)
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, voice_queue=q,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    evs = _events(tmp_path)
+    ignored = [e for e in evs if e["event"] == "voice_ignored_noise"
+               and e.get("source") == "ambient"]
+    assert len(ignored) == 3, ignored
+    noise = [e for e in evs if e["event"] == "voice_cook_cmd"
+             and e.get("source") == "ambient" and e.get("ignored") is True]
+    assert len(noise) == 3 and all(e.get("unknown") is not True for e in noise)
+    assert not any("没听懂" in s or "先不猜" in s for s in spoken), spoken
+    assert ui.cook_idx == 1 and ui.cook_step == "下锅"
+    # 噪声不续开窗口：截止时间仍是有效进度查询打开的那一次
+    assert abs(float(ui.cook_voice_until) - state["window_until"]) < 1e-6
+
+
+def test_ui_manual_unknown_repair_does_not_open_dialog_window(tmp_path):
+    ui, touch = _make_ui()
+    _recipe_ready(ui)
+    touch.events = _press(ui.button_rects()["recipe_step"])
+    spoken = []
+    state = {"pressed": False, "t0": time.time()}
+
+    def listen(on_tick=None):
+        if on_tick:
+            on_tick("正在听…")
+        return "今天天气怎么样"
+
+    def live():
+        if ui.cook is not None and ui.cook_step and not state["pressed"]:
+            state["pressed"] = True
+            touch.events.extend(_press(ui.button_rects()["voice_btn"]))
+        return None
+
+    def done():
+        return any("没听懂" in s for s in spoken) or (time.time() - state["t0"] > 8.0)
+
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **_base_kwargs(
+            tmp_path, live_frame_fn=live, listen_fn=listen,
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        ),
+    )
+    assert any("没听懂" in s for s in spoken), spoken
+    assert float(getattr(ui, "cook_voice_until", 0.0) or 0.0) == 0.0
+    evs = _events(tmp_path)
+    cmd = [e for e in evs if e["event"] == "voice_cook_cmd"
+           and e.get("text") == "今天天气怎么样"]
+    assert cmd and cmd[0].get("unknown") is True and cmd[0].get("ignored") is False
     assert ui.cook_idx == 1 and ui.cook_step == "下锅"
 
 
@@ -667,52 +758,92 @@ def test_ui_ambient_open_question_without_wake_never_auto_starts_omni(tmp_path):
     assert not any("没听懂" in s for s in spoken), spoken
 
 
-def test_recipe_voice_is_primary_entry_and_omni_is_outlined_secondary(tmp_path):
+def test_recipe_voice_is_primary_entry_and_no_topbar_ai_button(tmp_path):
     ui, _ = _make_ui()
     _recipe_ready(ui)
     ui.omni_available = True
     ui.render()
     rects = ui.button_rects()
-    omni = rects["omni_btn"]
-    omni_colors = [color for (x, y, w, h, color) in ui._canvas.rects
-                   if (x, y, w, h) == omni]
-    assert board_ui.CARD in omni_colors, omni_colors  # 深底
-    assert board_ui.CARD_LIGHT in omni_colors, omni_colors  # 1px 描边
+    # 顶栏单入口：只保留「语音」，「问AI」仅作为语音口令/开放问题自动升级
+    assert "voice_btn" in rects and "omni_btn" not in rects
     voice = rects["voice_btn"]
     assert [color for (x, y, w, h, color) in ui._canvas.rects
             if (x, y, w, h) == voice][-1] == board_ui.CARD_LIGHT
+    topbar_y = voice[1]
+    assert any(t[2] == "语音" and t[1] >= topbar_y for t in ui._canvas.texts)
+    assert not any(t[2] == "问AI" for t in ui._canvas.texts)
 
 
-def test_ui_manual_voice_ask_ai_button_not_blocked_by_voice_busy(tmp_path):
-    ui, touch = _make_ui()
-    _recipe_ready(ui)
-    ui.omni_available = True
-    touch.events = _press(ui.button_rects()["voice_btn"])
-    started = []
-    state = {"t0": time.time()}
+def test_ui_manual_voice_ai_aliases_start_omni_without_voice_busy(tmp_path):
+    for idx, phrase in enumerate(("问AI", "实时对话", "教学模式")):
+        ui, touch = _make_ui()
+        _recipe_ready(ui)
+        ui.omni_available = True
+        touch.events = _press(ui.button_rects()["voice_btn"])
+        started = []
+        state = {"t0": time.time()}
+        sub = tmp_path / f"alias_{idx}"
+        sub.mkdir()
 
-    def listen(on_tick=None):
-        return "问AI"
+        def listen(on_tick=None, phrase=phrase):
+            return phrase
 
-    def start_fn(ctx):
-        started.append(dict(ctx))
-        return {"ok": True, "session_id": 13, "mode": "inline"}
+        def start_fn(ctx, started=started):
+            started.append(dict(ctx))
+            return {"ok": True, "session_id": 13, "mode": "inline"}
 
-    def done():
-        return bool(started) or time.time() - state["t0"] > 8.0
+        def done(started=started, state=state):
+            return bool(started) or time.time() - state["t0"] > 8.0
 
-    board_ui.run_ui_loop(
-        ui, lambda t: "", lambda p: {"normal": True},
-        need_exit=done,
-        **_base_kwargs(
-            tmp_path, listen_fn=listen,
-            sinks={"voice_callout": lambda m: None, "log_only": lambda m: None},
-            omni_start_fn=start_fn, omni_stop_fn=lambda: None,
-        ),
-    )
-    assert started, "手动点「语音」说「问AI」应启动 Omni，不得被 voice_busy 拦下"
-    evs = _events(tmp_path)
-    assert not any(e["event"] == "omni_blocked" and
-                   e.get("reason") == "voice_busy" for e in evs)
-    assert any(e["event"] == "omni_start" and e.get("trigger") == "voice"
-               for e in evs)
+        board_ui.run_ui_loop(
+            ui, lambda t: "", lambda p: {"normal": True},
+            need_exit=done,
+            **_base_kwargs(
+                sub, listen_fn=listen,
+                sinks={"voice_callout": lambda m: None, "log_only": lambda m: None},
+                omni_start_fn=start_fn, omni_stop_fn=lambda: None,
+            ),
+        )
+        assert started, f"手动点「语音」说「{phrase}」应启动 Omni，不得被 voice_busy 拦下"
+        evs = _events(sub)
+        assert not any(e["event"] == "omni_blocked" and
+                       e.get("reason") == "voice_busy" for e in evs), phrase
+        assert any(e["event"] == "omni_start" and e.get("trigger") == "voice"
+                   for e in evs), phrase
+
+
+def test_ui_ambient_ai_aliases_beat_mode_word_classification(tmp_path):
+    """「教学模式」带「模式」后缀，必须优先走显式问AI口令，而不是被误判切菜谱页。"""
+    for idx, phrase in enumerate(("问AI", "实时对话", "教学模式")):
+        ui, _ = _make_ui()
+        ui.page = "recipe"
+        ui.omni_available = True
+        ui.render()
+        q = queue.Queue()
+        q.put(phrase)
+        started = []
+        state = {"t0": time.time()}
+        sub = tmp_path / f"ambient_alias_{idx}"
+        sub.mkdir()
+
+        def start_fn(ctx, started=started):
+            started.append(dict(ctx))
+            return {"ok": True, "session_id": 14, "mode": "inline"}
+
+        def done(started=started, state=state):
+            return bool(started) or time.time() - state["t0"] > 8.0
+
+        board_ui.run_ui_loop(
+            ui, lambda t: "", lambda p: {"normal": True},
+            need_exit=done,
+            **_base_kwargs(
+                sub, voice_queue=q,
+                sinks={"voice_callout": lambda m: None, "log_only": lambda m: None},
+                omni_start_fn=start_fn, omni_stop_fn=lambda: None,
+            ),
+        )
+        assert started, f"语音队列「{phrase}」应直接进入 Omni"
+        evs = _events(sub)
+        assert not any(e["event"] == "voice_mode_switch" for e in evs), phrase
+        assert any(e["event"] == "omni_start" and e.get("trigger") == "voice"
+                   for e in evs), phrase

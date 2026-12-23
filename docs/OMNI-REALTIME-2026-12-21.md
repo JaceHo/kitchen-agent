@@ -9,7 +9,7 @@
 |---|---|---|
 | P1 进程内实时会话（主路径） | `kitchen/omni_realtime.py` | 复用预装官方协议与 `device.o5_vendor.audio_io.AudioIO`；画面复用 `RealtimeCamera.latest_jpeg()`，不二次开相机 |
 | P0 官方应用交接（兜底） | `OmniMode` + `switch_app('map_omni_cam2')` | 进程内预检失败或**建连/就绪前**失败时，退出主循环、释放相机与语音后切官方 `map_omni_cam2` |
-| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 顶栏「问AI」按钮；实时态全屏只保留「结束实时问答」；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭 |
+| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-23 起顶栏只保留「语音」：说「问AI / 教学模式」或开放问题自动升级；实时态全屏只保留「结束实时问答」；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭 |
 | 配置 | `env/qa.yaml` / `env/prod.yaml` 的 `omni:` 段 | 模型、URL、交接 app、AEC/ducking、超时均可配 |
 
 ### P1 会话流程

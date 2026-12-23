@@ -305,8 +305,8 @@ def test_angle_c_omni_pauses_voice_timer_and_restores_cooking(tmp_path):
 
     def live():
         if state["stage"] == 0 and ui.cook is not None and len(spoken) >= 2:
-            # 开火口播已结束，点「问AI」
-            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            # 开火口播已结束，说「问AI」经唯一语音入口进入实时问答
+            q.put("问AI")
             state["stage"] = 1
         elif state["stage"] == 1 and ui.omni_state:
             # 全屏问答期间：推进墙钟让计时到点、并塞入本地旧语音
@@ -399,8 +399,8 @@ def test_angle_d_slow_patrol_blocks_omni_but_voice_switch_and_alert_survive(tmp_
 
     def live():
         if track["stage"] == 0 and started.is_set():
-            # 巡检线程还在跑：点问AI 必须被拦
-            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            # 巡检线程还在跑：说「问AI」必须被拦
+            q.put("问AI")
             track["stage"] = 1
         elif (track["stage"] == 1 and not track["blocked_seen"]
               and any(e["event"] == "omni_blocked" for e in _events(tmp_path))):

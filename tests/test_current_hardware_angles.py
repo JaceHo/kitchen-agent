@@ -527,7 +527,7 @@ def test_c4_voice_patrol_switch_mid_cook_keeps_timer_and_danger_alert(tmp_path, 
             track["stage"] = 1
         elif st == 1 and ui.page == "patrol" and started.is_set():
             if not track["omni_clicked"]:
-                touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+                q.put("问AI")
                 track["omni_clicked"] = True
             blocked = any(e["event"] == "omni_blocked" for e in _events(tmp_path))
             timer_spoken = any("计时到了" in s for s in voice_calls)
@@ -597,10 +597,10 @@ def test_c4_voice_patrol_switch_mid_cook_keeps_timer_and_danger_alert(tmp_path, 
 # C5 · 用户×系统时序：真语音问 Omni（mock MiniCPM-o）；全屏让路，退出补响
 # ══════════════════════════════════════════════════════════════════════
 def test_c5_real_voice_omni_mock_pauses_timer_and_restores_once(tmp_path, acoustic):
-    question = acoustic.roundtrip("还要多久", tag="c5_question")
+    question = acoustic.roundtrip("为什么先下锅", tag="c5_question")
     nxt = acoustic.roundtrip("下一步", tag="c5_next")
     patrol = acoustic.roundtrip("开始巡检", tag="c5_patrol")
-    assert "多久" in question["text"], question
+    assert "为什么" in question["text"], question
     assert "下一步" in nxt["text"], nxt
     assert classify_mode_command(patrol["text"]) == "patrol", patrol
 
@@ -651,7 +651,8 @@ def test_c5_real_voice_omni_mock_pauses_timer_and_restores_once(tmp_path, acoust
             state["two_at"] = time.time()
             state["stage"] = 1
         elif st == 1 and time.time() - state["two_at"] >= 0.5:
-            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            # 单入口：点一下「语音」直接问开放问题 → 自动进入全屏 Omni
+            touch.events.extend(_press(ui.button_rects()["voice_btn"]))
             state["stage"] = 2
         elif st == 2 and ui.omni_state == "active" and ui.omni_reply:
             state["reply"] = ui.omni_reply
@@ -697,6 +698,7 @@ def test_c5_real_voice_omni_mock_pauses_timer_and_restores_once(tmp_path, acoust
         need_exit=done,
         **_base_kwargs(
             tmp_path, live_frame_fn=live, voice_queue=q,
+            listen_fn=lambda on_tick=None: question["text"],
             sinks={"voice_callout": callout, "log_only": lambda m: None},
             omni_start_fn=start_fn, omni_stop_fn=stop_fn,
             watch_pause_fn=watch_pause, watch_resume_fn=watch_resume,
@@ -707,7 +709,8 @@ def test_c5_real_voice_omni_mock_pauses_timer_and_restores_once(tmp_path, acoust
     assert started_ctx.get("dish") == "计时菜A"
     assert started_ctx.get("step") == "下锅"
     assert started_ctx.get("ingredients") == ["鸡蛋"]
-    assert "多久" in state["reply"] and "两分钟" in state["reply"] \
+    assert started_ctx.get("initial_question") == question["text"]
+    assert "为什么" in state["reply"] and "两分钟" in state["reply"] \
         and "计时菜A" in state["reply"], state["reply"]
     assert stopped == ["active"], stopped
     assert not state["timer_during_omni"], "Omni 全屏期间计时器不能抢答"
@@ -1196,7 +1199,7 @@ def test_d5_omni_backend_error_clears_stale_voice_and_restores_timer_once(
         st = track["stage"]
         if st == 0 and ui.cook is not None and ui.cook.idx == 1 \
                 and len(spoken) >= 1:
-            touch.events.extend(_press(ui.button_rects()["omni_btn"]))
+            q.put("问AI")
             track["stage"] = 1
         elif st == 1 and ui.omni_state == "active" and ui.omni_reply:
             track["active_at"] = time.time()
