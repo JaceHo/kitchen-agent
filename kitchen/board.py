@@ -1112,11 +1112,11 @@ class RealtimeCamera:
 
     def __init__(self, width: int = 640, height: int = 480,
                  jpeg_quality: int = 80, *, warmup_sec: float = 0.5,
-                 save_interval: float = 0.33, frame_sleep: float = 0.02,
+                 save_interval: float = 0.5, frame_sleep: float = 0.12,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
                  warm_small_first: bool = False, eco_interval: float = 1.0,
-                 eco_frame_sleep: float = 0.12, _maix=None):
+                 eco_frame_sleep: float = 0.25, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)

@@ -151,7 +151,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--photo-inbox", default="",
                     help="补拍收件箱目录；设置后启用「手机补图」")
     ap.add_argument("--live-interval", type=float, default=0.0,
-                    help="烹饪页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.25≈4fps；只喂预览不触发识别）")
+                    help="烹饪页实时台面预览抓帧间隔秒（0=关闭；板端 launcher 默认 0.5≈2fps；只喂预览不触发识别）")
     ap.add_argument("--no-voice-input", action="store_true",
                     help="关闭板载「随口说」语音输入（SenseVoice）")
     ap.add_argument("--no-local-cv", action="store_true",

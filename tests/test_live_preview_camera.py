@@ -44,10 +44,10 @@ def test_board_run_uses_single_realtime_camera_for_live_and_capture():
     assert "board.make_capture_fn(args.out_dir, base_camera)" in src
 
 
-def test_launcher_default_interval_is_quarter_second():
-    """launcher 常驻入口默认间隔 0.25s（≈4fps），不是旧的 2.5s。"""
+def test_launcher_default_interval_is_half_second():
+    """launcher 常驻入口默认间隔 0.5s（≈2fps），避免 4fps 软件渲染拖满弱 CPU。"""
     src = (ROOT / "board_app" / "main.py").read_text(encoding="utf-8")
-    assert 'KITCHEN_LIVE_INTERVAL", "0.25"' in src, src
+    assert 'KITCHEN_LIVE_INTERVAL", "0.5"' in src, src
 
 
 def test_realtime_camera_single_instance_continuous_frames_and_snapshot(tmp_path):
