@@ -450,6 +450,159 @@ def is_timer_extend_request(text: str) -> bool:
     return parse_timer_extend_request(text) is not None
 
 
+# ---------------------------------------------------------------- 自然口语：进度 / 独立提醒 / 取消（第十轮）
+# 烹饪模式默认不用点「问AI / 语音菜单」：进度与计时类口语本地确定性直达；
+# 独立提醒（「2分钟后叫我」）与步骤计时并存，可单独取消，指标显示在计时 chip。
+
+_TIMER_SET_LEAD = re.compile(
+    r"^(?:那你就|那就|那|好的|好|行|可以|嗯|我们|咱们|帮我|帮忙|麻烦你|麻烦|"
+    r"请你|请|给我|直接|要不|还是|现在|先|你|我|要|想|来|定个时|设个定时|"
+    r"定个|设个|定一个|设一个|来一个|来个|开个|设置|开始|倒计时|定时|计时|定|设|过)+")
+_CANCEL_TIMER_RE = re.compile(
+    r"^(?:请|帮我|麻烦|把|将)?"
+    r"(?:(?:刚才|刚刚|那个|这个|本步|当前|2分钟|两分钟)?的?"
+    r"(?:计时|定时|定时器|倒计时|闹钟|提醒)"
+    r"(?:先|给我)?(?:取消|关掉|关了|撤掉|撤销|不要了|停掉)"
+    r"|取消(?:刚才|刚刚|那个|这个|本步|当前)?的?"
+    r"(?:计时|定时|定时器|倒计时|闹钟|提醒)"
+    r"|(?:取消|停止)(?:刚才|刚刚)?的?(?:提醒|叫我|叫醒)"
+    r")"
+    r"(?:吧|啊|呀|哦|呢|啦|嘛|了|谢谢|谢了)*$"
+)
+_CANCEL_ALARM_PHRASES = (
+    "不用叫我", "不用叫我了", "不用提醒了", "不用提醒我", "不用提醒我了",
+    "不用再提醒了", "不用再提醒我", "不用再叫我", "不用再叫我了",
+    "不用提醒", "不用叫我",
+    "别提醒了", "别提醒我了", "别提醒我", "别提醒", "别再提醒了", "别再提醒我",
+    "别叫我了", "别叫我", "别再叫我了", "别再叫我", "不要提醒了",
+    "不要提醒我", "不要再提醒了", "不要再提醒我", "不要叫我了", "不要再叫我了",
+    "不要提醒", "不要叫我", "提醒取消", "把提醒取消", "把闹钟取消",
+)
+
+
+def is_timer_cancel_request(text: str) -> bool:
+    """识别「取消计时/取消提醒/不用叫我」；裸「取消」留给 CookSession 按上下文判。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = _TIMER_EXTEND_TAIL.sub("", t)
+    if t in _CANCEL_ALARM_PHRASES:
+        return True
+    # 「停止计时」历史上是 pause_timer，不能被取消语义抢走。
+    if "停止计时" in t or "停止倒计时" in t:
+        return False
+    return bool(_CANCEL_TIMER_RE.match(t))
+
+
+_TIMER_SET_AFTER_RE = re.compile(
+    r"^(?:过|再过)?(.+?)(?:之后|以后|后)?(?:提醒|叫|喊|通知)(?:一下|下)?我(?:一下|下)?$")
+_TIMER_SET_CALL_FIRST_RE = re.compile(
+    r"^(?:提醒|叫|喊|通知)(?:一下|下)?我(.+?)(?:之后|以后|后)?$")
+_TIMER_SET_DURATION_NOUN_RE = re.compile(
+    r"^(.+?)(?:的)?(?:倒计时|计时|定时器?|闹钟|提醒)$")
+_TIMER_SET_CUE_FIRST_RE = re.compile(
+    r"^(?:定个时|设个定时|倒计时|定时|计时|定个|设个|定一个|设一个|来一个|来个|"
+    r"定|设)(.+)$")
+_TIMER_VAGUE_SET = (
+    "等会儿叫我", "等会叫我", "等一会儿叫我", "过一会儿叫我", "过会儿叫我",
+    "待会儿叫我", "待会叫我", "一会儿叫我", "晚点叫我", "回头叫我",
+    "等会儿提醒我", "等会提醒我", "过一会儿提醒我", "待会儿提醒我",
+    "一会儿提醒我", "晚点提醒我", "回头提醒我",
+    "定个闹钟", "定个提醒", "定个定时", "设个闹钟", "设个提醒", "设个定时",
+    "定个计时", "设个计时", "定个倒计时", "设个倒计时", "帮我定个闹钟",
+    "帮我定个提醒", "定个时", "定个timer", "设个timer",
+)
+
+
+def parse_timer_set_request(text: str) -> dict | None:
+    """识别「2分钟后叫我 / 提醒我两分钟后 / 定个2分钟计时」。
+
+    返回 {"kind":"set","sec":N,"too_long":bool} 或 {"kind":"vague"}（只澄清不猜时长）。
+    不匹配「再等2分钟」（加时由 parse_timer_extend_request 管）。
+    """
+    t = _clean(text)
+    if not t:
+        return None
+    t = _TIMER_EXTEND_TAIL.sub("", t)
+    had_cue = bool(re.match(
+        r"^(?:定时|计时|倒计时|定个|设个|定一个|设一个|来一个|来个|定|设|提醒我|"
+        r"叫我|喊我|通知我)", t))
+    while t:
+        new = _TIMER_SET_LEAD.sub("", t)
+        if new == t:
+            break
+        t = new
+    if not t:
+        return None
+    if t in _TIMER_VAGUE_SET or re.match(
+            r"^(?:等|过|待)?(?:一)?会儿?(?:再)?(?:叫|提醒|喊)(?:一下|下)?我"
+            r"(?:一下|下)?$", t):
+        return {"kind": "vague"}
+    has_cue = any(k in t for k in ("叫", "提醒", "喊", "通知",
+                                   "计时", "定时", "倒计时", "闹钟", "timer"))
+    if not has_cue and not had_cue:
+        return None
+    # 排除的是疑问/否定说法，避免把「2分钟到了吗」当设提醒
+    if any(k in t for k in ("几点", "了吗", "到了吗", "还要多久", "还剩")):
+        return None
+    if had_cue and not has_cue:
+        sec = _parse_extend_duration(t)
+        if sec is None:
+            sec = _parse_extend_duration_clause(t)
+        if sec is not None and sec > 0:
+            return {"kind": "set", "sec": sec,
+                    "too_long": sec > _TIMER_EXTEND_MAX_SEC}
+        return None
+    candidates: list[str] = []
+    for pat in (_TIMER_SET_AFTER_RE, _TIMER_SET_CALL_FIRST_RE,
+                _TIMER_SET_DURATION_NOUN_RE, _TIMER_SET_CUE_FIRST_RE):
+        m = pat.match(t)
+        if m:
+            candidates.append(m.group(1))
+    for frag in candidates:
+        sec = _parse_extend_duration(frag)
+        if sec is None:
+            sec = _parse_extend_duration_clause(frag)
+        if sec is not None and sec > 0:
+            return {"kind": "set", "sec": sec,
+                    "too_long": sec > _TIMER_EXTEND_MAX_SEC}
+    return None
+
+
+_PROGRESS_VERBS = (
+    "炒", "做", "煮", "煎", "炖", "烤", "蒸", "烧", "熬", "焖", "弄",
+    "烹饪", "处理",
+)
+_PROGRESS_KEYS = (
+    "进度", "到哪", "做到哪", "什么情况", "怎么样了", "咋样了", "啥样了",
+    "如何了", "怎么样", "咋样", "如何", "啥样",
+)
+_PROGRESS_STRIP_LEAD = re.compile(
+    r"^(?:我想知道|我想看看|我想看|看看|快说说|说说|告诉我|那|现在|目前|当前|"
+    r"这会儿|眼下|这(?:道)?菜|菜|饭)+")
+_PROGRESS_STRIP_TAIL = re.compile(r"(?:了|啦|呀|啊|呢|吗|吧)+$")
+
+
+def is_cooking_progress_query(text: str) -> bool:
+    """识别「现在炒的咋样了 / 做到哪了 / 进度怎么样」等进度查询。"""
+    t = _clean(text)
+    if not t:
+        return False
+    t = _PROGRESS_STRIP_TAIL.sub("", t)
+    if not t:
+        return False
+    if not any(k in t for k in _PROGRESS_KEYS):
+        return False
+    # 只有「怎么样了/咋样」不够，必须带做菜动词或明确进度词，避免把
+    # 「火候怎么样」这类菜谱问答抢成进度查询。
+    if any(v in t for v in _PROGRESS_VERBS):
+        return True
+    if any(k in t for k in ("进度", "到哪", "做到哪", "什么情况")):
+        return True
+    return bool(re.match(
+        r"^(?:现在|目前|当前|这会儿|眼下)?(?:咋样|怎么样|如何|啥样|什么情况)$", t))
+
+
 # ---------------------------------------------------------------- 澄清 / 纠正 / 回退（第四轮）
 # 对标 SOTA 语音 Agent 的对话修复能力：用户问选项细节不等于下单；说“上一步”是可控回退；
 # 推荐后说“改食材”能回到核对页，而不是掉进“没听出食材”的未知分支。

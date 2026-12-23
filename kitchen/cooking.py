@@ -972,6 +972,9 @@ class CookSession:
         # 第九轮：计时加时/再等（不持久化；重启续做仍按第六/七轮边界重挂原始时长）
         self._extra_sec: dict[int, float] = {}     # at → 运行中累计追加秒数
         self._timer_override: dict[int, float] = {}  # at → snooze 后的本次计时秒数
+        # 第十轮：烹饪模式自然提醒（独立于菜谱步骤计时，支持「2分钟后叫我」与「取消」）
+        self._alarms: list[dict] = []
+        self._alarm_seq = 0
         self._unknown_streak = 0              # 连续没听懂次数：分级修复（P0）
         self._lock = threading.RLock()        # 全双工：ASR 线程与 tick 线程同会话（U1）
 
@@ -1071,6 +1074,8 @@ class CookSession:
         self._paused_at = None
         self._extra_sec.clear()
         self._timer_override.clear()
+        self._alarms.clear()
+        self._alarm_seq = 0
         self._last_cmd = None
         self._unknown_streak = 0
         parsed_now = _clean_clock(now)
@@ -1360,6 +1365,15 @@ class CookSession:
                 msg += "本步计时还没开始，按「下一步」或重新开始计时。"
         elif 1 <= self.idx <= n and not self.done:
             msg += "这步没设计时，做完说「下一步」。"
+        alarm = self._alarm_view_at(now)
+        if alarm is not None:
+            if alarm.get("state") == "running":
+                sec = max(1, int(math.ceil(float(alarm.get("remaining") or 0))))
+                msg += f"另外还有提醒约{fmt_duration(sec)}后到点。"
+            elif alarm.get("state") == "due":
+                msg += "另外还有一条提醒已到点。"
+            else:
+                msg += "另外有一条提醒已经响过了。"
         self._emit(msg)
         return {"voice": msg, "screen": msg, "done": self.done, "step": None,
                 "timer_paused": bool(paused_rem is not None)}
@@ -1717,6 +1731,135 @@ class CookSession:
                 best = item
         return best
 
+    def _alarm_now(self, now: float | None) -> float:
+        parsed_now = _clean_clock(now)
+        if parsed_now is not None:
+            return parsed_now
+        if self._t0 is not None and self._t0_synthetic:
+            return self._t0
+        import time as _t
+        return _t.time()
+
+    def _alarm_view_at(self, now: float) -> dict | None:
+        if not self._alarms:
+            return None
+        active = []
+        for al in self._alarms:
+            try:
+                due = float(al.get("due_ts"))
+                sec = int(al.get("sec") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if al.get("fired"):
+                state, remain = "fired", 0.0
+            elif now >= due:
+                state, remain = "due", 0.0
+            else:
+                state, remain = "running", max(0.0, due - now)
+            active.append({
+                "at": None, "kind": "alarm", "id": al.get("id"),
+                "sec": sec, "state": state, "remaining": remain,
+                "label": str(al.get("label") or "提醒"),
+                "count": len(self._alarms),
+            })
+        if not active:
+            return None
+        order = {"running": 0, "due": 1, "fired": 2}
+        active.sort(key=lambda x: (order.get(x["state"], 9),
+                                   x["remaining"] if x["state"] == "running" else 0.0))
+        return active[0]
+
+    @_locked
+    def alarm_view(self, now: float | None = None) -> dict | None:
+        """独立提醒状态（与菜谱步骤计时分开；UI chip 与问答都可读）。"""
+        return self._alarm_view_at(self._alarm_now(now))
+
+    @_locked
+    def add_alarm(self, sec: int | float | None = None, *,
+                  label: str = "提醒", now: float | None = None) -> dict:
+        """烹饪模式独立提醒：「2分钟后叫我」→ 到点播报一次，可「取消」。"""
+        tnow, synthetic = self._now_pair(now)
+        base = {"done": self.done, "step": None, "timer_cmd": "set",
+                "alarm_cmd": "set", "ok": False, "alarm_sec": None,
+                "remaining": None, "alarm_created": False}
+        if sec is None:
+            msg = "要多久后叫你？说「2分钟后叫我」，一次最多30分钟。"
+            self._emit(msg, "要多久后叫你？")
+            return {**base, "voice": msg, "screen": "要多久后叫你？",
+                    "ok": False, "reason": "need_duration"}
+        try:
+            add = int(round(float(sec)))
+        except (TypeError, ValueError, OverflowError):
+            add = 0
+        if add <= 0:
+            msg = "提醒要说一个正的时间，比如「2分钟后叫我」。"
+            self._emit(msg, "提醒时间没听清")
+            return {**base, "voice": msg, "screen": "提醒时间没听清",
+                    "ok": False, "reason": "invalid"}
+        if add > 30 * 60:
+            msg = "一次最多30分钟；想再久可以到点再叫我。"
+            self._emit(msg, "一次最多30分钟")
+            return {**base, "voice": msg, "screen": "一次最多30分钟",
+                    "ok": False, "reason": "too_long", "alarm_sec": add}
+        self._alarm_seq += 1
+        aid = self._alarm_seq
+        self._alarms.append({
+            "id": aid, "due_ts": float(tnow) + float(add), "sec": add,
+            "label": str(label or "提醒"), "fired": False,
+            "synthetic": bool(synthetic) or (now is None and self._t0_synthetic),
+        })
+        dur = fmt_duration(add)
+        msg = f"好，{dur}后叫你。到点我会提醒你。"
+        screen = f"提醒 · {dur}"
+        self._emit(msg, screen)
+        return {**base, "voice": msg, "screen": screen, "ok": True,
+                "reason": "set", "alarm_sec": add, "remaining": float(add),
+                "alarm_created": True}
+
+    @_locked
+    def cancel_timer(self, now: float | None = None) -> dict:
+        """取消烹饪提醒：优先取消独立提醒；没有提醒时再取消本步计时。
+
+        保持最小惊讶：用户刚说「2分钟后叫我」，随后一句「取消」只取消这条
+        提醒，不应顺手把菜谱步骤计时也删掉；再取消一次才轮到本步计时。
+        """
+        cur = [t for t in self.timers if int(t.get("at", 0)) == self.idx]
+        had_alarms = bool(self._alarms)
+        had_step = bool(cur) and not self.done
+        if not had_alarms and not had_step:
+            msg = "现在没有正在走的计时或提醒。"
+            screen = "没有计时或提醒"
+            self._emit(msg, screen)
+            return {"voice": msg, "screen": screen, "done": self.done,
+                    "step": None, "timer_cmd": "cancel", "ok": False,
+                    "reason": "none", "timer_cancelled": False,
+                    "alarm_cancelled": False}
+        if had_alarms:
+            self._alarms.clear()
+            msg = "好，提醒已取消。"
+            screen = "提醒已取消"
+            cancelled_alarm, cancelled_step = True, False
+        else:
+            at = int(self.idx)
+            self.timers = [t for t in self.timers
+                           if int(t.get("at", 0)) != at]
+            self._fired.discard(at)
+            self._armed_at.pop(at, None)
+            self._paused.pop(at, None)
+            self._paused_offset.pop(at, None)
+            self._extra_sec.pop(at, None)
+            self._timer_override.pop(at, None)
+            if not self._paused:
+                self._paused_at = None
+            msg = "好，本步计时已取消。"
+            screen = "本步计时已取消"
+            cancelled_alarm, cancelled_step = False, True
+        self._emit(msg, screen)
+        return {"voice": msg, "screen": screen, "done": self.done,
+                "step": None, "timer_cmd": "cancel", "ok": True,
+                "reason": "cancelled", "timer_cancelled": cancelled_step,
+                "alarm_cancelled": cancelled_alarm}
+
     def _lookup_recipe_question(self, text: str, *, intent: str | None = None,
                                 now: float | None = None) -> dict | None:
         """上下文问答纯查询（不发声）：供 handle 判断是否属于有效菜谱问题。"""
@@ -1759,30 +1902,46 @@ class CookSession:
             now = self._t0         # 合成时钟会话省略 now：沿用会话锚点，不拿真墙钟误触发
         else:
             now = _t.time()
-        if self._t0 is None:
+        if self._t0 is None and not self._alarms:
             return []
         out = []
-        for t in self.timers:
-            at = int(t["at"])
-            if at in self._fired or at in self._paused or at > self.idx:
+        if self._t0 is not None:
+            for t in self.timers:
+                at = int(t["at"])
+                if at in self._fired or at in self._paused or at > self.idx:
+                    continue
+                anchor = self._t0 + self._armed_at.get(at, 0.0)
+                eff_sec = self._timer_sec(t)
+                if now >= anchor + eff_sec:
+                    self._fired.add(at)
+                    # 探针 L3：一桌多菜时自动播报必须带菜名（两锅同时响分不清谁是谁）；
+                    # 探针 L4 配套：锚点按步取 _armed_at（重做该步从重做时刻重新计满）。
+                    say = str(t.get("say") or "").strip()
+                    if say:
+                        tail = say
+                    elif self.done or at >= len(self.steps):
+                        tail = "检查火候，准备出锅"
+                    else:
+                        tail = "该进行下一步了"
+                    msg = (f"「{dish_name(self.dish)}」第{at}步的计时到了"
+                           f"（{fmt_duration(eff_sec)}）——{tail}。")
+                    self._emit(msg)
+                    out.append({"at": at, "sec": eff_sec, "voice": msg})
+        for al in self._alarms:
+            if al.get("fired"):
                 continue
-            anchor = self._t0 + self._armed_at.get(at, 0.0)
-            eff_sec = self._timer_sec(t)
-            if now >= anchor + eff_sec:
-                self._fired.add(at)
-                # 探针 L3：一桌多菜时自动播报必须带菜名（两锅同时响分不清谁是谁）；
-                # 探针 L4 配套：锚点按步取 _armed_at（重做该步从重做时刻重新计满）。
-                say = str(t.get("say") or "").strip()
-                if say:
-                    tail = say
-                elif self.done or at >= len(self.steps):
-                    tail = "检查火候，准备出锅"
-                else:
-                    tail = "该进行下一步了"
-                msg = (f"「{dish_name(self.dish)}」第{at}步的计时到了"
-                       f"（{fmt_duration(eff_sec)}）——{tail}。")
-                self._emit(msg)
-                out.append({"at": at, "sec": eff_sec, "voice": msg})
+            try:
+                due = float(al.get("due_ts"))
+                sec = int(al.get("sec") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if now >= due:
+                al["fired"] = True
+                dur = fmt_duration(sec)
+                msg = f"提醒：{dur}到了，看看火候或锅里的情况。"
+                self._emit(msg, f"提醒到点 · {dur}")
+                out.append({"at": None, "kind": "alarm", "id": al.get("id"),
+                            "sec": sec, "voice": msg})
         return out
 
     @_locked
@@ -1851,6 +2010,13 @@ class CookSession:
             # negated 是用户真实改口，仍刷新锚点，让之后的「下一步」正常执行。
             self._last_cmd = (act, arg, now)
         if act == "negated":
+            _bare = re.sub(r"[\s，。！？!?]+", "", str(text or ""))
+            _cur = [t for t in self.timers
+                    if int(t.get("at", 0)) == self.idx]
+            if (_bare in ("取消", "取消吧") and not self.done
+                    and (bool(self._alarms)
+                         or (self.idx >= 1 and bool(_cur)))):
+                return self.cancel_timer(now=(now if injected else None))
             if any(k in str(text or "") for k in ("计时", "加时", "再等")):
                 msg = "好，计时先不动——需要时叫「下一步」。"
             else:
@@ -1860,6 +2026,10 @@ class CookSession:
         # 真实墙钟调用不能伪装成显式注入时钟：否则 pause/resume 等内部
         # 会把它标为 synthetic，后续 tick() 永远停在合成锚点，计时不再响。
         arg_now = now if injected else None
+        if act == "cancel_timer":
+            return self.cancel_timer(now=arg_now)
+        if act == "set_timer":
+            return self.add_alarm(arg, now=arg_now)
         if act == "pause_timer":
             return self.pause_timer(now=arg_now)
         if act == "resume_timer":
@@ -2046,6 +2216,8 @@ def parse_command(text: str, *, strict: bool = False) -> tuple[str, int | None]:
         t = new
     if not t:
         return ("empty", None)
+    if interaction.is_timer_cancel_request(t):
+        return ("cancel_timer", None)
     if _is_negated(t):
         return ("negated", None)
     # 第八轮：显式「暂停/继续本步计时」先于「继续=下一步」的旧语义
@@ -2053,6 +2225,14 @@ def parse_command(text: str, *, strict: bool = False) -> tuple[str, int | None]:
         return ("pause_timer", None)
     if interaction.is_timer_resume_request(t):
         return ("resume_timer", None)
+    # 第十轮：自然口语独立提醒（「2分钟后叫我」）与进度查询（「现在炒的咋样了」）
+    _set_req = interaction.parse_timer_set_request(t)
+    if _set_req is not None:
+        if _set_req.get("kind") == "set":
+            return ("set_timer", int(_set_req["sec"]))
+        return ("set_timer", None)
+    if interaction.is_cooking_progress_query(t):
+        return ("status", None)
     # 第九轮：计时加时 / 再等N分钟（无时长只澄清，参数 None）
     _ext = interaction.parse_timer_extend_request(t)
     if _ext is not None:

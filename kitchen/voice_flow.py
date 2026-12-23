@@ -394,7 +394,8 @@ def classify_intent(text: str) -> str:
     act, _ = cooking.parse_command(text)
     if act in ("next", "repeat", "switch", "status", "negated",
                "undo", "prev_info", "recap",
-               "pause_timer", "resume_timer", "extend_timer"):
+               "pause_timer", "resume_timer", "extend_timer",
+               "set_timer", "cancel_timer"):
         return "cook_cmd"
     choice = classify_recipe_choice(text, [])
     if choice and choice[0] in ("choose", "change", "reject", "confirm", "start"):
@@ -722,6 +723,18 @@ class VoiceFlow:
                             "说「继续计时」我马上提醒。")
             elif view.get("state") == "fired":
                 msg += "本步计时已经响过了。"
+        try:
+            alarm = self.cook.alarm_view(now=now)
+        except Exception:  # noqa: BLE001
+            alarm = None
+        if isinstance(alarm, dict):
+            if alarm.get("state") == "running":
+                left = max(1, int(float(alarm.get("remaining") or 0) + 0.999))
+                msg += f"另外还有提醒约{cooking.fmt_duration(left)}后到点。"
+            elif alarm.get("state") == "due":
+                msg += "另外还有提醒已到点。"
+            elif alarm.get("state") == "fired":
+                msg += "另外有一条提醒已经响过了。"
         return msg
 
     def _restore_resume(self, now: float | None = None) -> tuple[str, dict]:
@@ -1254,6 +1267,18 @@ class VoiceFlow:
             self._emit(msg)
             return self._result("social", msg, handled=True)
         if intent == "exit":
+            # 烹饪中有计时/提醒时，裸「取消」优先取消计时，不直接退出做菜；
+            # 没有计时/提醒才保持旧语义（退出烹饪）。
+            if (self.phase == "cooking" and self.cook is not None
+                    and _normalize(text) == "取消"):
+                _view = self.cook.timer_view(now=now)
+                _alarm = (self.cook.alarm_view(now=now)
+                          if hasattr(self.cook, "alarm_view") else None)
+                if _view is not None or _alarm is not None:
+                    out = self.cook.handle(
+                        text, now=now, allow_unknown_repair=not ambient,
+                        strict=ambient)
+                    return {"intent": "cook_cmd", "phase": self.phase, **out}
             self.phase = "idle"
             self.dishes = []
             self.cook = None

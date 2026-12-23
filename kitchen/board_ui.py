@@ -86,6 +86,9 @@ RISK_TEXT = {
 }
 MODE_TEXT = {"home": "在家", "away": "离开厨房"}
 LAYOUT_VERSION = "edge-camera-first-v5"
+# 烹饪模式语音「对话接力窗」：一次有效开口/唤醒后 30 秒内，后续开放问题可直接
+# 自动升级实时问答，无需再点「问AI」或「语音」；窗口外仍只认窄口令，防环境噪声误触。
+COOK_DIALOG_WINDOW_SEC = 30.0
 
 
 def fit_reading_layout(text, width: float, height: float, *,
@@ -168,6 +171,7 @@ class KitchenUI:
         self.upload_waiting = False     # 已发出手机补图请求，等用户点「收补图」
         self.voice_state = ""           # "" | listening | recognizing
         self.voice_prompt = ""
+        self.cook_voice_until = 0.0     # 烹饪对话接力窗截止时间（time.time）
         # MiniCPM-o 实时问答（可选模式；不接管巡检/步骤状态机）
         self.omni_available = False     # 顶栏「问AI」按钮是否显示
         self.omni_state = ""            # "" | connecting | active
@@ -1071,12 +1075,13 @@ class KitchenUI:
 
     @staticmethod
     def _timer_label(view: dict | None) -> str:
-        """把 CookSession.timer_view() 转成边端窄栏一行计时文案。"""
+        """把 CookSession.timer_view()/alarm_view() 转成边端窄栏一行计时文案。"""
         if not isinstance(view, dict):
             return ""
+        prefix = "提醒" if str(view.get("kind") or "") == "alarm" else "计时"
         state = str(view.get("state") or "")
         if state in ("fired", "due"):
-            return "计时到点" if state == "fired" else "计时过点"
+            return f"{prefix}到点" if state == "fired" else f"{prefix}过点"
         if state == "idle":
             return "未计时"
         remain = view.get("remaining")
@@ -1089,7 +1094,39 @@ class KitchenUI:
         m, s = divmod(sec, 60)
         if state == "paused":
             return f"已暂停 {m}:{s:02d}"
-        return f"计时 {m}:{s:02d}"
+        return f"{prefix} {m}:{s:02d}"
+
+    @staticmethod
+    def _cook_chip_view(cook, now=None) -> dict | None:
+        """做菜页计时 chip：步骤计时与「2分钟后叫我」独立提醒取最近一条展示。"""
+        if cook is None:
+            return None
+        try:
+            tv = cook.timer_view(now)
+        except Exception:  # noqa: BLE001 — 脏计时不拖垮渲染
+            tv = None
+        av = None
+        if hasattr(cook, "alarm_view"):
+            try:
+                av = cook.alarm_view(now)
+            except Exception:  # noqa: BLE001
+                av = None
+        if not isinstance(av, dict):
+            return tv
+        if not isinstance(tv, dict):
+            return av
+        ts, as_ = str(tv.get("state") or ""), str(av.get("state") or "")
+        if as_ in ("running", "due") and ts not in ("running", "paused"):
+            return av
+        if ts == "running" and as_ == "running":
+            try:
+                if float(av.get("remaining")) < float(tv.get("remaining")):
+                    return av
+            except (TypeError, ValueError):
+                pass
+            return tv
+        order = {"running": 0, "paused": 1, "due": 2, "idle": 3, "fired": 4}
+        return tv if order.get(ts, 9) <= order.get(as_, 9) else av
 
     def _draw_timer_chip(self, c, image, right_x: int, right_w: int,
                          y: int, view: dict | None) -> None:
@@ -1668,7 +1705,7 @@ class KitchenUI:
                 c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
                             self._color(image, ACCENT), thickness=-1)
             c.draw_string(right_x + 10, top + 72, head, self._color(image, WARN), scale=0.72)
-            timer_view = self.cook.timer_view() if self.cook is not None else None
+            timer_view = self._cook_chip_view(self.cook) if self.cook is not None else None
             self._draw_timer_chip(c, image, right_x, right_w, top + 68, timer_view)
             step_y = top + 98
             sc, mc, lh, ml = fit_reading_layout(
@@ -1694,7 +1731,7 @@ class KitchenUI:
             c.draw_rect(bar_x, bar_y, max(8, int(bar_w * done_n / total)), 8,
                         self._color(image, ACCENT), thickness=-1)
         c.draw_string(28, st_y + 28, head, self._color(image, WARN), scale=0.8)
-        timer_view = self.cook.timer_view() if self.cook is not None else None
+        timer_view = self._cook_chip_view(self.cook) if self.cook is not None else None
         self._draw_timer_chip(c, image, 16, card_w, st_y + 24, timer_view)
         step_y = st_y + 64
         sc, mc, lh, ml = fit_reading_layout(
@@ -2565,6 +2602,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ctx["timer"] = "本步计时尚未开始"
                 elif state in ("due", "fired"):
                     ctx["timer"] = "本步计时已到点/已响过"
+            try:
+                _alarm = ui.cook.alarm_view()
+            except Exception:  # noqa: BLE001
+                _alarm = None
+            if isinstance(_alarm, dict) and _alarm.get("state") == "running":
+                _left = max(1, int(float(_alarm.get("remaining") or 0) + 0.999))
+                ctx["reminder"] = (
+                    f"独立提醒还剩约{cooking.fmt_duration(_left)}")
         return ctx
 
     def _omni_event(sid, kind: str, payload) -> None:
@@ -3599,21 +3644,31 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 preferences=(len(state["preferences"]["tags"])
                              + len(state["preferences"]["ingredients"])))
 
+    def _open_cook_dialog_window() -> None:
+        """一次有效语音交互/唤醒后开启 30s 接力窗，后续追问可自然直达。"""
+        if (ui.page == "recipe" and ui.cook is not None and ui.cook_step):
+            ui.cook_voice_until = time.time() + COOK_DIALOG_WINDOW_SEC
+
     def _handle_recipe_voice(text: str, source: str, *, manual: bool) -> str:
         """烹饪页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
-        # SOTA 注意力门控：常驻监听只对「显式唤醒」放开非严格/修复链路；
-        # 纯环境声严格只认整句口令与锚定问句，未知直接沉默。
-        directed = manual
+        # SOTA 注意力门控：常驻监听只对「显式唤醒」或正在进行的烹饪对话接力窗
+        # 放开非严格/修复链路；纯环境声严格只认整句口令与锚定问句，未知直接沉默。
+        _focus_now = time.time()
+        window_active = bool(
+            ui.page == "recipe" and ui.cook is not None and ui.cook_step
+            and _focus_now < float(getattr(ui, "cook_voice_until", 0.0) or 0.0))
+        directed = manual or window_active
         if not manual:
             _woke, _wake_rest = voice_attention.strip_wake_word(text)
             if _woke:
                 if not _wake_rest.strip(" ，,。.!！?？"):
-                    msg = "我在。说「下一步」「重复」，或者「问AI」。"
+                    msg = "我在。直接说「现在炒的咋样了」「2分钟后叫我」，或者「下一步」。"
                     ui.recipe_status = msg
                     _append_ui_event(ui_log, "voice_wake", text=str(text or ""),
                                      source=source, ok=True)
                     _speak(msg)
+                    _open_cook_dialog_window()
                     ui.render()
                     if snapshot_path:
                         ui.snapshot(snapshot_path)
@@ -3914,6 +3969,32 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return "preference"
+        # 第十轮：自然进度/独立提醒/取消——做菜中交给 CookSession；未开做时诚实回话，
+# 不落进食材解析（否则「2分钟后叫我」会被当成报食材）。
+        _prog_q = interaction.is_cooking_progress_query(text)
+        _set_req = interaction.parse_timer_set_request(text)
+        _cancel_req = interaction.is_timer_cancel_request(text)
+        if ((_prog_q or _set_req is not None or _cancel_req)
+                and not (ui.cook is not None and ui.cook_step)):
+            if _prog_q:
+                msg = "还没开始做菜——说「开始做」后，我边做边报进度和剩余时间。"
+            elif _cancel_req:
+                msg = "现在没有正在走的计时或提醒。"
+            elif isinstance(_set_req, dict) and _set_req.get("kind") == "vague":
+                msg = "要多久后叫你？说「2分钟后叫我」，一次最多30分钟。"
+            else:
+                msg = "还没开始做菜；说「开始做」后再叫我，我给你计时提醒。"
+            ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_cook_cmd", text=str(text or ""),
+                             source=source, idx=0, done=False, deduped=False,
+                             undo=False, prev_info=False, recap=False,
+                             qa=False, intent="timer" if not _prog_q else "progress",
+                             ignored=False, needs_cook=True)
+            _speak(msg)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return "cook_timer"
         # 第八/九轮：计时暂停/恢复/加时只在做菜中有效；未开做时诚实回话（与 VoiceFlow 同口径）
         _ext_req = interaction.is_timer_extend_request(text)
         if (interaction.is_timer_pause_request(text)
@@ -4012,6 +4093,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     "pause": "cook_timer_pause",
                     "resume": "cook_timer_resume",
                     "extend": "cook_timer_extend",
+                    "set": "cook_timer_set",
+                    "cancel": "cook_timer_cancel",
                 }.get(_timer_cmd, "cook_timer_resume")
                 _append_ui_event(ui_log, _timer_ev, text=str(text or ""),
                                  source=source, ok=bool(res.get("ok")),
@@ -4019,6 +4102,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                  remaining=res.get("remaining"),
                                  paused_for=res.get("paused_for"),
                                  added_sec=res.get("added_sec"),
+                                 alarm_sec=res.get("alarm_sec"),
+                                 timer_cancelled=bool(res.get("timer_cancelled")),
+                                 alarm_cancelled=bool(res.get("alarm_cancelled")),
                                  stale=bool(res.get("stale")))
                 if res.get("ok"):
                     _tdish = ui.dishes[ui.dish_idx] if ui.dishes else {}
@@ -4029,7 +4115,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                               "source": source,
                               "text": str(text or "")[:60],
                               "reason": str(res.get("reason") or "")}
-                    for _k in ("remaining", "paused_for", "added_sec"):
+                    for _k in ("remaining", "paused_for", "added_sec", "alarm_sec"):
                         if res.get(_k) is not None:
                             try:
                                 _tmeta[_k] = round(float(res[_k]), 1)
@@ -4039,13 +4125,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         _tmeta["stale"] = True
                     if res.get("ad_hoc"):
                         _tmeta["ad_hoc"] = True
+                    if res.get("timer_cancelled"):
+                        _tmeta["timer_cancelled"] = True
+                    if res.get("alarm_cancelled"):
+                        _tmeta["alarm_cancelled"] = True
                     _audit_action = {"pause": "timer_pause",
                                      "resume": "timer_resume",
-                                     "extend": "timer_extend"}.get(
+                                     "extend": "timer_extend",
+                                     "set": "timer_set",
+                                     "cancel": "timer_cancel"}.get(
                                          _timer_cmd, "timer_resume")
                     _audit_title = {"pause": "暂停计时",
                                     "resume": "继续计时",
-                                    "extend": "计时加时"}.get(
+                                    "extend": "计时加时",
+                                    "set": "设置提醒",
+                                    "cancel": "取消提醒"}.get(
                                         _timer_cmd, "继续计时")
                     _record_audit(
                         "cook", _audit_action,
@@ -4418,7 +4512,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              source=source, trigger="explicit", ok=bool(_ok))
             return "ai"
         if ui.page == "recipe":
-            return _handle_recipe_voice(text, source, manual=True)
+            outcome = _handle_recipe_voice(text, source, manual=True)
+            if outcome not in ("ignored", "empty", "ai"):
+                _open_cook_dialog_window()
+            return outcome
         # 巡检页常驻 only-output；但用户明确点的饮食口令（今天营养怎么样/记一下这顿）
         # 是窄意图查询，提供即时回答，不打开巡检页闲聊。
         _diet_intent = _handle_diet_voice(text, source, manual=True)
@@ -4473,8 +4570,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if _diet_intent is not None:
                 continue
             if ui.page == "recipe" and not ui.voice_state:
-                # 烹饪页：常驻监听可继续口述食材/做菜口令（输入输出双向）
-                _handle_recipe_voice(text, "ambient", manual=False)
+                # 烹饪页：常驻监听可继续口述食材/做菜口令（输入输出双向）；
+                # 任一次被理解的口语/唤醒都会续上 30s 对话接力窗，后续开放追问
+                # 不用再点「问AI」/「语音」；窗口外未知噪声仍严格沉默。
+                _outcome = _handle_recipe_voice(text, "ambient", manual=False)
+                if _outcome not in ("ignored", "empty", "ai"):
+                    _open_cook_dialog_window()
             else:
                 # 巡检页 only-output：常驻监听里的非模式口令只记日志，不执行、不播报
                 _append_ui_event(ui_log, "voice_heard", text=text, source="ambient")
@@ -4501,8 +4602,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.set_status("正在听模式口令…")
             ui.recipe_status = "正在听…"
         else:
-            ui.voice_prompt = "请说：还有西红柿、鸡蛋；也可直接提问"
-            ui.recipe_status = "请说：食材、口令或问题"
+            if ui.cook is not None and ui.cook_step:
+                ui.voice_prompt = "请说：进度、下一步、几分钟叫我，或直接提问"
+                ui.recipe_status = "请说：现在炒的咋样了 / 2分钟后叫我 / 取消"
+            else:
+                ui.voice_prompt = "请说：还有西红柿、鸡蛋；也可直接提问"
+                ui.recipe_status = "请说：食材、口令或问题"
         ui.render()
         if snapshot_path:
             ui.snapshot(snapshot_path)
@@ -4952,19 +5057,42 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 due_timers = ui.cook.tick()
                 if due_timers:
                     _user_activity("cook_timer")
-                    fired = [t.get("at") for t in due_timers if isinstance(t, dict)]
+                    fired = [t.get("at") for t in due_timers
+                             if isinstance(t, dict)
+                             and t.get("kind") != "alarm"]
+                    alarms = [t for t in due_timers
+                              if isinstance(t, dict)
+                              and t.get("kind") == "alarm"]
                     ui.emit_feedback("timer_due", source="cook_timer",
                                      voice="计时到了。")
-                    _append_ui_event(
-                        ui_log, "cook_timer",
-                        fired=fired,
-                        feedback="timer_due")
-                    _record_audit("cook", "timer_due", title="计时到点",
-                                  summary=f"计时到点：{fired[:3]}",
-                                  capture_photo=False,
-                                  meta={"fired": fired,
-                                        "feedback": ui.feedback_meta(
-                                            "timer_due", source="cook_timer")})
+                    if alarms:
+                        _append_ui_event(
+                            ui_log, "cook_alarm",
+                            alarms=[t.get("id") for t in alarms],
+                            fired=fired,
+                            feedback="timer_due")
+                        _record_audit(
+                            "cook", "timer_due",
+                            title="提醒到点",
+                            summary="；".join(
+                                str(t.get("voice") or "")[:80]
+                                for t in alarms)[:160],
+                            capture_photo=False,
+                            meta={"alarms": [t.get("id") for t in alarms],
+                                  "fired": fired,
+                                  "feedback": ui.feedback_meta(
+                                      "timer_due", source="cook_timer")})
+                    if fired:
+                        _append_ui_event(
+                            ui_log, "cook_timer",
+                            fired=fired,
+                            feedback="timer_due")
+                        _record_audit("cook", "timer_due", title="计时到点",
+                                      summary=f"计时到点：{fired[:3]}",
+                                      capture_photo=False,
+                                      meta={"fired": fired,
+                                            "feedback": ui.feedback_meta(
+                                                "timer_due", source="cook_timer")})
             except Exception as e:  # noqa: BLE001 — 脏计时/异常不能打崩 UI 主循环
                 _append_ui_event(ui_log, "cook_timer_error",
                                  error=f"{type(e).__name__}: {e}"[:120])
