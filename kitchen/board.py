@@ -636,6 +636,18 @@ class BoardVoiceInput:
         self._watch_ring = bytearray()
         self._ring_lock = threading.Lock()
         self._watch_window_bytes = 112000   # 3.5s @16k/16bit 单声道
+        # SenseVoice 官方服务（/root/models/sensevoice-maixcam2/server.py）带
+        # 心跳保活：30s 没收到 /heartbeat 就卸载模型，之后所有 /asr 返回 500
+        # （2026-12-23 18:25 实机事故：服务卸载模型后板端语音全部无反应）。
+        # 这里由客户端主动补心跳 + 掉线自动 POST /start_model 重载，不依赖
+        # maix.sensevoice 内部心跳时序，也不在后台线程调用 asr.start()。
+        self._asr_url = os.environ.get(
+            "KITCHEN_SENSEVOICE_URL", "http://127.0.0.1:12347").rstrip("/")
+        self._keepalive_stop = threading.Event()
+        self._keepalive_thread: threading.Thread | None = None
+        self._reload_lock = threading.Lock()
+        self._last_reload_attempt = 0.0
+        self._reload_count = 0
         if preload:
             self.warmup_sync()
 
@@ -699,6 +711,7 @@ class BoardVoiceInput:
             # 成功：保持 ai_isp=0 让相机能与 ASR 共存；close() 时恢复。
             self._ai_isp_prev = prev
             self._ai_isp_changed = changed
+            self._start_keepalive()
         except Exception as e:  # noqa: BLE001 — 失败如实记下，listen 时上报
             self._error = f"{type(e).__name__}: {e}"
             if changed and maix_app is not None:
@@ -728,13 +741,104 @@ class BoardVoiceInput:
             time.sleep(0.02)
         return pcm
 
+    # ------------------------------------------------------------ ASR 服务保活/自愈
+    def _local_http(self, path: str, *, method: str = "GET",
+                    body: bytes | None = None, timeout: float = 1.5) -> str:
+        """访问本机 SenseVoice HTTP 服务（绕过代理；测试可 monkeypatch）。"""
+        req = urllib.request.Request(
+            self._asr_url + path, data=body, method=method,
+            headers={"Content-Type": "application/json"} if body else {})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
+    def _sense_status(self) -> str:
+        """返回 loaded / not_loaded / unreachable，不抛异常。"""
+        try:
+            raw = self._local_http("/status", timeout=1.0)
+            data = json.loads(raw or "{}")
+            return "loaded" if data.get("status") == "loaded" else "not_loaded"
+        except Exception:  # noqa: BLE001 — 状态探测失败不打断识别
+            return "unreachable"
+
+    def _reload_model_http(self) -> bool:
+        """服务端模型被心跳看门狗卸载后，直接 POST /start_model 重新加载。"""
+        with self._reload_lock:
+            if self._sense_status() == "loaded":
+                return True
+            now = time.time()
+            if now - self._last_reload_attempt < 3.0:
+                return False
+            self._last_reload_attempt = now
+            try:
+                body = json.dumps({
+                    "model_path": self.model_path,
+                    "language": "auto",
+                    "stream": False,
+                }).encode("utf-8")
+                self._local_http("/start_model", method="POST", body=body,
+                                 timeout=30.0)
+            except Exception as e:  # noqa: BLE001
+                self._error = f"SenseVoice 重载失败：{type(e).__name__}: {e}"
+                return False
+            deadline = time.time() + 20.0
+            while time.time() < deadline:
+                if self._sense_status() == "loaded":
+                    self._reload_count += 1
+                    self._error = ""
+                    print("[kitchen] SenseVoice 模型已自动重载", file=sys.stderr,
+                          flush=True)
+                    return True
+                time.sleep(0.2)
+            self._error = "SenseVoice 重载超时"
+            return False
+
+    def _keepalive_once(self, *, check_status: bool = False) -> None:
+        """补一次心跳；按需检查模型状态并在被卸载时重载。"""
+        try:
+            self._local_http("/heartbeat", timeout=1.0)
+        except Exception:  # noqa: BLE001 — 服务暂时不可达时继续下轮
+            pass
+        if check_status and self._sense_status() == "not_loaded":
+            self._reload_model_http()
+
+    def _keepalive_loop(self) -> None:
+        """每 2s 心跳、每 6s 核对 /status；防服务端心跳超时把 ASR 模型卸掉。"""
+        n = 0
+        while not self._keepalive_stop.is_set():
+            self._keepalive_once(check_status=(n % 3 == 0))
+            n += 1
+            self._keepalive_stop.wait(2.0)
+
+    def _start_keepalive(self) -> None:
+        if self._keepalive_thread is not None and self._keepalive_thread.is_alive():
+            return
+        self._keepalive_stop.clear()
+        self._keepalive_thread = threading.Thread(
+            target=self._keepalive_loop, name="kitchen-asr-keepalive", daemon=True)
+        self._keepalive_thread.start()
+
     def transcribe(self, pcm: bytes) -> str:
         if len(pcm) < 3200:
             return ""
         with self._infer_lock:
             if self._asr is None:
                 raise RuntimeError(f"语音识别不可用：{self._error or '未加载'}")
-            return str(self._asr.refer(audio_data=pcm) or "").strip()
+            if self._sense_status() == "not_loaded":
+                self._reload_model_http()
+            try:
+                out = str(self._asr.refer(audio_data=pcm) or "").strip()
+            except Exception as e:  # noqa: BLE001 — 尝试重载后重试一次
+                self._error = f"{type(e).__name__}: {e}"
+                if not self._reload_model_http():
+                    raise
+                out = str(self._asr.refer(audio_data=pcm) or "").strip()
+            if not out and self._sense_status() == "not_loaded":
+                # maix 客户端在服务端 500 时可能静默返回空串（2026-12-23 事故）；
+                # 只有 /status 确认确实未加载才重载重试，避免把静音误当掉线。
+                if self._reload_model_http():
+                    out = str(self._asr.refer(audio_data=pcm) or "").strip()
+            return out
 
     def listen(self, on_tick: Callable[[str], None] | None = None) -> str:
         """按钮触发的「随口说 / 语音」：录一句并返回文本（与常驻监听互斥）。"""
@@ -890,6 +994,11 @@ class BoardVoiceInput:
     def close(self) -> None:
         """停止监听并释放 ASR；恢复进入前的 ai_isp 配置。"""
         self.stop_watch(timeout=4.0)
+        self._keepalive_stop.set()
+        t = self._keepalive_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        self._keepalive_thread = None
         asr, self._asr = self._asr, None
         if asr is not None:
             try:
