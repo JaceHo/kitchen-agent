@@ -47,6 +47,9 @@ omni:
   ready_timeout_s: 120         # 首次 session.init 加载全套权重可能 20–120s
   poll_s: 0.2
   audio_settle_s: 0.25
+  # 本机 VoxCPM2 与 Omni 同机、冷启动可能 30–140s；给首问 TTS 更宽容的等待，
+  # 超时才诚实降级为“请直接开口再问”（qa/prod 默认仍 45s）。
+  initial_tts_timeout_s: 90
 local_cv:
   # Mac 无 maix.nn：dev 用 OpenCV HOG（auto）或确定性 mimic（person/empty）演练预筛旁证
   mode: dev_mimic

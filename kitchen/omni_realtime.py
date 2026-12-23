@@ -22,9 +22,12 @@ import json
 import math
 import os
 import queue
+import struct
 import sys
+import tempfile
 import threading
 import time
+import wave
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +46,11 @@ DEFAULT_HANDOFF_APP = "map_omni_cam2"
 MAX_AUDIO = 16000 * 4          # 1 秒 16k 单声道 float32
 MAX_JPEG = 512 * 1024          # 512 KiB（留出 1s 音频与 base64 余量）
 MAX_OUTPUT_AUDIO = 24000 * 4 * 5
+INITIAL_AUDIO_MAX_SEC = 20.0   # 首问合成音频上限（防异常长文本拖垮会话）
+INITIAL_TRAILING_SILENCE_SEC = 1.0  # 首问后补 1s 静音，让双工模型判定用户说完
+# MAP 云端与本地同源 llama-omni-server，但会忽略 session.init.config.force_listen_count，
+# 默认前 3 个 input 仍强制吞成 listen。首问注入前先送 3 个静音单元消耗这段热身。
+MAP_FORCE_LISTEN_WARMUP_UNITS = 3
 
 
 # ---------------------------------------------------------------- 配置 / URL
@@ -62,6 +70,8 @@ class OmniConfig:
     ready_timeout_s: float = 60.0
     poll_s: float = 0.2
     audio_settle_s: float = 0.25
+    initial_audio: bool = True     # 首问 TTS 合成后作为首轮 audio 注入
+    initial_tts_timeout_s: float = 45.0
 
     @classmethod
     def from_settings(cls, profile_name: str | None = None) -> "OmniConfig":
@@ -106,6 +116,18 @@ class OmniConfig:
             except Exception:  # noqa: BLE001
                 return default
 
+        initial_audio = bool(_get("initial_audio", True))
+        env_initial = os.environ.get("KITCHEN_OMNI_INITIAL_AUDIO")
+        if env_initial is not None:
+            initial_audio = str(env_initial).strip().lower() not in (
+                "0", "off", "false", "no")
+        initial_tts_timeout_s = max(1.0, _num("initial_tts_timeout_s", 45.0, float))
+        env_tts_to = os.environ.get("KITCHEN_OMNI_INITIAL_TTS_TIMEOUT")
+        if env_tts_to is not None:
+            try:
+                initial_tts_timeout_s = max(1.0, float(env_tts_to))
+            except (TypeError, ValueError):
+                pass
         return cls(
             enabled=enabled,
             protocol=protocol,
@@ -121,6 +143,8 @@ class OmniConfig:
             ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
             audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
+            initial_audio=initial_audio,
+            initial_tts_timeout_s=initial_tts_timeout_s,
         )
 
 
@@ -261,14 +285,184 @@ def float24_to_cam2(pcm: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------- 会话协议
+def wav_to_float16k(wav_path: str | Path, *,
+                    max_seconds: float = INITIAL_AUDIO_MAX_SEC) -> bytes:
+    """读取 WAV（PCM8/16/32，任意声道/采样率）→ 16k 单声道 float32 小端字节。"""
+    p = Path(wav_path)
+    file_bytes = p.read_bytes()
+    # 不直接依赖 wave.open：MAP /audio/speech 流式 WAV 的 RIFF/data size 常是
+    # 0xFFFFFFFF 占位（板端 Python 3.13 wave 会按 4G 帧读而 MemoryError）。
+    # 这里按 RIFF chunk 手动解析，size 非法/越界时用文件实际剩余字节。
+    if len(file_bytes) < 12 or file_bytes[:4] != b"RIFF" or file_bytes[8:12] != b"WAVE":
+        raise ValueError(f"WAV 内容为空或非法：{p.name}")
+    fmt_tag = channels = sr = bits = 0
+    data = None
+    off = 12
+    while off + 8 <= len(file_bytes):
+        cid = file_bytes[off:off + 4]
+        csize = int.from_bytes(file_bytes[off + 4:off + 8], "little")
+        body = off + 8
+        if cid == b"fmt " and body + 16 <= len(file_bytes):
+            fmt_tag, channels, sr, _brate, _align, bits = struct.unpack_from(
+                "<HHIIHH", file_bytes, body)
+        elif cid == b"data":
+            avail = len(file_bytes) - body
+            if csize in (0, 0xFFFFFFFF) or csize > avail:
+                csize = avail
+            data = file_bytes[body:body + csize]
+            break
+        off = body + ((csize + 1) // 2) * 2
+    if not fmt_tag or channels <= 0 or sr <= 0 or bits <= 0 or not data:
+        raise ValueError(f"WAV 内容为空或非法：{p.name}")
+    width = (bits + 7) // 8
+    raw = data
+    try:
+        import numpy as np  # 本机/板端音频栈通常已带 numpy
+    except Exception:  # noqa: BLE001 — 极小环境纯 Python 兜底
+        np = None
+    if np is not None:
+        if fmt_tag == 3 and width == 4:
+            arr = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+        elif fmt_tag not in (1, 0xFFFE):
+            raise ValueError(f"不支持的 WAV 编码：format={fmt_tag}")
+        elif width == 1:
+            arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif width == 2:
+            arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        elif width == 3:
+            usable3 = (len(raw) // 3) * 3
+            b = np.frombuffer(raw[:usable3], dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+            v = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
+            v = np.where(v & 0x800000, v - 0x1000000, v)
+            arr = v.astype(np.float32) / 8388608.0
+        elif width == 4:
+            arr = (np.frombuffer(raw, dtype="<i4").astype(np.float64)
+                   / 2147483648.0).astype(np.float32)
+        else:
+            raise ValueError(f"不支持的 WAV 位宽：{bits}bit")
+        if channels > 1:
+            usable = (len(arr) // channels) * channels
+            arr = arr[:usable].reshape(-1, channels).mean(axis=1)
+        if sr != 16000 and len(arr):
+            n_out = max(1, int(round(len(arr) * 16000.0 / sr)))
+            x = np.linspace(0.0, max(0.0, len(arr) - 1.0), num=n_out)
+            arr = np.interp(x, np.arange(len(arr), dtype=np.float32), arr)
+        arr = np.nan_to_num(np.asarray(arr, dtype=np.float32), nan=0.0,
+                            posinf=0.0, neginf=0.0)
+        arr = np.clip(arr, -1.0, 1.0)
+        cap = max(1, int(16000 * max(0.1, float(max_seconds))))
+        arr = arr[:cap]
+        return arr.astype("<f4").tobytes()
+    # 纯 Python 兜底（仅 16bit PCM；板上几乎不会走到）
+    import array as _array
+    if width != 2 or fmt_tag != 1:
+        raise ValueError(f"缺 numpy 时不支持 {bits}bit/format={fmt_tag} WAV")
+    a = _array.array("h")
+    a.frombytes(raw[:len(raw) - (len(raw) % (2 * channels))])
+    if sys.byteorder != "little":
+        a.byteswap()
+    mono = []
+    for i in range(0, len(a) - channels + 1, channels):
+        mono.append(sum(a[i:i + channels]) / (channels * 32768.0))
+    if sr != 16000 and mono:
+        n_out = max(1, int(round(len(mono) * 16000.0 / sr)))
+        ratio = float(sr) / 16000.0
+        out = []
+        for i in range(n_out):
+            pos = i * ratio
+            i0 = min(int(pos), len(mono) - 1)
+            i1 = min(i0 + 1, len(mono) - 1)
+            frac = pos - int(pos)
+            out.append(mono[i0] + (mono[i1] - mono[i0]) * frac)
+        mono = out
+    cap = max(1, int(16000 * max(0.1, float(max_seconds))))
+    mono = [max(-1.0, min(1.0, float(v))) for v in mono[:cap]]
+    import struct as _struct
+    return _struct.pack(f"<{len(mono)}f", *mono) if mono else b""
+
+
+def initial_audio_units(pcm_f32_16k: bytes, *,
+                        trailing_silence_s: float = INITIAL_TRAILING_SILENCE_SEC) -> list[bytes]:
+    """把 16k float32 PCM 切成协议要求的 1s 单元，末尾补静音帮助模型判轮次结束。"""
+    if not isinstance(pcm_f32_16k, (bytes, bytearray)):
+        raise TypeError("首问音频必须是 float32 PCM bytes")
+    data = bytes(pcm_f32_16k)
+    if not data:
+        return []
+    if len(data) % 4:
+        raise ValueError("首问音频不是完整 float32 PCM")
+    units: list[bytes] = []
+    for off in range(0, len(data), MAX_AUDIO):
+        chunk = data[off:off + MAX_AUDIO]
+        if len(chunk) < MAX_AUDIO:
+            chunk = chunk + b"\x00" * (MAX_AUDIO - len(chunk))
+        units.append(chunk)
+    silence_n = max(0, int(math.ceil(float(trailing_silence_s or 0.0))))
+    units.extend([b"\x00" * MAX_AUDIO] * silence_n)
+    return units
+
+
+def _profile_name() -> str:
+    try:
+        return str(settings.profile() or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return (os.environ.get("KITCHEN_ENV") or "").strip().lower()
+
+
+def synthesize_initial_audio(question: str, config: OmniConfig) -> bytes:
+    """把首问文本合成 WAV 再转 16k float32 PCM（local 用本机 VoxCPM2，MAP 用平台 VoxCPM2）。"""
+    text = str(question or "").strip()
+    if not text:
+        return b""
+    timeout = max(1.0, float(getattr(config, "initial_tts_timeout_s", 45.0) or 45.0))
+    protocol = _normalize_protocol(getattr(config, "protocol", "map"),
+                                   getattr(config, "ws_url", ""))
+    with tempfile.TemporaryDirectory(prefix="zaoling-omni-q-") as td:
+        wav = Path(td) / "initial_question.wav"
+        if protocol == "local":
+            from . import local_voice
+            local_voice.synthesize_speech_local(text, wav, timeout=timeout)
+        else:
+            try:
+                from . import board
+                board.synthesize_speech(text, wav, timeout=timeout)
+            except Exception as e:  # noqa: BLE001
+                if _profile_name() != "dev":
+                    raise
+                # dev 的云 model mimic 未配 MAP TTS 时，用本机 VoxCPM2 兜底
+                from . import local_voice
+                try:
+                    local_voice.synthesize_speech_local(text, wav, timeout=timeout)
+                except Exception as e2:  # noqa: BLE001
+                    raise RuntimeError(
+                        f"MAP 首问 TTS 失败（{type(e).__name__}: {e}），"
+                        f"本机回退也失败（{type(e2).__name__}: {e2}）") from e2
+        return wav_to_float16k(wav)
+
+
+def _coerce_initial_pcm(raw: Any) -> bytes:
+    """测试/调用方可直接给 f32 PCM bytes，或给 WAV 路径。"""
+    if raw is None:
+        return b""
+    if isinstance(raw, (str, os.PathLike)):
+        return wav_to_float16k(raw)
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw)
+        if data and len(data) % 4:
+            raise ValueError("首问音频不是完整 float32 PCM")
+        return data
+    raise TypeError(f"不支持的首问音频返回值：{type(raw).__name__}")
+
+
 class RealtimeSession:
     """MiniCPM-o 4.5 video duplex 协议状态机（无板端依赖，可单测）。"""
 
     def __init__(self, websocket, system_prompt: str = "你是一个简洁的语音视觉助手。",
-                 *, protocol: str = "map"):
+                 *, protocol: str = "map", initial_turn: bool = False):
         self.ws = websocket
         self.system_prompt = str(system_prompt or "")
         self.protocol = _normalize_protocol(protocol)
+        self.initial_turn = bool(initial_turn)
         self.state = "waiting"
         self.session_id: str | None = None
 
@@ -285,6 +479,11 @@ class RealtimeSession:
             "mode": "full_duplex",
             "use_tts": True,
         }
+        if self.initial_turn:
+            # llama-omni-server（本机与 MAP 同源）默认 force_listen_count=3：
+            # 前 3 个 unit 会被强制吞成 listen；首问音频会被整段吃掉。
+            # 首问作为第一个用户 turn 时在 session.init 关掉这段热身吞音。
+            payload["config"] = {"force_listen_count": 0}
         await self.ws.send(json.dumps({
             "type": "session.init",
             "payload": payload,
@@ -431,6 +630,8 @@ async def default_ws_connect(api_key: str, url: str):
 def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     """构造厨房实时问答 system prompt；o 只做问答，不接管动作执行。"""
     base = (
+        # OpenBMB 官方双工说明：system prompt 必须以训练首句开头，再追加中文人设。
+        "You are a helpful assistant.\n"
         f"你是{brand.BRAND_NAME}的实时语音伙伴。只回答厨房、食材、菜谱和当前做菜步骤相关的问题；"
         "回答口语化、简短（1-2 句，最多 60 字）。不确定就直说不知道，不要编造没看到的食材或步骤。"
         "你不能直接控制灶台、电器、点火或计时器；如果用户提到明火、燃气、烫伤等安全风险，"
@@ -475,8 +676,8 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     initial_q = str(ctx.get("initial_question", "") or "").strip()[:160]
     if initial_q:
         parts.append(
-            f"用户刚通过语音问了：{initial_q}。请结合上述上下文直接回答；"
-            "若实时会话尚未开始，等用户开口后再答，不要复述问题。")
+            f"用户刚通过语音问了：{initial_q}。系统会把这句话作为首轮语音送入，"
+            "请结合上述上下文直接回答，不要复述问题，也不要让用户再说一遍。")
     extra_text = str(extra or "").strip()
     if extra_text:
         parts.append(extra_text[:400])
@@ -640,7 +841,9 @@ class RealtimeEngine:
                  prompt: str = "", stop_event: threading.Event | None = None,
                  on_event: Callable[[str, dict], None] | None = None,
                  before_audio: Callable[[], None] | None = None,
-                 after_audio: Callable[[], None] | None = None):
+                 after_audio: Callable[[], None] | None = None,
+                 initial_question: str = "",
+                 initial_audio_fn: Callable[[str], Any] | None = None):
         self.config = config
         self.frame_fn = frame_fn
         self.audio_factory = audio_factory
@@ -655,6 +858,8 @@ class RealtimeEngine:
                                              config.ws_url)
         self._backend = "本机 Omni" if self._protocol == "local" else "MAP"
         self._text_buf = ""
+        self.initial_question = str(initial_question or "").strip()[:160]
+        self._initial_audio_fn = initial_audio_fn
 
     def _emit(self, kind: str, payload: dict | None = None) -> None:
         fn = self._on_event
@@ -783,14 +988,159 @@ class RealtimeEngine:
         if not self._stop.is_set() and recv_task.done():
             await recv_task  # 传播接收线程的异常（网络断开/服务端 error）
 
+    def _start_initial_audio(self) -> asyncio.Future | None:
+        """会话建连同时后台合成首问，隐藏 TTS/排队延迟。
+
+        使用守护线程 + Future（不用默认线程池）：TTS 超时/结束会话时不必等
+        卡住的 TTS 线程，`asyncio.run` 收尾也不会被默认 executor shutdown 拖住。
+        """
+        if not self.initial_question or not bool(getattr(self.config, "initial_audio", True)):
+            return None
+        fn = self._initial_audio_fn
+        if fn is None:
+            fn = lambda q: synthesize_initial_audio(q, self.config)  # noqa: E731
+        try:
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future = loop.create_future()
+            q = self.initial_question
+
+            def _work() -> None:
+                try:
+                    value = fn(q)
+                except BaseException as e:  # noqa: BLE001 — 回传给事件循环
+                    def _fail(err=e):
+                        if not fut.done():
+                            fut.set_exception(err)
+                    with suppress(RuntimeError):
+                        loop.call_soon_threadsafe(_fail)
+                else:
+                    def _ok(val=value):
+                        if not fut.done():
+                            fut.set_result(val)
+                    with suppress(RuntimeError):
+                        loop.call_soon_threadsafe(_ok)
+
+            threading.Thread(target=_work, name="kitchen-omni-first-tts",
+                             daemon=True).start()
+            return fut
+        except Exception as e:  # noqa: BLE001 — 合成准备失败不阻断普通会话
+            self._emit("initial_question", {
+                "ok": False, "reason": f"tts_start:{type(e).__name__}: {e}"[:160]})
+            return None
+
+    def _emit_initial_fail(self, reason: str) -> None:
+        self._emit("initial_question", {
+            "ok": False, "reason": str(reason or "failed")[:160]})
+
+    async def _deliver_initial_audio(self, prep_task: asyncio.Future,
+                                     session: RealtimeSession,
+                                     recv_task: asyncio.Task) -> None:
+        """等 TTS 完成并把首问 PCM 送入实时会话；失败退回普通监听，不让用户卡死。"""
+        timeout = max(1.0, float(getattr(self.config, "initial_tts_timeout_s", 45.0) or 45.0)) + 2.0
+        deadline = time.monotonic() + timeout
+        self._emit("status", {"text": "正在把刚才的问题交给 AI…"})
+        while True:
+            if self._stop.is_set():
+                return
+            if recv_task.done():
+                await recv_task
+                return
+            if prep_task.done():
+                try:
+                    raw = prep_task.result()
+                except asyncio.CancelledError:
+                    self._emit_initial_fail("tts_cancelled")
+                    return
+                except Exception as e:  # noqa: BLE001
+                    self._emit_initial_fail(f"tts:{type(e).__name__}: {e}")
+                    return
+                break
+            if time.monotonic() >= deadline:
+                prep_task.cancel()
+                self._emit_initial_fail("tts_timeout")
+                return
+            await asyncio.sleep(0.02)
+        try:
+            pcm = _coerce_initial_pcm(raw)
+        except Exception as e:  # noqa: BLE001
+            self._emit_initial_fail(f"audio:{type(e).__name__}: {e}")
+            return
+        if not pcm:
+            self._emit_initial_fail("empty_audio")
+            return
+        await self._send_initial_pcm(session, pcm, recv_task)
+
+    async def _send_initial_pcm(self, session: RealtimeSession, pcm: bytes,
+                                recv_task: asyncio.Task) -> None:
+        try:
+            units = initial_audio_units(pcm)
+        except Exception as e:  # noqa: BLE001
+            self._emit_initial_fail(f"audio:{type(e).__name__}: {e}")
+            return
+        if not units:
+            self._emit_initial_fail("empty_audio")
+            return
+        jpeg = None
+        deadline = time.monotonic() + 1.0
+        while (jpeg is None and not self._stop.is_set()
+               and not recv_task.done() and time.monotonic() < deadline):
+            jpeg = self._latest_jpeg()
+            if jpeg is None:
+                await asyncio.sleep(0.03)
+        if jpeg is None:
+            if recv_task.done():
+                await recv_task
+                return
+            self._emit_initial_fail("no_frame")
+            return
+        sent = 0
+        warmup = 0 if session.is_local else MAP_FORCE_LISTEN_WARMUP_UNITS
+        silence = b"\x00" * MAX_AUDIO
+        try:
+            if warmup:
+                # MAP 忽略 force_listen_count：先喂 3 个静音单元让服务端消耗完
+                # 强制 listen 热身，再送首问（否则首问 2-3 单元会被整段吞掉）。
+                for _ in range(warmup):
+                    if self._stop.is_set():
+                        return
+                    if recv_task.done():
+                        await recv_task
+                        return
+                    jpeg = self._latest_jpeg() or jpeg
+                    await session.send_input(silence, jpeg)
+                    await asyncio.sleep(0.12)
+            for unit in units:
+                if self._stop.is_set():
+                    return
+                if recv_task.done():
+                    await recv_task
+                    return
+                jpeg = self._latest_jpeg() or jpeg
+                await session.send_input(unit, jpeg)
+                sent += 1
+                await asyncio.sleep(0.02)  # 让接收协程及时处理回答音频/文本
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._emit_initial_fail(f"send:{type(e).__name__}: {e}")
+            return
+        self._emit("initial_question", {
+            "ok": sent == len(units), "source": "tts",
+            "chars": len(self.initial_question), "units": sent,
+            "warmup_units": warmup,
+            "seconds": round(len(pcm) / (4.0 * 16000.0), 2),
+        })
+
     async def run(self) -> None:
         audio = None
         speaker = None
         player: PacedSpeaker | None = None
         session: RealtimeSession | None = None
         recv_task: asyncio.Task | None = None
+        prep_task: asyncio.Future | None = None
         paused = False
         try:
+            prep_task = self._start_initial_audio()
             # 进入实时问答即暂停本地常驻语音监听（含排队/建连阶段），
             # 避免本地口令在 o 会话还没 ready 时改页面/触发步骤执行。
             if callable(self._before_audio):
@@ -810,7 +1160,11 @@ class RealtimeEngine:
             else:
                 self._emit("status", {"text": "连接 MAP…"})
             async with self._ws_connect(self.config.api_key, self._url) as ws:
-                session = RealtimeSession(ws, self.prompt, protocol=self._protocol)
+                has_initial = bool(
+                    self.initial_question
+                    and bool(getattr(self.config, "initial_audio", True)))
+                session = RealtimeSession(ws, self.prompt, protocol=self._protocol,
+                                          initial_turn=has_initial)
                 await self._wait_ready(session)
                 if self._stop.is_set():
                     return
@@ -845,9 +1199,13 @@ class RealtimeEngine:
                         loop.call_soon_threadsafe(_put, bytes(unit))
 
                 audio.set_on_unit(_on_unit)
-                audio.start_mic()
-                self._emit("ready", {"mode": "inline"})
+                # 先启动接收协程，再注入「首问合成语音」，最后才开本机麦克风：
+                # 首轮问题不依赖用户重复，也不会被环境声/回声盖住。
                 recv_task = asyncio.create_task(self._receive_loop(session, player))
+                self._emit("ready", {"mode": "inline"})
+                if prep_task is not None:
+                    await self._deliver_initial_audio(prep_task, session, recv_task)
+                audio.start_mic()
                 await self._send_loop(session, audio, units, recv_task)
         except asyncio.CancelledError:
             raise
@@ -855,6 +1213,11 @@ class RealtimeEngine:
             if not self._stop.is_set():
                 self._emit("error", {"error": f"{type(e).__name__}: {e}"})
         finally:
+            if prep_task is not None:
+                if not prep_task.done():
+                    prep_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await prep_task
             if recv_task is not None:
                 if not recv_task.done():
                     recv_task.cancel()
@@ -887,8 +1250,10 @@ class OmniMode:
                  before_audio: Callable[[], None] | None = None,
                  after_audio: Callable[[], None] | None = None,
                  handoff_available: bool | None = None,
-                 switch_fn: Callable[[str], bool] | None = None):
+                 switch_fn: Callable[[str], bool] | None = None,
+                 initial_audio_fn: Callable[[str], Any] | None = None):
         self.config = config
+        self.initial_audio_fn = initial_audio_fn
         self.frame_fn = frame_fn
         self.audio_factory = audio_factory
         self.ws_connect = ws_connect
@@ -975,11 +1340,14 @@ class OmniMode:
                     except Exception:  # noqa: BLE001
                         pass
 
+            initial_question = str(ctx.get("initial_question") or "").strip()[:160]
             engine = RealtimeEngine(
                 config=self.config, frame_fn=self.frame_fn,
                 audio_factory=self.audio_factory, ws_connect=self.ws_connect,
                 prompt=prompt, stop_event=stop, on_event=emit,
                 before_audio=self.before_audio, after_audio=self.after_audio,
+                initial_question=initial_question,
+                initial_audio_fn=self.initial_audio_fn,
             )
 
             def _worker() -> None:

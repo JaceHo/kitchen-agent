@@ -2639,6 +2639,21 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.omni_state = "active"
                     ui.omni_status = "正在听你说…"
                     ui.omni_reply = ""
+            elif kind == "initial_question":
+                if ui.omni_state:
+                    ok_iq = bool(payload.get("ok"))
+                    if ok_iq:
+                        ui.omni_status = "正在回答你刚才的问题…"
+                    else:
+                        ui.omni_status = "首问没自动送达，请直接开口问"
+                        ui.recipe_status = "首问没自动送达，请直接开口再问；点结束退出"
+                    _append_ui_event(
+                        ui_log, "omni_initial_question", ok=ok_iq,
+                        source=str(payload.get("source") or "tts"),
+                        chars=int(payload.get("chars") or 0),
+                        units=int(payload.get("units") or 0),
+                        seconds=payload.get("seconds"),
+                        reason=str(payload.get("reason") or "")[:120])
             elif kind == "text":
                 if ui.omni_state:
                     txt = str(payload.get("text") or "").strip()
@@ -2748,10 +2763,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode,
                              trigger=reason, text=str(text or "")[:60],
                              has_initial_question=bool(ctx.get("initial_question")))
+            has_iq = bool(ctx.get("initial_question"))
             if reason == "voice_auto":
-                ui.recipe_status = "已切到问AI：可补充或直接问；点结束退出"
+                ui.recipe_status = (
+                    "正在回答你刚才的问题，不用重复；点结束退出" if has_iq
+                    else "已切到问AI：可补充或直接问；点结束退出")
             elif reason == "voice":
-                ui.recipe_status = "进入问AI：直接说话，可问这一步怎么做/火候；点结束退出"
+                ui.recipe_status = (
+                    "进入问AI：正在回答你的问题，不用重复；点结束退出" if has_iq
+                    else "进入问AI：直接说话，可问这一步怎么做/火候；点结束退出")
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
