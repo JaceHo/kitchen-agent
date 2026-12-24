@@ -36,7 +36,7 @@
 
 - `tests/test_board_load_optimization.py`：7 passed（边沿门、ack 保留、持续风险仍可休眠且告警/语音只一次、VAD 静音/稳态噪声/语音、watch loop 静音跳过 ASR、审计增量、相机默认节流）。
 - `tests/test_power_sleep.py tests/test_live_preview_camera.py tests/test_background_patrol.py tests/test_board_cpu_loop_fixes.py tests/test_board_ui.py tests/test_audit_review.py`：62 passed。
-- 待办：板端断电重启后 `PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply`，采集部署后 10–30min 的 `uptime`、App/SenseVoice/console CPU/RSS、`free`、`ui_events` power 事件与线程热点，验证巡检/实时预览/常驻语音/触摸/小灵唤醒无回归。真机数据未回填前不宣称 24h 长稳。
+- 待办：板端断电重启后 `./scripts/deploy_zaoling.sh --apply`，采集部署后 10–30min 的 `uptime`、App/SenseVoice/console CPU/RSS、`free`、`ui_events` power 事件与线程热点，验证巡检/实时预览/常驻语音/触摸/小灵唤醒无回归。真机数据未回填前不宣称 24h 长稳。
 
 ## 第一轮真机验证（024934c，2026-12-24 10:04–10:24，16 分钟）
 
@@ -55,7 +55,7 @@
 
 ## 第二轮验证计划
 
-板端断电恢复后自动/手工 `PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply`，采样 10–30min 的 uptime、App/SenseVoice/console CPU/RSS、free、线程热点与 `ui_events`；重点验收 `ISP_RUN_0` 是否随 fps=5 明显下降、MemAvailable 是否不再下滑、`voice_heard` 噪声是否明显减少，以及巡检/预览/常驻语音/触摸/小灵唤醒无回归。
+板端断电恢复后自动/手工 `./scripts/deploy_zaoling.sh --apply`，采样 10–30min 的 uptime、App/SenseVoice/console CPU/RSS、free、线程热点与 `ui_events`；重点验收 `ISP_RUN_0` 是否随 fps=5 明显下降、MemAvailable 是否不再下滑、`voice_heard` 噪声是否明显减少，以及巡检/预览/常驻语音/触摸/小灵唤醒无回归。
 
 ## 复核/导出接口防并发拖死（补充）
 

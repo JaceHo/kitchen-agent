@@ -87,6 +87,10 @@
 SSH 别名同样智能：`ssh camai` / `ssh maixcam2` 经 `~/.ssh/camai-proxy.sh` 在连接时探测，
 USB 在则走 USB，拔掉后自动走 WiFi JM301（`CAMAI_HOSTS="ip1 ip2"` 可改候选顺序）；`ssh camai-wifi` 可强制走 WiFi（mDNS）。
 
+**统一控制入口**：`./scripts/camai_ctl.sh status|run|reboot|wait|deploy|web ...` 也强制 USB 优先（`10.8.161.1` → mDNS → WiFi），
+不要在自动化脚本里用 `ProxyCommand=none root@192.168.31.186` 绕开 USB；板端 SSH/管理台异常时先 `./scripts/camai_ctl.sh status`，
+若 SSH 仍可达用 `./scripts/camai_ctl.sh reboot` 远程重启，再 `./scripts/camai_ctl.sh wait`。
+
 板端个人 Key（600，不入库）：
 
 ```bash

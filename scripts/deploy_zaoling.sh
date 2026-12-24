@@ -17,7 +17,7 @@
 # 用法：
 #   ./scripts/deploy_zaoling.sh                 # dry-run（只打印要做什么）
 #   ./scripts/deploy_zaoling.sh --apply         # 真部署（可反复执行，等价升级/重装）
-#   PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply
+#   ./scripts/deploy_zaoling.sh --apply        # 自动选路：USB 10.8.161.1 → mDNS → WiFi
 #   可选：--no-restart-app（只换代码/服务，不动正在跑的 App）
 set -euo pipefail
 
@@ -45,12 +45,13 @@ for arg in "$@"; do
   esac
 done
 
-SSH_OPTS=(-o ConnectTimeout="${DEPLOY_SSH_CONNECT_TIMEOUT:-8}" -o StrictHostKeyChecking=accept-new)
+SSH_OPTS=(-o ConnectTimeout="${DEPLOY_SSH_CONNECT_TIMEOUT:-8}" -o StrictHostKeyChecking=accept-new
+          -o ProxyCommand=none -o HostKeyAlias=camai -i "${HOME}/.ssh/id_ed25519")
 HOST=""
 if [ -n "${PINECAM_SSH:-}" ]; then
   HOST="${PINECAM_SSH}"
 else
-  for cand in camai root@192.168.31.186 root@maixcam2-943c.local root@10.8.161.1; do
+  for cand in root@10.8.161.1 root@maixcam2-943c.local root@192.168.31.186; do
     if ssh "${SSH_OPTS[@]}" "$cand" true >/dev/null 2>&1; then HOST="$cand"; break; fi
   done
 fi
@@ -59,7 +60,7 @@ if [ -z "$HOST" ]; then
     HOST="camai"
     echo "WARN: 未探测到在线设备，dry-run 使用占位 HOST=camai（可设 PINECAM_SSH）"
   else
-    echo "ERROR: camai 不可达（已试过 camai / 192.168.31.186 / maixcam2-943c.local / 10.8.161.1）；用 PINECAM_SSH 指定。" >&2
+    echo "ERROR: camai 不可达（已试过 USB 10.8.161.1 / mDNS maixcam2-943c.local / WiFi 192.168.31.186）；可用 PINECAM_SSH 覆盖，或先跑 ./scripts/camai_ctl.sh status。" >&2
     exit 2
   fi
 fi
