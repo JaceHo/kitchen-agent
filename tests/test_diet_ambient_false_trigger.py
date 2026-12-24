@@ -48,3 +48,26 @@ def test_watch_backoff_step_keeps_short_commands_fast():
     assert 1.75 < ambient < 2.8
     assert 3.0 < board.watch_backoff_step(1.75, "啊。", 4) <= 3.5
     assert board.watch_backoff_step(1.75, "小灵", 4) == 1.75
+
+
+def test_bare_people_count_from_tv_is_ignored(tmp_path):
+    # 2026-12-24 实机电视声 ASR 成「50个人。」，曾把档案写成 12 个成人并长播报。
+    from kitchen import diet_memory
+    assert dd.classify_diet_intent("50个人。") == "none"
+    assert dd.classify_diet_intent("50个人") == "none"
+    m = diet_memory.DietMemory(tmp_path / "diet_log.jsonl")
+    r = dd.DietDialogue(m).handle("50个人。")
+    assert r["intent"] == "none"
+    assert m.members() == ["adult_general"]
+
+
+def test_profile_reply_collapses_repeated_labels(tmp_path):
+    from kitchen import diet_memory
+    m = diet_memory.DietMemory(tmp_path / "diet_log.jsonl")
+    r = dd.DietDialogue(m).handle("我家有12个人")
+    assert r["intent"] == "diet_profile_set"
+    assert len(m.members()) == 12
+    assert "成人（通用）×12" in r["reply"]
+    assert r["reply"].count("成人（通用）") == 1
+    # 带明确动词的三人吃饭仍可设置档案
+    assert dd.classify_diet_intent("三个人吃饭") == "diet_profile_set"

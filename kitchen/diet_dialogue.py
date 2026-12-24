@@ -107,7 +107,7 @@ _HOUSEHOLD_RE = re.compile(
     r"([0-9一二两三四五六七八九十]+)\s*(?:口人|口(?:之家)?|个人|人(?!份))"
     r"|([0-9一二两三四五六七八九十]+)\s*口之家"
     r"|^([0-9一二两三四五六七八九十]+)\s*(?:口人|口|个人|人(?!份))"
-    r"(?:吃饭|吃|一起|怎么算|也算)?$)"
+    r"(?:吃饭|吃|一起|怎么算|也算)$)"
     r"(?:吃饭|吃|一起|怎么算|也算)?")
 _SERVINGS_RE = re.compile(
     r"(?:改成|改到|改为|改|算|按|记成|记成?|记作|当作)\s*"
@@ -282,6 +282,23 @@ def classify_diet_intent(text: str, *, cooking_done: bool = False) -> str:
     return "none"
 
 
+def format_profile_labels(labels) -> str:
+    """把重复成员折叠成「成人（通用）×12」，避免长 TTS 与刷屏式重复播报。"""
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for raw in labels or ():
+        label = str(raw or "").strip()
+        if not label:
+            continue
+        if label not in counts:
+            order.append(label)
+            counts[label] = 0
+        counts[label] += 1
+    return "、".join(
+        f"{label}×{counts[label]}" if counts[label] > 1 else label
+        for label in order)
+
+
 class DietDialogue:
     """把一条文本转成记忆操作 + 回复；所有方法不抛异常给 UI。"""
 
@@ -431,7 +448,7 @@ class DietDialogue:
                 keys = self.memory.add_member(mid)
                 return self._reply_result(
                     "diet_profile_add",
-                    f"已加上{label}，当前按{len(keys)}人算：{'、'.join(self.memory.profile_labels())}。粗估参考，特殊人群遵医嘱。",
+                    f"已加上{label}，当前按{len(keys)}人算：{format_profile_labels(self.memory.profile_labels())}。粗估参考，特殊人群遵医嘱。",
                     changed=True, event="diet_profile_updated",
                     extra={"members": keys})
 
@@ -545,7 +562,7 @@ class DietDialogue:
     def _profile_query_result(self) -> dict:
         keys = self.memory.members()
         tgt = nutrition.aggregate_targets(keys)
-        labels = "、".join(self.memory.profile_labels())
+        labels = format_profile_labels(self.memory.profile_labels())
         reply = (f"当前按{len(keys)}人算：{labels}。每日参考约"
                  f"{tgt['kcal']:.0f}千卡、蛋白质{tgt['protein']:.0f}克、"
                  f"钙{tgt['calcium']:.0f}毫克、铁{tgt['iron']:.0f}毫克；"
@@ -557,7 +574,7 @@ class DietDialogue:
 
     def _set_profile(self, keys: list[str]) -> dict:
         saved = self.memory.set_members(keys)
-        labels = "、".join(self.memory.profile_labels())
+        labels = format_profile_labels(self.memory.profile_labels())
         return self._reply_result(
             "diet_profile_set",
             f"已设成{len(saved)}人：{labels}。之后营养目标按这个算；粗估参考，特殊人群遵医嘱。",

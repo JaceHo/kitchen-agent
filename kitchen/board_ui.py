@@ -2761,7 +2761,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         # 只对“改变了记忆”的动作写审计哈希链；查询不堆审计，只进 ui_events。
         if changed:
             rec = res.get("log") if isinstance(res.get("log"), dict) else None
-            labels = "、".join((sm or {}).get("profile_labels") or [])
+            labels = diet_dialogue.format_profile_labels(
+                (sm or {}).get("profile_labels") or [])
             if event == "diet_logged":
                 total = (rec or {}).get("nutrition", {}).get("totals", {}) or {}
                 title = f"记下这顿 · {rec.get('dish', '')}"
