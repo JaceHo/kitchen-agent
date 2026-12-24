@@ -233,3 +233,50 @@ def test_ui_ambient_anchored_question_escalates_without_dialog_window(tmp_path):
     assert req and req[0].get("trigger") == "context_auto", req
     assert "anchored_cooking_question" in str(req[0].get("route_reasons") or ""), req
     assert not any("没听懂" in s for s in spoken), spoken
+
+
+def test_ui_context_auto_handoff_is_suppressed_stays_in_zaoling(tmp_path):
+    """环境噪声误触发的 context_auto 即使 Omni 失败返回 handoff，也不能把
+    前屏切到预装 MiniCPM-o 应用；留在灶灵 UI 并记 omni_handoff_suppressed。"""
+    import time
+    from kitchen import board_ui
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_recipe_voice_sota_p0_p1 as fx
+
+    ui, touch = fx._make_ui()
+    fx._recipe_ready(ui)
+    ui.omni_available = True
+    touch.events = fx._press(ui.button_rects()["recipe_step"])
+    started, spoken = [], []
+    state = {"sent": False, "t0": time.time()}
+
+    def start_fn(ctx):
+        started.append(dict(ctx))
+        return {"ok": False, "handoff": "map_omni_cam2",
+                "reason": "InvalidStatus: HTTP 404"}
+
+    def live():
+        if ui.cook is not None and ui.cook_step and not state["sent"]:
+            touch.events.extend(fx._press(ui.button_rects()["voice_btn"]))
+            state["sent"] = True
+        return None
+
+    def done():
+        return time.time() - state["t0"] > 8.0 or bool(started)
+
+    rep = board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        need_exit=done,
+        **fx._base_kwargs(
+            tmp_path, live_frame_fn=live,
+            listen_fn=lambda on_tick=None: "土地对住在阶价的意味着啥伤。",
+            sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+            omni_start_fn=start_fn, omni_stop_fn=lambda: None,
+        ),
+    )
+    assert started, f"应触发自动升级; events={fx._events(tmp_path)}"
+    assert not (isinstance(rep, dict) and rep.get("handoff_app")), rep
+    evs = fx._events(tmp_path)
+    assert any(e["event"] == "omni_handoff_suppressed"
+               and e.get("trigger") == "voice_auto" for e in evs), evs
+    assert not any(e["event"] == "omni_fallback_handoff" for e in evs), evs

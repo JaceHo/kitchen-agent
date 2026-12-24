@@ -8,7 +8,7 @@
 | 层 | 实现 | 说明 |
 |---|---|---|
 | P1 进程内实时会话（主路径） | `kitchen/omni_realtime.py` | 复用预装官方协议与 `device.o5_vendor.audio_io.AudioIO`；画面复用 `RealtimeCamera.latest_jpeg()`，不二次开相机 |
-| P0 官方应用交接（兜底） | `OmniMode` + `switch_app('map_omni_cam2')` | 进程内预检失败或**建连/就绪前**失败时，退出主循环、释放相机与语音后切官方 `map_omni_cam2` |
+| P0 官方应用交接（已关闭） | `OmniMode` + `switch_app` | 2026-12-24 起 qa/prod `handoff_app: ""`：预装 `map_omni_cam2` 硬编码 4.5 已 404；失败留在灶灵 UI，自动升级(voice_auto)禁止交接 |
 | 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-23 起顶栏只保留「语音」：说「问AI / 教学模式」或开放问题自动升级；实时态全屏只保留「结束实时问答」；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭 |
 | 配置 | `env/qa.yaml` / `env/prod.yaml` 的 `omni:` 段 | 模型、URL、交接 app、AEC/ducking、超时均可配 |
 
@@ -18,7 +18,7 @@
 2. 进入模式**立即暂停本地常驻 SenseVoice 监听**（覆盖排队/建连阶段）；建连失败也会在
    `finally` 恢复，避免本地语音被永久挂起。
 3. `RealtimeEngine` 建 WebSocket：
-   `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`
+   `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-5.5`
    （可由 `MAP_API_BASE` 推导，`KITCHEN_OMNI_URL` 可覆盖）。
 4. 协议：`session.queued/queue_done → session.init(system_prompt) → session.created`；
    输入 `input.append`：1 秒 16k mono float32 PCM + 最新一帧 JPEG（≤512KiB，`max_slice_nums=1`）；
@@ -123,8 +123,8 @@ KITCHEN_NO_OMNI=1
 # 或用 --no-omni；或在 map.env 设置 KITCHEN_OMNI=off
 
 # 调模型 / 端点
-KITCHEN_OMNI_MODEL=MiniCPM-o-4.5-Realtime
-KITCHEN_OMNI_URL=wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime
+KITCHEN_OMNI_MODEL=MiniCPM-o-5.5
+KITCHEN_OMNI_URL=wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-5.5
 ```
 
 事件埋点（`data/ui_events.jsonl`）：`omni_start`、`omni_ready`、`omni_text`、

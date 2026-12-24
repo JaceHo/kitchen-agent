@@ -2198,7 +2198,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     ui.omni_available = (bool(omni_available) if omni_available is not None
                          else bool(callable(omni_start_fn)))
     omni_events: queue.Queue = queue.Queue()
-    omni_session: dict = {"id": None}
+    omni_session: dict = {"id": None, "trigger": ""}
     handoff_req: dict = {"app": None}
     cap = _RoundCapture(capture_fn)
     need_exit = need_exit or (lambda: False)
@@ -2973,11 +2973,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _append_ui_event(ui_log, "omni_error", error=err[:180])
                 app = payload.get("handoff")
                 if app and not handoff_req["app"]:
-                    handoff_req["app"] = str(app)
-                    _append_ui_event(ui_log, "omni_fallback_handoff",
-                                     reason=err[:120], app=str(app))
-                    ui.omni_status = "正在切换到实时对话…"
-                    _omni_hint("正在切换到实时对话…")
+                    if str(omni_session.get("trigger") or "") == "voice_auto":
+                        # 环境噪声误触发自动升级时，失败也只留在灶灵 UI 内提示，
+                        # 绝不把前屏切到预装的 MiniCPM-o 应用。
+                        _append_ui_event(ui_log, "omni_handoff_suppressed",
+                                         reason=err[:120], app=str(app),
+                                         trigger="voice_auto")
+                    else:
+                        handoff_req["app"] = str(app)
+                        _append_ui_event(ui_log, "omni_fallback_handoff",
+                                         reason=err[:120], app=str(app))
+                        ui.omni_status = "正在切换到实时对话…"
+                        _omni_hint("正在切换到实时对话…")
             elif kind == "stopped":
                 if ui.omni_state:
                     ui.omni_state = ""
@@ -2987,6 +2994,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         _omni_hint("已结束实时问答")
                     _append_ui_event(ui_log, "omni_stopped")
                 omni_session["id"] = None
+                omni_session["trigger"] = ""
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None,
                         "next_at": 0.0, "empty_streak": 0, "err_streak": 0}
@@ -3063,6 +3071,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             res = {}
         if res.get("ok"):
             omni_session["id"] = res.get("session_id")
+            omni_session["trigger"] = reason
             ui.omni_mode = str(res.get("mode") or "inline")
             already = bool(res.get("already"))
             ui.omni_state = "active" if already else "connecting"
@@ -3092,16 +3101,23 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if res.get("handoff"):
             app = str(res["handoff"])
             handoff_reason = str(res.get("reason") or "")
-            handoff_req["app"] = app
-            _append_ui_event(ui_log, "omni_fallback_handoff",
-                             reason=handoff_reason[:120], app=app,
-                             trigger=reason)
-            ui.omni_status = "正在切换到实时对话…"
-            _omni_hint("正在切换到实时对话…")
-            ui.render()
-            if snapshot_path:
-                ui.snapshot(snapshot_path)
-            return True
+            if reason == "voice_auto":
+                # 自动升级可能来自环境噪声：失败不切应用，留在灶灵里提示。
+                _append_ui_event(ui_log, "omni_handoff_suppressed",
+                                 reason=handoff_reason[:120], app=app,
+                                 trigger=reason)
+                res = {"ok": False, "error": handoff_reason or "实时问答不可用"}
+            else:
+                handoff_req["app"] = app
+                _append_ui_event(ui_log, "omni_fallback_handoff",
+                                 reason=handoff_reason[:120], app=app,
+                                 trigger=reason)
+                ui.omni_status = "正在切换到实时对话…"
+                _omni_hint("正在切换到实时对话…")
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
+                return True
         err = str(res.get("error") or "未知错误")
         msg = f"实时问答不可用：{err[:22]}"
         ui.omni_status = msg

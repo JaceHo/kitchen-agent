@@ -82,7 +82,7 @@
 | 视觉 VLM | 本地 llama.cpp :8081 `MiniCPM-V-4_7-1B-Q4_K_M` | 官方 MAP `MiniCPM-V-4.7-1B`；可显式覆写为 **LAN 本地 MiniCPM-V 4.7-1B** | MAP API，缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动 |
 | 语音输入 | 本地 SenseVoiceSmall ONNX | 板端本地 `maix.sensevoice` | 同 qa |
 | 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 持久缓存/本地提示音兜底 | 同 qa |
-| 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 4.5 Realtime + 失败交接 `map_omni_cam2` | 同 qa |
+| 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 5.5 Realtime（qa/prod）；失败留灶灵 UI，不切换预装应用 | 同 qa |
 | 语音问答与打断 | 顺序多轮已真板实测；本地近端 VAD + `force_listen` 停播重放已接入；QA USB 输入路径 3 轮通过 | 同左；**真机内置麦声学打断（外放回声/声压）待复测**（`docs/EVAL.md`） | 同 qa |
 | 本地 CV 旁证 | 夹具/可模拟 | 板端 `yolo11s_pose.mud` 仅报人在场旁证，失败回退云 VLM | 同 qa |
 | 降本预筛 | 16×16 帧差 `PrefilterState`（默认 `max_reuse_sec=60`，到期强制重判） | 同左（静止帧跳过 VLM 调用，复用旧判定，状态机继续按时间推进） | 同 qa |

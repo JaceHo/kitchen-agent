@@ -42,9 +42,9 @@ voice:
       instruction: "(温柔亲切的成年女声，声音清晰明亮，语气自然温暖，语速适中)"
 omni:
   enabled: ${KITCHEN_OMNI:-true}             # 评审演示可关闭：KITCHEN_NO_OMNI=1
-  model: ${KITCHEN_OMNI_MODEL:-MiniCPM-o-4.5-Realtime}
+  model: ${KITCHEN_OMNI_MODEL:-MiniCPM-o-5.5}
   url: ${KITCHEN_OMNI_URL:-}
-  handoff_app: map_omni_cam2
+  handoff_app: ""                           # 关闭自动交接：预装 map_omni_cam2 硬编码 4.5 已 404，失败留在灶灵 UI 提示
   apps_dir: /maixapp/apps
   output_volume: 70
   aec_mode: subband

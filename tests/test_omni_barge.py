@@ -233,7 +233,7 @@ class FakeConnect:
 def test_engine_barge_in_stops_playback_sends_fl_and_replays_user_speech():
     async def go():
         cfg = omni_realtime.OmniConfig(
-            enabled=True, protocol="map", model="MiniCPM-o-4.5-Realtime",
+            enabled=True, protocol="map", model="MiniCPM-o-5.5",
             api_key="k", ws_url="wss://example.invalid/v1/realtime",
             barge_threshold=0.20, barge_max_threshold=0.40,
             barge_min_speech_s=0.20, barge_warmup_s=0.25,

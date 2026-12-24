@@ -2,7 +2,9 @@
 """MiniCPM-o 实时音视频对话接入（P0 应用交接 + P1 进程内会话）。
 
 对齐预装官方应用 `/maixapp/apps/map_omni_cam2` 的已验证协议与音频管线：
-- 协议：`wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`
+- 协议：`wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-5.5`
+  （2026-12-24：`MiniCPM-o-4.5-Realtime` 已从 MAP 下线返回 404 model_not_found，
+  在线可用实时模型为 `MiniCPM-o-5.5`）
   （queue → session.init → session.created → input.append 1s PCM+JPEG；
   response.output.delta 返回 text / listen / audio）；
 - 音频：板端预装 `device.o5_vendor.audio_io.AudioIO`（subband AEC + mic ducking），
@@ -36,7 +38,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from . import brand, omni_barge, settings
 
-DEFAULT_MODEL = "MiniCPM-o-4.5-Realtime"
+DEFAULT_MODEL = "MiniCPM-o-5.5"
 DEFAULT_REALTIME_URL = "wss://api.modelbest.cn/v1/realtime"
 DEFAULT_LOCAL_MODEL = "MiniCPM-o-4.5-GGUF"
 DEFAULT_LOCAL_URL = "ws://127.0.0.1:19080/backend"
@@ -151,10 +153,24 @@ class OmniConfig:
             apps_dir = str(_get("apps_dir", DEFAULT_APP_DIR) or DEFAULT_APP_DIR)
         except Exception:  # noqa: BLE001
             apps_dir = DEFAULT_APP_DIR
-        try:
-            handoff_app = str(_get("handoff_app", DEFAULT_HANDOFF_APP) or DEFAULT_HANDOFF_APP)
-        except Exception:  # noqa: BLE001
-            handoff_app = DEFAULT_HANDOFF_APP
+        # handoff_app 允许显式留空/off 关闭：预装 map_omni_cam2 硬编码的
+        # MiniCPM-o-4.5-Realtime 已下线（HTTP 404），失败时不应把前屏切到
+        # 另一个应用的开始页；留在灶灵 UI 内提示「实时问答不可用」。
+        env_handoff = os.environ.get("KITCHEN_OMNI_HANDOFF")
+        if env_handoff is not None and str(env_handoff).strip().lower() in (
+                "0", "off", "false", "no", "none", ""):
+            handoff_app = ""
+        else:
+            try:
+                raw_handoff = _get("handoff_app", DEFAULT_HANDOFF_APP)
+                if raw_handoff is None:
+                    handoff_app = DEFAULT_HANDOFF_APP
+                else:
+                    text_handoff = str(raw_handoff).strip()
+                    handoff_app = ("" if text_handoff.lower() in (
+                        "", "off", "none", "false", "0") else text_handoff)
+            except Exception:  # noqa: BLE001
+                handoff_app = DEFAULT_HANDOFF_APP
 
         def _num(key: str, default, cast):
             try:
@@ -815,8 +831,10 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
 def try_load_board_audio_factory(config: OmniConfig | None = None) -> Callable[[], Any] | None:
     """装载预装官方应用的 AudioIO（subband AEC + ducking）；缺失返回 None，不抛错。"""
     cfg = config or OmniConfig()
+    # 音频通道固定复用预装官方实时应用（map_omni_cam2）；与 handoff_app 解耦，
+    # 关闭应用交接（handoff_app=""）时仍能使用官方 AudioIO/AEC。
     app_dir = Path(os.environ.get("KITCHEN_OMNI_APP_DIR")
-                   or (Path(cfg.apps_dir) / cfg.handoff_app))
+                   or (Path(cfg.apps_dir) / DEFAULT_HANDOFF_APP))
     audio_file = app_dir / "device" / "o5_vendor" / "audio_io.py"
     if not audio_file.is_file():
         return None
@@ -855,6 +873,8 @@ def has_switch_app() -> bool:
 
 
 def handoff_target_available(config: OmniConfig) -> bool:
+    if not str(getattr(config, "handoff_app", "") or "").strip():
+        return False
     if _normalize_protocol(getattr(config, "protocol", "map"), config.ws_url) == "local":
         return False
     app_dir = Path(config.apps_dir) / config.handoff_app

@@ -249,9 +249,9 @@ upload_merge_failed / upload_unavailable` 写 `ui_events.jsonl`，收件箱侧�
 语音口令「问AI / 教学模式」或语音开放问题自动升级进入实时问答（顶栏只保留「语音」入口；需有实时预览 + 板端 `AudioIO` 或官方 `map_omni_cam2` 交接条件）：
 进入后本地常驻语音监听暂停、全屏显示实时台面与回复文本，底部「结束实时问答」退出并恢复；
 巡检进行中不允许进入，实时问答期间不触发巡检/不消费相机识别/不处理本地语音队列。
-进程内会话（P1）走 `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-4.5-Realtime`，
+进程内会话（P1）走 `wss://api.modelbest.cn/v1/realtime?mode=video&model=MiniCPM-o-5.5`，
 复用预装 `device/o5_vendor/audio_io.py` 的 subband AEC 与 ducking；预检失败或 `ready` 前失败
-交接到官方 `map_omni_cam2`（P0，退出主循环并释放相机/语音后 `app.switch_app`）。
+预装 `map_omni_cam2` 硬编码的 4.5 已下线（404），qa/prod 的 `handoff_app` 已置空：失败时留在灶灵 UI 提示，不自动切到其他应用；自动升级(voice_auto)同样禁止交接。
 动作边界：o 只做问答，不控制灶台/电器/点火/计时器，步骤执行仍走原确定性 `voice_flow`。
 
 **开关**：`KITCHEN_NO_OMNI=1`（或 `--no-omni` / `KITCHEN_OMNI=off`）关闭本模式（语音口令/开放问题不再升级 Omni）；

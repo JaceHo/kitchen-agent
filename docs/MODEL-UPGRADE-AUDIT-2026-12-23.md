@@ -1,5 +1,10 @@
 # 模型 / 系统升级审计 · 2026-12-23
 
+> **2026-12-24 更新（实机 404）：** MAP 已下线 `MiniCPM-o-4.5-Realtime`（`/v1/models` 不再返回，
+> realtime 端点返回 `404 model_not_found`），线上可用实时模型为 **`MiniCPM-o-5.5`**。
+> qa/prod 已切到 `MiniCPM-o-5.5` 并关闭自动交接 `handoff_app`：预装 `map_omni_cam2` 硬编码 4.5 已不可用，
+> 交接只会把前屏切到该应用开始页；失败时改为留在灶灵 UI 内提示，自动升级(voice_auto)永不切应用。
+
 用户问题：松果CAM 是否需要升级系统/模型（查在线社区），Mac dev 本地模型是否要升级到竞赛/社区最新。
 
 ## 1. 松果CAM（maixcam2-943c）实机结论：无需升级

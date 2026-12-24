@@ -199,7 +199,7 @@ def test_pcm_helpers_roundtrip_validation_and_clip():
 def test_realtime_url_derivation_and_override():
     default = omni_realtime.build_realtime_url()
     assert default.startswith("wss://api.modelbest.cn/v1/realtime?")
-    assert "mode=video" in default and "MiniCPM-o-4.5-Realtime" in default
+    assert "mode=video" in default and "MiniCPM-o-5.5" in default
     from_https = omni_realtime.build_realtime_url(
         api_base="https://api.modelbest.cn/v1", model="minicpm-o5-realtime")
     assert from_https.startswith("wss://api.modelbest.cn/v1/realtime?")
@@ -727,8 +727,8 @@ def test_omni_config_from_settings_qa_profile(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     cfg = omni_realtime.OmniConfig.from_settings("qa")
     assert cfg.enabled is True
-    assert cfg.model == "MiniCPM-o-4.5-Realtime"
-    assert cfg.handoff_app == "map_omni_cam2"
+    assert cfg.model == "MiniCPM-o-5.5"
+    assert cfg.handoff_app == ""  # 4.5 已下线，qa 明确关闭交接到预装应用
     assert cfg.aec_mode == "subband" and 0 < cfg.mic_duck < 1
     url = omni_realtime.resolve_ws_url(cfg, profile_name="qa")
     assert url.startswith(("wss://", "ws://")) and "realtime" in url
@@ -946,3 +946,25 @@ def test_paced_speaker_stop_drops_queued_audio_quickly():
     player.stop()
     assert time.monotonic() - t0 < 0.3
     assert sp.puts <= 2                 # 未播分片立刻丢弃
+
+
+def test_board_audio_factory_decoupled_from_disabled_handoff(tmp_path, monkeypatch):
+    """关闭 handoff_app 后，Omni 仍应加载预装 map_omni_cam2 的 AudioIO。"""
+    root = tmp_path / "map_omni_cam2"
+    pkg = root / "device" / "o5_vendor"
+    pkg.mkdir(parents=True)
+    (root / "device" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "audio_io.py").write_text(
+        "class AudioIO:\n"
+        "    def __init__(self, **kw):\n"
+        "        self.kw = kw\n", encoding="utf-8")
+    for key in list(sys.modules):
+        if key == "device" or key.startswith("device."):
+            monkeypatch.delitem(sys.modules, key, raising=False)
+    monkeypatch.delenv("KITCHEN_OMNI_APP_DIR", raising=False)
+    cfg = omni_realtime.OmniConfig(apps_dir=str(tmp_path), handoff_app="")
+    factory = omni_realtime.try_load_board_audio_factory(cfg)
+    assert factory is not None
+    audio = factory()
+    assert audio.kw["aec_mode"] == "subband"
