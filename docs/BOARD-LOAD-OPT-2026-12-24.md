@@ -56,3 +56,9 @@
 ## 第二轮验证计划
 
 板端断电恢复后自动/手工 `PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply`，采样 10–30min 的 uptime、App/SenseVoice/console CPU/RSS、free、线程热点与 `ui_events`；重点验收 `ISP_RUN_0` 是否随 fps=5 明显下降、MemAvailable 是否不再下滑、`voice_heard` 噪声是否明显减少，以及巡检/预览/常驻语音/触摸/小灵唤醒无回归。
+
+## 复核/导出接口防并发拖死（补充）
+
+- `/api/audit`、`/api/dashboard`、菜谱详情证据、日报 MD、CSV/HTML 导出在 `console.py` 统一用 `_AUDIT_HEAVY_LOCK` 串行，避免多个标签页/QA 并发请求在 447MB 板端同时复制审计列表和照片校验状态。
+- 照片哈希缓存（`_PHOTO_HASH_CACHE`）持久化到审计目录 `.photo_hash_cache.json`（key=绝对路径+size+mtime_ns+声明 sha），管理台重启/下次复核直接复用，不再首次全量重哈希 1800+ 张照片；坏缓存自动忽略，写失败不影响复核。
+- 单测补重启后复用持久缓存（`test_audit_review.py`），相关 39 项通过。

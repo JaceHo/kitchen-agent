@@ -461,3 +461,25 @@ def test_audit_report_markdown_html_and_cli_exit_codes(tmp_path):
     meta_empty = audit_report.generate_report(empty, tmp_path / "empty.md")
     assert meta_empty["ok"]
     assert "还没有复盘记录" in (tmp_path / "empty.md").read_text(encoding="utf-8")
+
+def test_verify_photos_persists_hash_cache_across_restart(tmp_path, monkeypatch):
+    from kitchen import audit_log as al
+    img = tmp_path / "p.jpg"
+    img.write_bytes(b"jpeg-bytes-persist")
+    declared = al._sha_bytes(img.read_bytes())
+    audit = tmp_path / "audit.jsonl"
+    entry = {"ts": 1.0, "kind": "patrol", "photo": "p.jpg",
+             "photo_sha256": declared}
+    audit.write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
+    al._PHOTO_HASH_CACHE.clear()
+    al._PHOTO_CACHE_LOADED_DIRS.discard(str(tmp_path.resolve()))
+    first = al.verify_photos(audit, [entry])
+    assert first["ok"] and (tmp_path / ".photo_hash_cache.json").exists()
+    # 模拟管理台重启：内存缓存清空后应从磁盘恢复，不重新读取/哈希照片
+    al._PHOTO_HASH_CACHE.clear()
+    al._PHOTO_CACHE_LOADED_DIRS.discard(str(tmp_path.resolve()))
+    def boom(_data):
+        raise AssertionError("should reuse persisted photo hash cache")
+    monkeypatch.setattr(al, "_sha_bytes", boom)
+    second = al.verify_photos(audit, [entry])
+    assert second["ok"] and second["ok_count"] == 1

@@ -29,6 +29,60 @@ VALID_PHOTO_SUFFIX = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 # 看板/巡检照片归档增长后，重复验全部照片会拖慢 447MB 板端管理台；内容没变就复用结果。
 _PHOTO_HASH_CACHE: dict[tuple, str] = {}
 _PHOTO_HASH_LOCK = threading.Lock()
+# 已从磁盘懒加载过照片哈希缓存的审计目录（避免重启/第一次打开复核时重哈希 1800+ 张图）
+_PHOTO_CACHE_LOADED_DIRS: set[str] = set()
+
+
+def _photo_cache_path(audit_path: str | Path) -> Path:
+    return Path(audit_path).resolve().parent / ".photo_hash_cache.json"
+
+
+def _load_photo_hash_cache(audit_path: str | Path) -> None:
+    fp = _photo_cache_path(audit_path)
+    parent_key = str(fp.parent)
+    with _PHOTO_HASH_LOCK:
+        if parent_key in _PHOTO_CACHE_LOADED_DIRS:
+            return
+        _PHOTO_CACHE_LOADED_DIRS.add(parent_key)
+    try:
+        raw = json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — 无缓存/坏缓存都按冷启动重算
+        return
+    items = raw.get("items") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return
+    loaded: dict[tuple, str] = {}
+    for it in items:
+        if (isinstance(it, list) and len(it) == 5
+                and isinstance(it[0], str) and isinstance(it[1], int)
+                and isinstance(it[2], int) and isinstance(it[3], str)
+                and it[4] in ("ok", "mismatch")):
+            loaded[(it[0], it[1], it[2], it[3])] = it[4]
+    if loaded:
+        with _PHOTO_HASH_LOCK:
+            _PHOTO_HASH_CACHE.update(loaded)
+
+
+def _save_photo_hash_cache(audit_path: str | Path) -> None:
+    fp = _photo_cache_path(audit_path)
+    prefix = str(fp.parent) + os.sep
+    with _PHOTO_HASH_LOCK:
+        items = [[k[0], int(k[1]), int(k[2]), str(k[3]), v]
+                 for k, v in _PHOTO_HASH_CACHE.items()
+                 if isinstance(k, tuple) and len(k) == 4
+                 and isinstance(k[0], str) and k[0].startswith(prefix)]
+    if not items:
+        return
+    tmp = fp.with_name(f".{fp.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps({"items": items}, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, fp)
+    except Exception:  # noqa: BLE001 — 缓存写失败不影响复核结果
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _canonical(entry: dict) -> str:
@@ -184,7 +238,9 @@ def verify_photos(path: str | Path, entries: list[dict] | None = None,
     避免每次刷新都重读/哈希全部历史照片）。照片内容未变时复用哈希结果。
     """
     entries = read_audit(path) if entries is None else entries
+    _load_photo_hash_cache(path)
     total = ok_count = missing = mismatch = 0
+    changed = False
     issues: list[dict] = []
     try:
         base_line = max(0, int(start_line))
@@ -220,11 +276,14 @@ def verify_photos(path: str | Path, entries: list[dict] | None = None,
             if cache_key is not None:
                 with _PHOTO_HASH_LOCK:
                     _PHOTO_HASH_CACHE[cache_key] = cached
+                changed = True
         if cached == "mismatch":
             mismatch += 1
             issues.append({"line": i, "kind": e.get("kind"), "reason": "hash_mismatch"})
         else:
             ok_count += 1
+    if changed:
+        _save_photo_hash_cache(path)
     return {"ok": missing == 0 and mismatch == 0, "total": total,
             "ok_count": ok_count, "missing": missing, "mismatch": mismatch,
             "issues": issues}

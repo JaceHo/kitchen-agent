@@ -26,6 +26,10 @@ import mimetypes
 import os
 import sys
 import threading
+
+# 447MB 板端：复核/日报/导出/菜谱证据会扫描全部审计与照片，多个浏览器标签或
+# QA 并发请求同时进入会瞬间复制多份大列表并拖死 SSH/8770；这里串行化重接口。
+_AUDIT_HEAVY_LOCK = threading.RLock()
 import time
 import urllib.parse
 from dataclasses import replace
@@ -3853,7 +3857,9 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/photo/photo/"):
                 self._serve_photo(path[len("/api/photo/photo/"):])
             elif path == "/api/dashboard":
-                self._json(200, self.app.dashboard())
+                with _AUDIT_HEAVY_LOCK:
+                    payload = self.app.dashboard()
+                self._json(200, payload)
             elif path == "/api/audit":
                 def _int_arg(key, default):
                     try:
@@ -3861,13 +3867,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     except (TypeError, ValueError):
                         return default
                 only_photo = str(first("only_photo") or "").lower() in ("1", "true", "yes", "on")
-                self._json(200, self.app.review_payload(
-                    kind=first("kind") or "all",
-                    review=first("review") or "all",
-                    only_photo=only_photo,
-                    limit=_int_arg("limit", 24),
-                    offset=_int_arg("offset", 0),
-                ))
+                with _AUDIT_HEAVY_LOCK:
+                    payload = self.app.review_payload(
+                        kind=first("kind") or "all",
+                        review=first("review") or "all",
+                        only_photo=only_photo,
+                        limit=_int_arg("limit", 24),
+                        offset=_int_arg("offset", 0),
+                    )
+                self._json(200, payload)
             elif path.startswith("/api/audit/photo/"):
                 self._serve_audit_photo(path[len("/api/audit/photo/"):])
             elif path == "/api/status":
@@ -3883,7 +3891,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path == "/api/recipes":
                 self._json(200, self.app.recipes_payload(first("q")))
             elif path == "/api/recipes/detail":
-                det = self.app.recipe_detail(first("name"))
+                with _AUDIT_HEAVY_LOCK:
+                    det = self.app.recipe_detail(first("name"))
                 if det is None:
                     self._err(404, "菜谱不存在")
                 else:
@@ -3895,12 +3904,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path == "/api/sim":
                 self._json(200, self.app.sim_query())
             elif path == "/api/report/daily.md":
-                body = self.app.daily_report_markdown().encode("utf-8")
+                with _AUDIT_HEAVY_LOCK:
+                    body = self.app.daily_report_markdown().encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/markdown; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_daily_{day}.md"'})
             elif path == "/api/export.csv":
-                body = self.app.export_csv_text().encode("utf-8")
+                with _AUDIT_HEAVY_LOCK:
+                    body = self.app.export_csv_text().encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/csv; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.csv"'})
@@ -3909,7 +3920,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     limit = int(first("limit") or 0)
                 except (TypeError, ValueError):
                     limit = 0
-                body = self.app.export_html_text(limit=max(0, min(2000, limit))).encode("utf-8")
+                with _AUDIT_HEAVY_LOCK:
+                    body = self.app.export_html_text(limit=max(0, min(2000, limit))).encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/html; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.html"'})
