@@ -2181,7 +2181,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     power_policy = IdlePowerPolicy(dim_after=idle_dim_sec, sleep_after=idle_sleep_sec)
     power_state = "active"
     power_stats = {"dim": 0, "sleep": 0, "wake": 0, "max_wake_ms": 0}
-    ambient_last = {"ts": 0.0, "sig": None, "brightness": None}
+    ambient_last = {"ts": 0.0, "sig": None, "brightness": None, "file_key": None}
     cadence_last = {"tier": None, "interval": None}
     # 复盘审计：与 events.jsonl 同目录的 audit.jsonl（照片归档到 audit_photos/）
     audit = None
@@ -2519,6 +2519,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             frame = _live_grab()
             if not frame:
                 return
+            try:
+                st = os.stat(frame)
+                fkey = (str(frame), int(st.st_mtime_ns), int(st.st_size))
+                if fkey == ambient_last.get("file_key"):
+                    return
+                ambient_last["file_key"] = fkey
+            except OSError:
+                pass
             sig = camera_mod.frame_signature(frame)
             lum = patrol_cadence.luma_from_signature(sig)
             prev_sig = ambient_last.get("sig")

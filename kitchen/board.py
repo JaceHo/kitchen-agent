@@ -20,6 +20,12 @@ import base64
 import hashlib
 import json
 import math
+
+try:  # Python 3.12/3.13 板上可用；C 实现比纯 Python 循环快两个数量级
+    import audioop as _audioop
+    _audioop.rms(b"\x00\x00", 2)
+except Exception:  # pragma: no cover - 无 audioop 时回落纯 Python 实现
+    _audioop = None
 import os
 import shutil
 import struct
@@ -609,35 +615,48 @@ def pcm_is_speech_like(pcm: bytes, *, noise_floor: float = 60.0,
     """低成本能量/调制门控，供常驻监听在静音/稳态噪声时跳过 ASR。
 
     返回 (has_speech, peak_rms, median_rms, active_ms)。用 16bit 单声道
-    16k PCM 的 20ms 帧 RMS 判断，不依赖 numpy/audioop；每窗口只抽样 1/4
-    采样点，板上开销约 1–3ms，而一次 SenseVoice refer 约 1.2s。
+    16k PCM 的 20ms 帧 RMS 判断：优先用标准库 audioop 的 C 实现（板端 3.5s
+    窗口约 1ms），缺少时回落纯 Python 抽样实现（约 0.13s）；而一次
+    SenseVoice refer 约 1.2s。
     说话有能量起伏：要求「峰值相对中位数/噪声底明显抬起」且持续 >=100ms；
     恒定风扇/空调噪声、数字静音和短促咔哒声不会触发 ASR。
     """
     n_bytes = (len(pcm) // 2) * 2
     if n_bytes < 640:
         return False, 0.0, 0.0, 0
-    samples = array.array("h")
-    samples.frombytes(pcm[:n_bytes])
-    if sys.byteorder != "little":
-        samples.byteswap()
     try:
         floor0 = max(0.0, float(noise_floor))
     except (TypeError, ValueError):
         floor0 = 60.0
     frame_samples = max(80, int(16000 * max(10, int(frame_ms)) / 1000))
-    stride = 4
     levels: list[float] = []
-    total = len(samples)
-    for start in range(0, total - frame_samples + 1, frame_samples):
-        end = start + frame_samples
-        sq = 0.0
-        cnt = 0
-        for i in range(start, end, stride):
-            v = samples[i]
-            sq += float(v) * float(v)
-            cnt += 1
-        levels.append(math.sqrt(sq / cnt) if cnt else 0.0)
+    frame_bytes = frame_samples * 2
+    if _audioop is not None:
+        # 2026-12-24 板端热点：原逐采样 Python 循环在 3.5s 窗口上约 0.13s/
+        # 1.75s 周期（≈7% CPU），且常驻监听每轮都跑。audioop.rms 是 C 实现，
+        # 全窗口 175 帧约 1ms，门控阈值语义不变（帧 RMS）。
+        try:
+            rms = _audioop.rms
+            for off in range(0, n_bytes - frame_bytes + 1, frame_bytes):
+                levels.append(float(rms(pcm[off:off + frame_bytes], 2)))
+        except Exception:  # pragma: no cover - 坏数据时回落纯 Python
+            levels = []
+    if not levels:
+        samples = array.array("h")
+        samples.frombytes(pcm[:n_bytes])
+        if sys.byteorder != "little":
+            samples.byteswap()
+        stride = 4
+        total = len(samples)
+        for start in range(0, total - frame_samples + 1, frame_samples):
+            end = start + frame_samples
+            sq = 0.0
+            cnt = 0
+            for i in range(start, end, stride):
+                v = samples[i]
+                sq += float(v) * float(v)
+                cnt += 1
+            levels.append(math.sqrt(sq / cnt) if cnt else 0.0)
     if not levels:
         return False, 0.0, 0.0, 0
     peak = max(levels)
@@ -859,12 +878,16 @@ class BoardVoiceInput:
             self._reload_model_http()
 
     def _keepalive_loop(self) -> None:
-        """每 2s 心跳、每 6s 核对 /status；防服务端心跳超时把 ASR 模型卸掉。"""
+        """每 5s 心跳、每 15s 核对 /status；服务端 30s 超时仍留足余量。
+
+        旧实现 2s 心跳 + 6s /status：在弱 CPU 板上每轮 urllib 连接/线程唤醒
+        都是可见开销（采样 ~1.6% CPU），且和服务端 30s 卸载阈值相比过于频繁。
+        """
         n = 0
         while not self._keepalive_stop.is_set():
             self._keepalive_once(check_status=(n % 3 == 0))
             n += 1
-            self._keepalive_stop.wait(2.0)
+            self._keepalive_stop.wait(5.0)
 
     def _start_keepalive(self) -> None:
         if self._keepalive_thread is not None and self._keepalive_thread.is_alive():
@@ -1148,7 +1171,7 @@ class LiveFrameGrabber:
     def set_power_eco(self, enabled: bool) -> None:
         """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
 
-        True：预览发布间隔拉到 eco_interval（默认 2s）、读帧 sleep 加大；
+        True：预览发布间隔拉到 eco_interval（默认 3s）、读帧 sleep 加大；
         False（唤醒）：立刻允许发布下一帧并唤醒等待中的相机线程，缩短恢复延迟。
         """
         enabled = bool(enabled)
@@ -1196,8 +1219,8 @@ class RealtimeCamera:
                  save_interval: float = 0.5, frame_sleep: float = 0.25,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
-                 warm_small_first: bool = False, eco_interval: float = 2.0,
-                 eco_frame_sleep: float = 1.6, fps: int = 5, _maix=None):
+                 warm_small_first: bool = False, eco_interval: float = 3.0,
+                 eco_frame_sleep: float = 2.0, fps: int = 5, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)
@@ -1218,7 +1241,9 @@ class RealtimeCamera:
         # 0.12s 约 4–8fps 空转（板端 ISP_RUN_0 长期 25% CPU）；0.25s 读帧
         # 约 3fps，仍覆盖 0.5s 预览/巡检快照，同时降低 ISP/内存带宽。
         self.frame_sleep = max(0.0, float(frame_sleep))
-        # 闲时省电：预览发布降到 ~0.5fps、读帧约 1fps，巡检仍复用最新帧做安全判定。
+        # 闲时省电：预览发布降到 ~0.33fps、读帧约 0.5fps；巡检与轻量环境采样
+        # 仍复用最新帧做安全判定/画面变化唤醒（唤醒时 set_power_eco(False) 立即
+        # 打断等待并恢复 0.5s 预览，不牺牲交互响应）。
         self.eco_interval = max(self.save_interval, float(eco_interval))
         self.eco_frame_sleep = max(float(frame_sleep), float(eco_frame_sleep))
         self._eco = False
@@ -1417,7 +1442,7 @@ class RealtimeCamera:
     def set_power_eco(self, enabled: bool) -> None:
         """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
 
-        True：预览发布间隔拉到 eco_interval（默认 2s）、读帧 sleep 加大；
+        True：预览发布间隔拉到 eco_interval（默认 3s）、读帧 sleep 加大；
         False（唤醒）：立刻允许发布下一帧并唤醒等待中的相机线程，缩短恢复延迟。
         """
         enabled = bool(enabled)
