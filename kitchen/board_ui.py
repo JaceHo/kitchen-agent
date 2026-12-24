@@ -44,6 +44,7 @@ from . import continuity, context_router, cooking, diet_dialogue, diet_memory, i
 from . import experience_memory
 from . import feedback as feedback_mod
 from . import pantry_store
+from . import patrol_cadence
 from . import state as state_mod
 from . import visual_verify as visual_verify_mod
 from .cooking import CookSession
@@ -2120,6 +2121,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 idle_dim_sec: float = 0.0,
                 idle_sleep_sec: float = 0.0,
                 idle_sleep_audio: bool = False,
+                sleep_patrol_sec: float = 0.0,
+                night_patrol_sec: float = 0.0,
+                dark_patrol_sec: float = 0.0,
+                night_start: str = patrol_cadence.DEFAULT_NIGHT_START,
+                night_end: str = patrol_cadence.DEFAULT_NIGHT_END,
+                dark_luma_threshold: float = patrol_cadence.DEFAULT_DARK_LUMA_THRESHOLD,
                 eco_preview_fn: Callable[[bool], None] | None = None,
                 diet_path: str | None = None,
                 experience_path: str | None = None,
@@ -2174,6 +2181,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     power_policy = IdlePowerPolicy(dim_after=idle_dim_sec, sleep_after=idle_sleep_sec)
     power_state = "active"
     power_stats = {"dim": 0, "sleep": 0, "wake": 0, "max_wake_ms": 0}
+    ambient_last = {"ts": 0.0, "sig": None, "brightness": None}
+    cadence_last = {"tier": None, "interval": None}
     # 复盘审计：与 events.jsonl 同目录的 audit.jsonl（照片归档到 audit_photos/）
     audit = None
     if log_path:
@@ -2407,7 +2416,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     def _set_power(new_state: str, reason: str, *, now: float | None = None) -> None:
         """执行电源状态切换（背光/预览帧率/语音监听）并写省电埋点。"""
-        nonlocal power_state, next_live
+        nonlocal power_state, next_live, next_due
         if new_state == power_state:
             return
         old_state = power_state
@@ -2459,6 +2468,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     except Exception:
                         pass
                 next_live = 0.0
+                # 从降频/休眠唤醒：不要等夜间档位的长间隔，立刻按基准频率补一轮巡检。
+                if interval > 0:
+                    next_due = min(next_due, time.time() + max(0.0, float(interval)))
                 wake_ms = int(round((time.time() - t0) * 1000))
                 power_stats["wake"] += 1
                 power_stats["max_wake_ms"] = max(power_stats["max_wake_ms"], wake_ms)
@@ -2467,6 +2479,61 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     wake_ms=wake_ms, backlight=ui.backlight_current)
             ui.render()
         power_state = new_state
+
+    def _patrol_delay(now_t: float | None = None) -> float:
+        """按电源/夜间/暗光状态计算巡检间隔，并在档位切换时写埋点。"""
+        t = time.time() if now_t is None else float(now_t)
+        dec = patrol_cadence.evaluate_cadence(
+            interval, now=t, power_state=power_state,
+            brightness=ambient_last.get("brightness"),
+            sleep_patrol_sec=sleep_patrol_sec,
+            night_patrol_sec=night_patrol_sec,
+            dark_patrol_sec=dark_patrol_sec,
+            night_start=night_start, night_end=night_end,
+            dark_luma_threshold=dark_luma_threshold)
+        if cadence_last["tier"] != dec.tier or cadence_last["interval"] != dec.interval:
+            cadence_last["tier"] = dec.tier
+            cadence_last["interval"] = dec.interval
+            _append_ui_event(
+                ui_log, "patrol_cadence", tier=dec.tier,
+                interval=round(dec.interval, 2), base=round(float(interval), 2),
+                power=power_state, night=dec.night, dark=dec.dark,
+                brightness=(round(dec.brightness, 1)
+                            if dec.brightness is not None else None),
+                threshold=dark_luma_threshold)
+        return dec.interval
+
+    # 夜间/休眠下的轻量环境采样：每 4s 看一次 16×16 签名（亮度 + 画面变化），
+    # 只有明显变化（有人进厨房/开灯）才当作活动唤醒；不跑 VLM、不重开相机。
+    def _sample_ambient() -> None:
+        nonlocal next_due
+        if power_state == "active":
+            return
+        if not (sleep_patrol_sec > 0 or night_patrol_sec > 0 or dark_patrol_sec > 0):
+            return
+        now_t = time.time()
+        if now_t - float(ambient_last["ts"]) < 4.0:
+            return
+        ambient_last["ts"] = now_t
+        try:
+            frame = _live_grab()
+            if not frame:
+                return
+            sig = camera_mod.frame_signature(frame)
+            lum = patrol_cadence.luma_from_signature(sig)
+            prev_sig = ambient_last.get("sig")
+            diff = (camera_mod.signature_diff(prev_sig, sig)
+                    if prev_sig else None)
+            ambient_last["sig"] = sig
+            ambient_last["brightness"] = lum
+            if diff is not None and diff >= 14.0:
+                _append_ui_event(
+                    ui_log, "ambient_motion_wake", diff=round(diff, 1),
+                    brightness=(round(lum, 1) if lum is not None else None))
+                _user_activity("motion")
+                next_due = 0.0
+        except Exception:  # noqa: BLE001 — 环境采样失败不能影响照明/巡检
+            return
 
     def _user_activity(reason: str) -> None:
         _activity(reason)
@@ -5523,7 +5590,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
-            next_due = time.time() + max(0.0, interval)
+            next_due = time.time() + max(0.0, _patrol_delay())
+        _sample_ambient()
         _bg_patrol_page = ui.page != "patrol"
         _patrol_page_enabled = (
             ui.page == "patrol"

@@ -176,6 +176,24 @@ def _build_parser() -> argparse.ArgumentParser:
                     default=os.environ.get("KITCHEN_IDLE_SLEEP_AUDIO") == "1",
                     help="休眠时同时暂停常驻语音监听（默认保留 ASR 以便语音唤醒；"
                          "开启后只能触摸唤醒）")
+    ap.add_argument("--sleep-patrol-sec", type=float,
+                    default=float(os.environ.get("KITCHEN_SLEEP_PATROL_SEC", "60")),
+                    help="闲时熄屏/降亮后的巡检间隔秒（默认 60；0=关闭此档降频，"
+                         "不会超过 0 时仍按基准 --interval）")
+    ap.add_argument("--night-patrol-sec", type=float,
+                    default=float(os.environ.get("KITCHEN_NIGHT_PATROL_SEC", "120")),
+                    help="夜间安静时段（--night-start ~ --night-end）且屏幕空闲时的"
+                         "巡检间隔秒（默认 120；0=关闭夜间降频）")
+    ap.add_argument("--dark-patrol-sec", type=float,
+                    default=float(os.environ.get("KITCHEN_DARK_PATROL_SEC", "120")),
+                    help="画面亮度低于阈值且屏幕空闲时的巡检间隔秒（默认 120；0=关闭）")
+    ap.add_argument("--night-start", default=os.environ.get("KITCHEN_NIGHT_START", "23:00"),
+                    help="夜间安静时段开始（本地 HH:MM，默认 23:00，支持跨零点）")
+    ap.add_argument("--night-end", default=os.environ.get("KITCHEN_NIGHT_END", "06:00"),
+                    help="夜间安静时段结束（本地 HH:MM，默认 06:00，不含结束点）")
+    ap.add_argument("--dark-luma-threshold", type=float,
+                    default=float(os.environ.get("KITCHEN_DARK_LUMA_THRESHOLD", "35")),
+                    help="暗光判定阈值（16×16 灰度平均亮度 0–255，默认 35）")
     return ap
 
 
@@ -458,9 +476,26 @@ def _run(args) -> int:
             "idle_sleep_sec": idle_sleep,
             "idle_sleep_audio": bool(args.idle_sleep_audio),
         })
+        sleep_patrol = max(0.0, float(args.sleep_patrol_sec or 0.0))
+        night_patrol = max(0.0, float(args.night_patrol_sec or 0.0))
+        dark_patrol = max(0.0, float(args.dark_patrol_sec or 0.0))
+        dark_threshold = float(args.dark_luma_threshold)
+        upload_kwargs.update({
+            "sleep_patrol_sec": sleep_patrol,
+            "night_patrol_sec": night_patrol,
+            "dark_patrol_sec": dark_patrol,
+            "night_start": str(args.night_start),
+            "night_end": str(args.night_end),
+            "dark_luma_threshold": dark_threshold,
+        })
         if idle_sleep > 0:
             print(f"[kitchen] 闲时省电已启用：降亮 {idle_dim:g}s / 熄屏 {idle_sleep:g}s"
                   f"（语音唤醒{'关闭，仅触摸' if args.idle_sleep_audio else '保持'}）",
+                  flush=True)
+        if args.interval > 0 and (sleep_patrol > 0 or night_patrol > 0 or dark_patrol > 0):
+            print(f"[kitchen] 智能巡检降频：基准 {args.interval:g}s · 闲时 {sleep_patrol:g}s"
+                  f" · 夜间 {args.night_start}–{args.night_end} {night_patrol:g}s"
+                  f" · 暗光(≤{dark_threshold:g}) {dark_patrol:g}s；触摸/语音/画面变化即时恢复",
                   flush=True)
         run_result = None
         try:
