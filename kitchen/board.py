@@ -274,13 +274,19 @@ def synthesize_speech(text: str, out_wav: str | Path, *, opener=None,
     return str(p)
 
 
+# aplay 是独占设备：提示音线程与 TTS 线程同时播放会报 Device or resource busy。
+# 所有板端 WAV 播放统一串行（提示音 ~0.1s，TTS 等待很短，不会互相打断）。
+_PLAY_WAV_LOCK = threading.Lock()
+
+
 def play_wav(path: str | Path, *, device: str | None = None,
              timeout: float = 30) -> bool:
     """用 aplay 播 WAV；显式指定 `plughw:0,1`（板载默认设备会 open error）。"""
     dev = device or os.environ.get("KITCHEN_AUDIO_DEV") or "plughw:0,1"
     try:
-        proc = subprocess.run(["aplay", "-q", "-D", dev, str(path)],
-                              timeout=timeout, capture_output=True)
+        with _PLAY_WAV_LOCK:
+            proc = subprocess.run(["aplay", "-q", "-D", dev, str(path)],
+                                  timeout=timeout, capture_output=True)
         if proc.returncode != 0:
             print(f"[kitchen] aplay 失败 rc={proc.returncode}："
                   f"{proc.stderr.decode('utf-8', 'ignore')[:160]}", file=sys.stderr)
@@ -706,6 +712,28 @@ def watch_backoff_step(step: float, text: str, streak: int = 0) -> float:
     return max(fast, min(3.5, base))
 
 
+def _pcm16_rms(data: bytes) -> float:
+    """16bit little-endian PCM 的 RMS（优先 audioop C 实现，缺省回退抽样）。"""
+    n = len(data) - (len(data) % 2)
+    if n < 2:
+        return 0.0
+    data = data[:n]
+    if _audioop is not None:
+        try:
+            return float(_audioop.rms(data, 2))
+        except Exception:  # pragma: no cover - 坏数据回退
+            pass
+    samples = array.array("h")
+    samples.frombytes(data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return 0.0
+    step = 1 if len(samples) <= 2048 else max(1, len(samples) // 1024)
+    picked = samples[::step]
+    return math.sqrt(sum(float(v) * float(v) for v in picked) / len(picked))
+
+
 class BoardVoiceInput:
     """松果CAM 板载「随口说」+ v2a 模式切换监听：SenseVoice 本地识别（不上云）。
 
@@ -832,22 +860,74 @@ class BoardVoiceInput:
             self._ai_isp_changed = False
 
     def _record(self, seconds: float, on_tick: Callable[[str], None] | None = None,
-                abort_events: tuple[threading.Event, ...] = ()) -> bytes:
+                abort_events: tuple[threading.Event, ...] = (),
+                *, early_stop_silence: float = 0.0) -> bytes:
+        """录一段 16k 单声道 PCM。
+
+        ``early_stop_silence>0`` 时启用「说完即停」：检测到持续语音后，若尾部
+        静音达到该秒数就提前结束（上限仍是 ``seconds``）。按钮语音不再傻等
+        固定 4s，口令如「烹饪模式」约 1.5–2s 就能进入识别，响应快约 2s。
+        """
         from maix import audio  # type: ignore
         rec = audio.Recorder(sample_rate=16000, channel=1, block=False)
         rec.volume(100)
         pcm = b""
         t0 = time.time()
+        early = max(0.0, float(early_stop_silence or 0.0))
+        speech_started = False
+        speech_ms = 0.0
+        speech_peak = 0.0
+        silence_s = 0.0
+        recorded_s = 0.0
+        early_stopped = False
+        stats = {"chunks": 0, "max_rms": 0.0, "speech_started": False,
+                 "early_stopped": False}
+        frame_bytes = 640  # 20ms @ 16k / 16bit / mono；按小帧判定，避免大 chunk 掩盖尾部静音
         while time.time() - t0 < seconds:
             if any(ev.is_set() for ev in abort_events):
-                return pcm
+                break
             chunk = rec.record(-1)
             if chunk:
                 pcm += chunk
+                recorded_s += len(chunk) / 32000.0
+                stats["chunks"] += 1
+                if early > 0 and len(chunk) >= 64:
+                    usable = len(chunk) - (len(chunk) % 2)
+                    for off in range(0, usable, frame_bytes):
+                        sub = chunk[off:min(off + frame_bytes, usable)]
+                        if len(sub) < 64:
+                            continue
+                        rms = _pcm16_rms(sub)
+                        stats["max_rms"] = max(stats["max_rms"], rms)
+                        dur = len(sub) / 32000.0
+                        if not speech_started:
+                            if rms >= 180.0:
+                                speech_ms += dur * 1000.0
+                                speech_peak = max(speech_peak, rms)
+                                if speech_ms >= 80.0:
+                                    speech_started = True
+                            else:
+                                speech_ms = max(0.0, speech_ms - dur * 1000.0)
+                        else:
+                            speech_peak = max(speech_peak, rms)
+                            silence_thr = max(80.0, min(220.0, speech_peak * 0.22))
+                            if rms >= silence_thr:
+                                silence_s = 0.0
+                            else:
+                                silence_s += dur
+                                if silence_s >= early and recorded_s >= 0.8:
+                                    early_stopped = True
+                                    break
+                if early_stopped:
+                    break
             rem = max(0, int(seconds - (time.time() - t0) + 0.999))
             if on_tick:
                 on_tick(f"正在听…（剩 {rem}s）")
             time.sleep(0.02)
+        stats["speech_started"] = speech_started
+        stats["early_stopped"] = early_stopped
+        stats["recorded_s"] = round(recorded_s, 2)
+        self._last_record_stats = stats
         return pcm
 
     # ------------------------------------------------------------ ASR 服务保活/自愈
@@ -994,11 +1074,19 @@ class BoardVoiceInput:
                 raise RuntimeError(f"语音识别不可用：{self._error or '加载失败'}")
         self._watch_pause.set()
         try:
-            with self._ring_lock:
-                self._watch_ring.clear()
             # 等常驻监听让出麦克风（它会在 20ms 内看到 pause 并退出当前窗口）
             with self._mic_lock:
-                pcm = self._record(self.seconds, on_tick=on_tick)
+                with self._ring_lock:
+                    self._watch_ring.clear()
+                t_rec = time.time()
+                pcm = self._record(self.seconds, on_tick=on_tick,
+                                   early_stop_silence=0.55)
+                rec_s = time.time() - t_rec
+                st = getattr(self, "_last_record_stats", {})
+                print(f"[kitchen] 按钮录音 {rec_s:.2f}s"
+                      f"（上限 {self.seconds:.1f}s · rms峰值={st.get('max_rms', 0):.0f}"
+                      f" · 说完即停={'生效' if st.get('early_stopped') else '未触发'}"
+                      f" · chunks={st.get('chunks', 0)}）", flush=True)
         finally:
             self._watch_pause.clear()
         return self.transcribe(pcm)
@@ -1152,11 +1240,22 @@ class BoardVoiceInput:
             wait = max(0.05, cur_step - (time.time() - t0))
             time.sleep(wait)
 
-    def pause_watch(self) -> None:
-        """暂停常驻监听（播报 TTS 时用，避免麦克风听到自己的声音形成回环）。"""
+    def pause_watch(self, wait: bool = True, timeout: float = 0.75) -> None:
+        """暂停常驻监听（播报 TTS 时用，避免麦克风听到自己的声音形成回环）。
+
+        设 pause 后等到常驻录音线程真正释放 Recorder/麦克风锁再返回，避免
+        TTS 命中缓存时立刻 aplay 与录音抢音频子系统（实测会 `Device or resource busy`）。
+        """
         self._watch_pause.set()
         with self._ring_lock:
             self._watch_ring.clear()
+        if wait:
+            try:
+                got = self._mic_lock.acquire(timeout=max(0.0, float(timeout)))
+            except Exception:  # noqa: BLE001 — 锁异常不阻断暂停
+                got = False
+            if got:
+                self._mic_lock.release()
 
     def resume_watch(self) -> None:
         """恢复常驻监听（调用方已等完播报尾音，空环重新开始采集）。"""

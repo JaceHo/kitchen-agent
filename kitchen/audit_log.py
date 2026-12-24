@@ -200,35 +200,98 @@ def read_audit_tail(path: str | Path, offset: int = 0) -> tuple[list[dict], int]
     return out, new_offset
 
 
+def _verify_chain_bytes(raw: bytes, *, start_line: int = 1,
+                        prev_hash: str = "") -> tuple[dict, str]:
+    """校验一段从行边界开始的审计 JSONL，返回 (校验结果, 末条 hash)。"""
+    raw_lines = [ln for ln in raw.splitlines() if ln.strip()]
+    events: list[tuple[int, dict]] = []
+    line_no = max(1, int(start_line)) - 1
+    for bline in raw_lines:
+        line_no += 1
+        try:
+            obj = json.loads(bline.decode("utf-8"))
+        except UnicodeDecodeError:
+            return {"ok": False, "count": line_no - 1, "broken_at": line_no,
+                    "reason": "bad_utf8"}, prev_hash
+        except json.JSONDecodeError:
+            return {"ok": False, "count": line_no - 1, "broken_at": line_no,
+                    "reason": "bad_json"}, prev_hash
+        if not isinstance(obj, dict):
+            return {"ok": False, "count": line_no - 1, "broken_at": line_no,
+                    "reason": "bad_entry"}, prev_hash
+        events.append((line_no, obj))
+    prev = prev_hash
+    for i, e in events:
+        claimed = e.get("hash", "")
+        expect = hashlib.sha256((prev + _canonical(e)).encode("utf-8")).hexdigest()
+        if not isinstance(claimed, str) or claimed != expect or e.get("prev_hash", "") != prev:
+            return {"ok": False, "count": line_no, "broken_at": i,
+                    "reason": "hash_mismatch"}, prev
+        prev = claimed
+    return {"ok": True, "count": line_no, "broken_at": None, "reason": ""}, prev
+
+
 def verify_audit_chain(path: str | Path) -> dict:
     """复核审计链：返回 {ok, count, broken_at, reason}。"""
     p = Path(path)
     if not p.exists():
         return {"ok": True, "count": 0, "broken_at": None, "reason": ""}
-    raw_lines = [ln for ln in p.read_bytes().splitlines() if ln.strip()]
-    events: list[tuple[int, dict]] = []
-    for i, bline in enumerate(raw_lines, 1):
-        try:
-            obj = json.loads(bline.decode("utf-8"))
-        except UnicodeDecodeError:
-            return {"ok": False, "count": len(events), "broken_at": i,
-                    "reason": "bad_utf8"}
-        except json.JSONDecodeError:
-            return {"ok": False, "count": len(events), "broken_at": i,
-                    "reason": "bad_json"}
-        if not isinstance(obj, dict):
-            return {"ok": False, "count": len(events), "broken_at": i,
-                    "reason": "bad_entry"}
-        events.append((i, obj))
-    prev = ""
-    for i, e in events:
-        claimed = e.get("hash", "")
-        expect = hashlib.sha256((prev + _canonical(e)).encode("utf-8")).hexdigest()
-        if not isinstance(claimed, str) or claimed != expect or e.get("prev_hash", "") != prev:
-            return {"ok": False, "count": len(events), "broken_at": i,
-                    "reason": "hash_mismatch"}
-        prev = claimed
-    return {"ok": True, "count": len(events), "broken_at": None, "reason": ""}
+    result, _ = _verify_chain_bytes(p.read_bytes(), start_line=1, prev_hash="")
+    return result
+
+
+def verify_audit_chain_cached(path: str | Path,
+                             cache: dict | None = None) -> tuple[dict, dict | None]:
+    """增量复核审计链：文件只追加时复用已校验前缀，避免板端进入记录页卡 ~2s。
+
+    返回 (结果, 新缓存)。任何情况下结果都与 ``verify_audit_chain`` 等价：
+    - inode 变了 / 旧前缀字节被改 / 文件变短 → 回退全量校验；
+    - 只追加时只解析并校验新增尾部（旧前缀用 SHA-256 快速确认未被改）；
+    - 文件内容未变时直接复用上次结果。
+    """
+    p = Path(path)
+    if not p.exists():
+        return {"ok": True, "count": 0, "broken_at": None, "reason": ""}, None
+    try:
+        st = p.stat()
+        raw = p.read_bytes()
+        if len(raw) != int(st.st_size):
+            st = p.stat()
+            raw = p.read_bytes()
+    except OSError:
+        return verify_audit_chain(path), None
+    identity = (int(st.st_dev), int(st.st_ino))
+    full_sha = hashlib.sha256(raw).hexdigest()
+    if (isinstance(cache, dict) and cache.get("identity") == identity
+            and cache.get("prefix_sha") == full_sha
+            and int(cache.get("offset") or -1) == len(raw)
+            and isinstance(cache.get("result"), dict)):
+        return dict(cache["result"]), cache
+    result: dict | None = None
+    last_hash = ""
+    if isinstance(cache, dict) and cache.get("identity") == identity:
+        prev_result = cache.get("result")
+        offset = int(cache.get("offset") or 0)
+        prev_sha = str(cache.get("prefix_sha") or "")
+        if (isinstance(prev_result, dict) and prev_result.get("ok")
+                and offset > 0 and offset <= len(raw) and prev_sha
+                and hashlib.sha256(raw[:offset]).hexdigest() == prev_sha):
+            res, lh = _verify_chain_bytes(
+                raw[offset:], start_line=int(cache.get("count") or 0) + 1,
+                prev_hash=str(cache.get("prev_hash") or ""))
+            if res.get("ok"):
+                result, last_hash = res, lh
+    if result is None:
+        result, last_hash = _verify_chain_bytes(raw, start_line=1, prev_hash="")
+    new_cache = {
+        "identity": identity,
+        "offset": len(raw),
+        "prefix_sha": full_sha,
+        "count": int(result.get("count") or 0),
+        "prev_hash": last_hash if result.get("ok") else "",
+        "result": dict(result),
+    }
+    return dict(result), new_cache
 
 
 def verify_photos(path: str | Path, entries: list[dict] | None = None,

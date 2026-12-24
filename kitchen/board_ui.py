@@ -203,6 +203,7 @@ class KitchenUI:
         self._audit_offset = 0
         self._audit_size = -1
         self._audit_chain_verified = False
+        self._audit_chain_cache: dict | None = None
         self.audit_filter = "all"                # all | patrol | recipe
         self.audit_idx = 0                       # 当前筛选下的下标（0=最新）
         # 交互细节
@@ -214,6 +215,9 @@ class KitchenUI:
         self.was_pressed = False
         self._fonts_ready = False
         self._colors: dict[tuple[int, int, int], object] = {}
+        # 已缩放预览/缩略图缓存（按 路径+mtime+size+尺寸 失效，最多 12 张）：
+        # 复盘页每帧会画主图 + 4 张缩略图，旧实现每次按压反馈/翻页都重复解码 5 张 JPEG。
+        self._preview_image_cache: dict[tuple, object] = {}
         # 闲时省电：active | dim | sleep（由 run_ui_loop 驱动；这里只管屏幕/背光/灯光）
         self.power_state = "active"
         self.power_sleeping = False
@@ -888,7 +892,7 @@ class KitchenUI:
         板端每 20s 巡检 + 每次事件都会写审计：旧实现每次 `_record_audit` 都
         重读全量 audit.jsonl 并全量 verify 哈希链（几百到几千行反复 JSON 解析），
         1.5h 后既拖 CPU 又造成 Python 内存碎片；这里按字节 offset 只解析新增行，
-        哈希链只在启动/进入「记录」页时全量复核。
+        哈希链用增量缓存复核（只追加时只校验新尾部），进入「记录」页不再卡 2s。
         """
         if not self.audit_path:
             self.audit_entries = []
@@ -897,6 +901,7 @@ class KitchenUI:
             self._audit_offset = 0
             self._audit_size = -1
             self._audit_chain_verified = False
+            self._audit_chain_cache = None
             self.audit_idx = 0
             return
         cur = self.audit_selected() if self.page == "audit" else None
@@ -923,13 +928,16 @@ class KitchenUI:
             self._audit_offset = size
             self._audit_size = size
             self._audit_chain_verified = False
+            self._audit_chain_cache = None
             entries_new = []
         if entries_new:
             # audit_entries 最新在前：新行按写盘顺序 prepend 后倒序。
             # 原地 slice 赋值避免每 20s 为 1900+ 条记录复制整个列表。
             self.audit_entries[:0] = entries_new[::-1]
         if self.page == "audit" or not self._audit_chain_verified:
-            self.audit_chain = audit_mod.verify_audit_chain(self.audit_path)
+            self.audit_chain, self._audit_chain_cache = (
+                audit_mod.verify_audit_chain_cached(
+                    self.audit_path, self._audit_chain_cache))
             self._audit_chain_verified = True
         elif isinstance(self.audit_chain, dict) and self.audit_chain.get("ok"):
             self.audit_chain["count"] = len(self.audit_entries)
@@ -1259,13 +1267,37 @@ class KitchenUI:
         c.draw_rect(x, y, cw, 24, self._color(image, CARD_LIGHT), thickness=-1)
         c.draw_string(x + 9, y + 4, label, self._color(image, color), scale=0.58)
 
+    def _preview_resized(self, image, frame: str | Path, w: int, h: int):
+        """加载并缩放预览图；同文件同尺寸复用，避免每帧重复 JPEG 解码。"""
+        if not hasattr(image, "load"):
+            return None
+        try:
+            st = Path(frame).stat()
+            stamp = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+        key = (str(frame), int(w), int(h), stamp)
+        cache = self._preview_image_cache
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        img = image.load(str(frame))
+        if img is None:
+            return None
+        resized = img.resize(int(w), int(h))
+        cache[key] = resized
+        if len(cache) > 12:
+            for old_key in list(cache.keys())[:len(cache) - 12]:
+                cache.pop(old_key, None)
+        return resized
+
     def _draw_preview(self, c, image, x, y, w, h, frame: str | None, placeholder: str):
         c.draw_rect(x, y, w, h, self._color(image, CARD), thickness=-1)
         if frame and Path(frame).exists() and hasattr(image, "load"):
             try:
-                img = image.load(str(frame))
+                img = self._preview_resized(image, frame, w, h)
                 if img is not None:
-                    c.draw_image(x, y, img.resize(w, h))
+                    c.draw_image(x, y, img)
                     return
             except Exception:  # noqa: BLE001
                 pass
@@ -1401,9 +1433,9 @@ class KitchenUI:
                 thumb = self.audit_photo_file(entry)
                 if thumb is not None and hasattr(image, "load"):
                     try:
-                        img = image.load(str(thumb))
+                        img = self._preview_resized(image, thumb, 44, 44)
                         if img is not None:
-                            c.draw_image(tx, ty, img.resize(44, 44))
+                            c.draw_image(tx, ty, img)
                     except Exception:  # noqa: BLE001 — 缩略图坏不崩 UI
                         pass
                 kind = str(entry.get("kind") or "")
@@ -5462,6 +5494,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             break
+        # 先取触摸：有输入时跳过本轮巡检派发/实时预览整屏重绘，按压反馈直接落地，
+        # 不再等 0.5s 预览节拍（板端按钮响应从 ~250–370ms 降到约 100–160ms）。
+        pt = ui.consume_touch()
+        if pt and power_state != "active":
+            _user_activity("touch")
+            continue
         # 厨房计时承诺：主循环周期 tick 做菜会话里的计时器（到点只播报一次，幂等）。
         # 实时问答/手动录音期间不抢扬声器/麦克风；退出该状态后按真实墙钟补响。
         if ui.cook is not None and not ui.omni_state and not ui.voice_state:
@@ -5604,7 +5642,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _patrol_page_enabled = (
             ui.page == "patrol"
             or (background_patrol and (ui.page in ("recipe", "audit") or bool(ui.omni_state))))
-        if (time.time() >= next_due and _patrol_page_enabled
+        if (pt is None and time.time() >= next_due and _patrol_page_enabled
                 and patrol_job["thread"] is None and not just_finished):
             if not _bg_patrol_page:
                 ui.set_status("巡检中…")
@@ -5673,8 +5711,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             th.start()
         # 实时台面预览：巡检页与烹饪页都刷新（不再只在烹饪页）；
         # 烹饪页画面变化时才在后台识别并入食材池，巡检页只预览不烧模型。
-        if (live_interval > 0 and time.time() >= next_live
-                and power_state == "active"):
+        if (pt is None and live_interval > 0 and time.time() >= next_live
+                and power_state == "active" and ui.page != "audit"):
             try:
                 frame = _live_grab()
                 if frame:
@@ -5690,11 +5728,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             except Exception as e:  # noqa: BLE001 — 抓帧失败保留上一帧、不崩循环
                 ui.set_live_frame(None, now=time.time(),
                                   error=f"抓帧失败：{type(e).__name__}")
-            ui.render()
-            if snapshot_path:
-                ui.snapshot(snapshot_path)
+            # 抓帧/装帧期间如果用户已点屏，优先处理触摸，跳过本轮整屏重绘。
+            if pt is None:
+                pt = ui.consume_touch()
+            if pt is None:
+                ui.render()
+                if snapshot_path:
+                    ui.snapshot(snapshot_path)
             next_live = time.time() + max(0.05, live_interval)
-        pt = ui.consume_touch()
+        if pt is None:
+            pt = ui.consume_touch()
         if pt:
             was_inactive = power_state != "active"
             _user_activity("touch")
