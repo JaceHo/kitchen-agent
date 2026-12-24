@@ -954,8 +954,8 @@ class BoardVoiceInput:
         with self._infer_lock:
             if self._asr is None:
                 raise RuntimeError(f"语音识别不可用：{self._error or '未加载'}")
-            if self._sense_status() == "not_loaded":
-                self._reload_model_http()
+            # 不再每次 ASR 前都 GET /status：/asr_pcm 在模型未加载时会回 503，
+            # 落到旧 refer 路径后由下方空串检查触发重载；keepalive 仍定期核对。
             if self._pcm_endpoint is not False:
                 try:
                     out = self._transcribe_pcm(pcm)
