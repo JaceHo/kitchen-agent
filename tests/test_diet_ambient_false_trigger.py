@@ -41,6 +41,10 @@ def test_watch_backoff_step_keeps_short_commands_fast():
     from kitchen import board
     assert board.watch_backoff_step(1.75, "巡检模式") == 1.75
     assert board.watch_backoff_step(1.75, "烹饪模式") == 1.75
-    assert board.watch_backoff_step(1.75, "小灵，帮我看看微波炉加热要多久") > 1.75
+    assert board.watch_backoff_step(1.75, "小灵，帮我看看微波炉加热要多久") == 1.75
     assert board.watch_backoff_step(1.75, "") > 1.75
-    assert board.watch_backoff_step(1.75, "x" * 30) <= 3.5
+    assert 3.0 <= board.watch_backoff_step(1.75, "x" * 30) <= 3.5
+    ambient = board.watch_backoff_step(1.75, "啊。", 0)
+    assert 1.75 < ambient < 2.8
+    assert 3.0 < board.watch_backoff_step(1.75, "啊。", 4) <= 3.5
+    assert board.watch_backoff_step(1.75, "小灵", 4) == 1.75

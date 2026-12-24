@@ -673,21 +673,37 @@ def pcm_is_speech_like(pcm: bytes, *, noise_floor: float = 60.0,
     return has_speech, float(peak), float(median), int(active_ms)
 
 # ---------------------------------------------------------------- 随口说（板载 ASR）
-def watch_backoff_step(step: float, text: str) -> float:
-    """常驻监听下一轮间隔：短口令/唤醒词保持快节奏，长句/空识别退避。
+_WATCH_FAST_HINTS = (
+    "小灵", "巡检", "烹饪", "模式", "今天吃什么", "下一步", "停止", "取消",
+    "开始", "计时", "叫我", "好了", "完成", "继续", "暂停", "重来", "查",
+    "多久", "怎么", "为什么", "能不能", "是不是", "什么",
+)
+
+
+def watch_backoff_step(step: float, text: str, streak: int = 0) -> float:
+    """常驻监听下一轮间隔：可执行口令/唤醒词保持快节奏，闲聊/空识别退避。
 
     2026-12-24 实机：厨房旁边电视/闲聊连续被 SenseVoice 转写时，每 1.75s 一次
-    ASR 让 App 常驻线程 + SenseVoice 服务合计约 28% CPU。长句或空识别后退避到
-    1.6×（上限 3.5s），静音窗口立即恢复快节奏，短模式口令/「小灵」仍及时响应。
+    ASR 让 App 常驻线程 + SenseVoice 服务合计约 28% CPU。非口令识别按长度退避，
+    连续闲聊（streak）进一步加大间隔（上限 3.5s）；静音窗口或口令/唤醒词立即
+    恢复快节奏，避免「小灵」「巡检模式」「烹饪模式」和烹饪问答变慢。
     """
     try:
         fast = max(0.05, float(step))
     except (TypeError, ValueError):
         fast = 1.75
     raw = str(text or "").strip()
-    if not raw or len(raw) >= 8:
-        return max(fast, min(3.5, fast * 1.6))
-    return fast
+    if raw and any(h in raw for h in _WATCH_FAST_HINTS):
+        return fast
+    if not raw:
+        base = min(3.5, fast * 1.75)
+    elif len(raw) >= 8:
+        base = min(3.5, fast * 1.75)
+    else:
+        base = min(2.8, fast * 1.35)
+    if streak > 0:
+        base *= 1.0 + min(0.45, float(streak) * 0.15)
+    return max(fast, min(3.5, base))
 
 
 class BoardVoiceInput:
@@ -1053,6 +1069,7 @@ class BoardVoiceInput:
         last_ts = 0.0
         fast_step = max(0.05, float(step))
         cur_step = fast_step
+        ambient_streak = 0
         while not self._watch_stop.is_set():
             if self._watch_pause.is_set():
                 time.sleep(0.05)
@@ -1070,6 +1087,7 @@ class BoardVoiceInput:
             # 「I.」「我.」等幻觉把内存和日志拖大）；有语音能量才识别。
             if not self._watch_speech_gate(pcm):
                 cur_step = fast_step
+                ambient_streak = 0
                 wait = max(0.05, fast_step - (time.time() - t0))
                 time.sleep(wait)
                 continue
@@ -1094,7 +1112,12 @@ class BoardVoiceInput:
                     except Exception as e:  # noqa: BLE001 — 回调异常不能杀监听
                         print(f"[kitchen] 语音回调失败：{type(e).__name__}: {e}",
                               file=sys.stderr)
-            cur_step = watch_backoff_step(fast_step, txt if isinstance(txt, str) else "")
+            cur_step = watch_backoff_step(
+                fast_step, txt if isinstance(txt, str) else "", ambient_streak)
+            if cur_step > fast_step + 0.01:
+                ambient_streak = min(8, ambient_streak + 1)
+            else:
+                ambient_streak = 0
             wait = max(0.05, cur_step - (time.time() - t0))
             time.sleep(wait)
 
