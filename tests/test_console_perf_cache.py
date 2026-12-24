@@ -184,3 +184,30 @@ def test_export_csv_reuses_rows_after_append_and_invalidates_on_tamper(tmp_path)
     t3 = app.export_csv_text()
     assert "CSV_TAMPERED" in t3 and "CSV_ONE" not in t3
     assert t3 == _app(tmp_path).export_csv_text()
+
+
+def test_photo_verify_cache_incremental_append_matches_full_verify(tmp_path):
+    log = audit_mod.AuditLog(tmp_path / "audit.jsonl")
+    src1 = _jpeg(tmp_path / "p1.jpg", (200, 40, 40))
+    src2 = _jpeg(tmp_path / "p2.jpg", (40, 200, 40))
+    log.record("patrol", "round", title="图一", summary="", photo=src1, meta={"risk": "safe"})
+    log.record("cook", "step", title="图二", summary="", photo=src2, meta={"dish": "西红柿炒鸡蛋"})
+    app = _app(tmp_path)
+    p1 = app.review_payload(limit=5)
+    assert p1["photos"]["total"] == 2 and p1["photos"]["ok_count"] == 2
+    assert p1["photos"]["ok"]
+    # 追加一条带照片记录：仅校验新增条目，计数/结论与全量校验一致
+    src3 = _jpeg(tmp_path / "p3.jpg", (40, 40, 200))
+    log.record("cook", "step", title="图三", summary="", photo=src3, meta={"dish": "西红柿炒鸡蛋"})
+    p2 = app.review_payload(limit=5)
+    assert p2["photos"]["total"] == 3 and p2["photos"]["ok_count"] == 3
+    assert p2["photos"]["ok"]
+    assert p2["photos"] == audit_mod.verify_photos(tmp_path / "audit.jsonl",
+                                                  app._audit_entries())
+    # 追加无照片记录：照片计数不变，审计总数增加
+    log.record("patrol", "round", title="无图", summary="", photo=None, meta={"risk": "safe"})
+    p3 = app.review_payload(limit=5)
+    assert p3["total"] == 4 and p3["photos"]["total"] == 3
+    assert p3["photos"]["ok_count"] == 3
+    assert p3["photos"] == audit_mod.verify_photos(tmp_path / "audit.jsonl",
+                                                  app._audit_entries())

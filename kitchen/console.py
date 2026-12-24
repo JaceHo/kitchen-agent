@@ -826,27 +826,85 @@ class ConsoleApp:
 
     def _photo_verify_cached(self, audit_file: Path | None = None,
                              *, force: bool = False) -> dict:
-        """照片证据复核缓存：审计与 audit_photos 目录都没变时直接复用结果。
+        """照片证据复核缓存：审计与 audit_photos 目录没变时直接复用结果。
 
-        常规翻页/筛选只读缓存；用户点「刷新复核」传 force=True 重新逐张校验。
-        新增/删除审计照片会改 audit_photos 的 mtime，从而自动失效缓存。
+        巡检每 20s 追加一条记录时，旧实现会让整份照片缓存失效并重 stat 2000+
+        张图（板端约 0.8s/次）。这里在审计前缀未变、仅尾部追加时只校验新增
+        条目；目录中照片被删除/新增（hash 校验结果可能变）或用户点「刷新复核」
+        时仍做完整重检，不牺牲篡改/缺图发现能力。
         """
         path = Path(audit_file) if audit_file else self.audit_path()
-        key = (self._audit_stat(path)[0], self._audit_photos_dir_key(path))
-        if key[0] is not None and not force:
-            with self._lock:
-                c = self._photo_verify_cache
+        audit_key = self._audit_stat(path)[0]
+        dir_key = self._audit_photos_dir_key(path)
+        key = (audit_key, dir_key)
+        entries = self._audit_entries()
+        with self._lock:
+            c = self._photo_verify_cache
+            if audit_key is not None and not force:
                 if c.get("key") == key and isinstance(c.get("result"), dict):
                     return dict(c["result"])
-        entries = self._audit_entries()
+                ca = c.get("audit_key")
+                # 仅审计文件尾部追加（audit_key 变、同一 history_id）才增量；
+                # 目录变化但审计未变（删图/换图）或历史被重写则完整校验。
+                if (isinstance(c.get("result"), dict)
+                        and ca is not None and ca != audit_key
+                        and int(c.get("history_id") or 0) > 0
+                        and int(c.get("history_id") or 0) == int(
+                            self._audit_cache.get("history_id") or 0)
+                        and self._audit_cache.get("entries") is entries
+                        and int(c.get("count") or 0) <= len(entries)):
+                    prev_count = int(c.get("count") or 0)
+                    prev_photos = c["result"]
+                    hist_id = int(c.get("history_id") or 0)
+                    incremental = (prev_count, prev_photos, hist_id)
+                else:
+                    incremental = None
+            else:
+                incremental = None
+        if incremental is not None:
+            prev_count, prev_photos, hist_id = incremental
+            try:
+                delta = audit_mod.verify_photos(path, entries[prev_count:])
+            except Exception:  # noqa: BLE001
+                delta = None
+            if delta is not None:
+                issues = list(prev_photos.get("issues") or [])
+                for it in delta.get("issues") or []:
+                    item = dict(it)
+                    try:
+                        item["line"] = int(item.get("line") or 0) + prev_count
+                    except (TypeError, ValueError):
+                        pass
+                    issues.append(item)
+                photos = {
+                    "ok": bool(prev_photos.get("ok")) and bool(delta.get("ok")),
+                    "total": int(prev_photos.get("total") or 0) + int(delta.get("total") or 0),
+                    "ok_count": int(prev_photos.get("ok_count") or 0) + int(delta.get("ok_count") or 0),
+                    "missing": int(prev_photos.get("missing") or 0) + int(delta.get("missing") or 0),
+                    "mismatch": int(prev_photos.get("mismatch") or 0) + int(delta.get("mismatch") or 0),
+                    "issues": issues,
+                }
+                if audit_key is not None:
+                    with self._lock:
+                        self._photo_verify_cache = {
+                            "key": key, "audit_key": audit_key, "result": photos,
+                            "history_id": hist_id, "count": len(entries),
+                        }
+                return dict(photos)
         try:
             photos = audit_mod.verify_photos(path, entries)
         except Exception:  # noqa: BLE001
             photos = {"ok": False, "total": 0, "ok_count": 0, "missing": 0,
                       "mismatch": 0, "issues": []}
-        if key[0] is not None:
+        if audit_key is not None:
             with self._lock:
-                self._photo_verify_cache = {"key": key, "result": dict(photos)}
+                hist_id = 0
+                if self._audit_cache.get("entries") is entries:
+                    hist_id = int(self._audit_cache.get("history_id") or 0)
+                self._photo_verify_cache = {
+                    "key": key, "audit_key": audit_key, "result": dict(photos),
+                    "history_id": hist_id, "count": len(entries),
+                }
                 if force:
                     # 强制复核后让 HTML 导出缓存失效，避免继续复用旧校验结论。
                     self._html_cache = {"key": None, "limit": None, "text": ""}
