@@ -103,6 +103,48 @@ def read_audit(path: str | Path) -> list[dict]:
     return out
 
 
+def read_audit_tail(path: str | Path, offset: int = 0) -> tuple[list[dict], int]:
+    """增量读取：只解析 offset 之后完整换行结尾的新审计行。
+
+    返回 (新记录按写盘顺序列表, 新 offset)。文件被截断/替换（size < offset）
+    时退回从 0 读，供板端看板每轮巡检刷新复用，避免每轮重读+重解析全量
+    1500+ 行造成内存抖动/CPU 峰值。
+    """
+    p = Path(path)
+    if not p.exists():
+        return [], 0
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return [], 0
+    if offset < 0 or offset > size:
+        offset = 0
+    if offset == size:
+        return [], offset
+    try:
+        with p.open("rb") as fh:
+            fh.seek(offset)
+            data = fh.read()
+    except OSError:
+        return [], offset
+    last_nl = data.rfind(b"\n")
+    if last_nl < 0:
+        return [], offset
+    chunk = data[:last_nl + 1]
+    new_offset = offset + len(chunk)
+    out: list[dict] = []
+    for bline in chunk.splitlines():
+        if not bline.strip():
+            continue
+        try:
+            obj = json.loads(bline.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out, new_offset
+
+
 def verify_audit_chain(path: str | Path) -> dict:
     """复核审计链：返回 {ok, count, broken_at, reason}。"""
     p = Path(path)

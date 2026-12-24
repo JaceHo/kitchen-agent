@@ -184,9 +184,37 @@ def _clean_local_cv(res) -> dict | None:
     }
 
 
+def _alert_gate_allows(alert_gate: dict | None, key: str, sig: tuple, now: float) -> bool:
+    """跨轮告警边沿门（可测试纯函数）。
+
+    alert_gate=None 保持旧行为（每次都执行动作，单测/离线调用不受影响）。
+    传入 dict 时：同一目标同一隐患签名在 repeat_sec 内只放行一次；目标恢复
+    正常会清掉签名；签名变化（换了隐患/置信级别）立即放行。避免持续 20s
+    一轮的同一隐患反复响铃/TTS/推送把板端拖死。
+    """
+    if alert_gate is None:
+        return True
+    sigs = alert_gate.setdefault("sig", {})
+    stamps = alert_gate.setdefault("ts", {})
+    if not sig:
+        sigs.pop(key, None)
+        stamps.pop(key, None)
+        return True
+    try:
+        repeat_sec = float(alert_gate.get("repeat_sec", 600.0))
+    except (TypeError, ValueError):
+        repeat_sec = 600.0
+    if sigs.get(key) == sig and (now - float(stamps.get(key, 0.0))) < repeat_sec:
+        return False
+    sigs[key] = sig
+    stamps[key] = now
+    return True
+
+
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
            state: KitchenState | None = None, mode: str | None = None,
-           audio_events=None, local_probe_fn=None, prefilter=None) -> dict:
+           audio_events=None, local_probe_fn=None, prefilter=None,
+           alert_gate: dict | None = None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
     state 传入上一轮状态时，按「离开厨房/在家」双模式计算灶热×在场时序风险
@@ -343,7 +371,15 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                    scene=v.get("scene", ""), hazard=top.get("item", ""),
                    confidence=top.get("confidence", "低"), score=top.get("score", 0),
                    verdict=v, evidence=str(frame))
-        ev.actions = run(ev, sinks)
+        _abnormal = bool(unknown or v.get("normal", True) is False)
+        _sig = ((str(top.get("item") or ""),
+                 str(top.get("confidence") or ""),
+                 "unknown" if unknown else "abnormal") if _abnormal else ())
+        if _alert_gate_allows(alert_gate, tid or label, _sig, ev.ts):
+            ev.actions = run(ev, sinks)
+        else:
+            ev.actions = []
+            ev.suppressed_repeat = True
         _append_quiet(log_path, ev)
     _person_sources: dict[str, int] = {}
     for _v in verdicts:

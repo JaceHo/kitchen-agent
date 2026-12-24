@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import array
 import base64
 import hashlib
 import json
@@ -601,6 +602,54 @@ def warm_wake_check() -> None:
     """占位：语音唤醒走 MiniCPM-o 全双工（预装 map_omni_cam2），本层不重复实现。"""
     return None
 
+
+
+def pcm_is_speech_like(pcm: bytes, *, noise_floor: float = 60.0,
+                       frame_ms: int = 20) -> tuple[bool, float, float, int]:
+    """低成本能量/调制门控，供常驻监听在静音/稳态噪声时跳过 ASR。
+
+    返回 (has_speech, peak_rms, median_rms, active_ms)。用 16bit 单声道
+    16k PCM 的 20ms 帧 RMS 判断，不依赖 numpy/audioop；每窗口只抽样 1/4
+    采样点，板上开销约 1–3ms，而一次 SenseVoice refer 约 1.2s。
+    说话有能量起伏：要求「峰值相对中位数/噪声底明显抬起」且持续 >=100ms；
+    恒定风扇/空调噪声、数字静音和短促咔哒声不会触发 ASR。
+    """
+    n_bytes = (len(pcm) // 2) * 2
+    if n_bytes < 640:
+        return False, 0.0, 0.0, 0
+    samples = array.array("h")
+    samples.frombytes(pcm[:n_bytes])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    try:
+        floor0 = max(0.0, float(noise_floor))
+    except (TypeError, ValueError):
+        floor0 = 60.0
+    frame_samples = max(80, int(16000 * max(10, int(frame_ms)) / 1000))
+    stride = 4
+    levels: list[float] = []
+    total = len(samples)
+    for start in range(0, total - frame_samples + 1, frame_samples):
+        end = start + frame_samples
+        sq = 0.0
+        cnt = 0
+        for i in range(start, end, stride):
+            v = samples[i]
+            sq += float(v) * float(v)
+            cnt += 1
+        levels.append(math.sqrt(sq / cnt) if cnt else 0.0)
+    if not levels:
+        return False, 0.0, 0.0, 0
+    peak = max(levels)
+    ordered = sorted(levels)
+    median = ordered[len(ordered) // 2]
+    active_thr = max(160.0, floor0 * 1.6)
+    active_frames = sum(1 for r in levels if r >= active_thr)
+    active_ms = active_frames * frame_ms
+    contrast_thr = max(180.0, floor0 * 2.2, median * 1.8)
+    has_speech = bool(peak >= contrast_thr and active_ms >= 100.0)
+    return has_speech, float(peak), float(median), int(active_ms)
+
 # ---------------------------------------------------------------- 随口说（板载 ASR）
 class BoardVoiceInput:
     """松果CAM 板载「随口说」+ v2a 模式切换监听：SenseVoice 本地识别（不上云）。
@@ -636,6 +685,10 @@ class BoardVoiceInput:
         self._watch_ring = bytearray()
         self._ring_lock = threading.Lock()
         self._watch_window_bytes = 112000   # 3.5s @16k/16bit 单声道
+        # 常驻监听 VAD：自适应稳态噪声底 + 调制对比门控（跳过静音/噪声 ASR）
+        self._watch_noise_floor = 60.0
+        self._watch_skipped = 0
+        self._watch_heard = 0
         # SenseVoice 官方服务（/root/models/sensevoice-maixcam2/server.py）带
         # 心跳保活：30s 没收到 /heartbeat 就卸载模型，之后所有 /asr 返回 500
         # （2026-12-23 18:25 实机事故：服务卸载模型后板端语音全部无反应）。
@@ -915,7 +968,11 @@ class BoardVoiceInput:
                                     self._watch_ring.extend(chunk)
                                     limit = self._watch_window_bytes * 3
                                     if len(self._watch_ring) > limit:
-                                        del self._watch_ring[:len(self._watch_ring) - limit]
+                                        # 只保留最近一个窗口：旧实现每 20ms 从
+                                        # bytearray 头部删一个 chunk，336KB 内存
+                                        # 反复搬移；降到约 3.5s 一次大搬移。
+                                        del self._watch_ring[:len(self._watch_ring)
+                                                             - self._watch_window_bytes]
                             time.sleep(0.02)
                     finally:
                         # 必须显式释放：局部变量 rec 仍存活时下一次 audio.Recorder()
@@ -928,6 +985,20 @@ class BoardVoiceInput:
                     print(f"[kitchen] 常驻录音失败：{msg}", file=sys.stderr, flush=True)
                 self._watch_error = msg
                 time.sleep(0.5)
+
+    def _watch_speech_gate(self, pcm: bytes) -> bool:
+        """常驻监听门控：静音/稳态噪声直接跳过 ASR，并缓慢学习环境噪声底。"""
+        has_speech, _peak, median, _active_ms = pcm_is_speech_like(
+            pcm, noise_floor=self._watch_noise_floor)
+        if has_speech:
+            self._watch_heard += 1
+            return True
+        self._watch_skipped += 1
+        # 只在非语音窗口更新噪声底，避免把用户说话带高阈值。
+        target = max(15.0, min(2000.0, float(median)))
+        self._watch_noise_floor = max(
+            15.0, min(2000.0, self._watch_noise_floor * 0.85 + target * 0.15))
+        return False
 
     def _watch_loop(self, on_text: Callable[[str], None], step: float) -> None:
         """重叠窗口识别线程：每 step 秒取最后 window 做一次本地 ASR。"""
@@ -946,6 +1017,12 @@ class BoardVoiceInput:
                 time.sleep(0.05)
                 continue
             t0 = time.time()
+            # 静音/环境噪声不跑 ASR（否则 SenseVoice 每 1.75s 空转，且吐出
+            # 「I.」「我.」等幻觉把内存和日志拖大）；有语音能量才识别。
+            if not self._watch_speech_gate(pcm):
+                wait = max(0.05, step - (time.time() - t0))
+                time.sleep(wait)
+                continue
             try:
                 txt = self.transcribe(pcm)
             except Exception as e:  # noqa: BLE001 — 单轮失败继续听
@@ -1068,8 +1145,8 @@ class LiveFrameGrabber:
     def set_power_eco(self, enabled: bool) -> None:
         """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
 
-        True：预览发布间隔拉到 eco_interval（默认 1s）、读帧 sleep 加大；
-        False（唤醒）：立刻允许发布下一帧，缩短背光点亮后的预览恢复延迟。
+        True：预览发布间隔拉到 eco_interval（默认 2s）、读帧 sleep 加大；
+        False（唤醒）：立刻允许发布下一帧并唤醒等待中的相机线程，缩短恢复延迟。
         """
         enabled = bool(enabled)
         with self._lock:
@@ -1078,6 +1155,7 @@ class LiveFrameGrabber:
             self._eco = enabled
             if not enabled:
                 self._next_save = min(self._next_save, time.time())
+            self._wake_ev.set()
 
     def power_state(self) -> dict:
         with self._lock:
@@ -1112,11 +1190,11 @@ class RealtimeCamera:
 
     def __init__(self, width: int = 640, height: int = 480,
                  jpeg_quality: int = 80, *, warmup_sec: float = 0.5,
-                 save_interval: float = 0.5, frame_sleep: float = 0.12,
+                 save_interval: float = 0.5, frame_sleep: float = 0.25,
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
-                 warm_small_first: bool = False, eco_interval: float = 1.0,
-                 eco_frame_sleep: float = 0.25, _maix=None):
+                 warm_small_first: bool = False, eco_interval: float = 2.0,
+                 eco_frame_sleep: float = 0.8, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)
@@ -1124,8 +1202,11 @@ class RealtimeCamera:
         self.jpeg_quality = int(jpeg_quality)
         self.warmup_sec = max(0.0, float(warmup_sec))
         self.save_interval = max(0.02, float(save_interval))
+        # 读帧节流：640×480 RGB888 每读一帧都要走 ISP 拷贝/格式化，旧默认
+        # 0.12s 约 4–8fps 空转（板端 ISP_RUN_0 长期 25% CPU）；0.25s 读帧
+        # 约 3fps，仍覆盖 0.5s 预览/巡检快照，同时降低 ISP/内存带宽。
         self.frame_sleep = max(0.0, float(frame_sleep))
-        # 闲时省电：预览发布降到 ~1fps、读帧间隔拉长，巡检仍复用最新帧做安全判定。
+        # 闲时省电：预览发布降到 ~0.5fps、读帧约 1fps，巡检仍复用最新帧做安全判定。
         self.eco_interval = max(self.save_interval, float(eco_interval))
         self.eco_frame_sleep = max(float(frame_sleep), float(eco_frame_sleep))
         self._eco = False
@@ -1147,6 +1228,7 @@ class RealtimeCamera:
         self._cv = threading.Condition(self._lock)
         self._stop_ev = threading.Event()
         self._pause_ev = threading.Event()
+        self._wake_ev = threading.Event()
         self._idle_ev = threading.Event()
         self._idle_ev.set()
         self._thread: threading.Thread | None = None
@@ -1189,6 +1271,7 @@ class RealtimeCamera:
 
     def stop(self, timeout: float = 3.0) -> None:
         self._stop_ev.set()
+        self._wake_ev.set()
         t = self._thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout)
@@ -1198,6 +1281,7 @@ class RealtimeCamera:
     def pause(self, timeout: float = 3.0) -> None:
         """暂停实时预览并等待相机真正 close（供语音模型加载/其它独占方使用）。"""
         self._pause_ev.set()
+        self._wake_ev.set()
         self._idle_ev.wait(max(0.0, timeout))
 
     def resume(self) -> None:
@@ -1291,7 +1375,10 @@ class RealtimeCamera:
                         self._next_save = now + interval
                     frame_sleep = self.eco_frame_sleep if eco else self.frame_sleep
                     if frame_sleep > 0:
-                        time.sleep(frame_sleep)
+                        # 用可唤醒等待替代 time.sleep：eco→active 时事件立即
+                        # 打断长睡眠，避免唤醒后预览恢复多等 0.8s；超时自然轮询。
+                        self._wake_ev.wait(frame_sleep)
+                        self._wake_ev.clear()
                 except Exception as e:  # noqa: BLE001 — 记错并重试，保留上一帧
                     with self._lock:
                         self._error = f"{type(e).__name__}: {e}"
@@ -1308,8 +1395,8 @@ class RealtimeCamera:
     def set_power_eco(self, enabled: bool) -> None:
         """闲时省电开关（主线程调用，只改标志；线程下一轮生效）。
 
-        True：预览发布间隔拉到 eco_interval（默认 1s）、读帧 sleep 加大；
-        False（唤醒）：立刻允许发布下一帧，缩短背光点亮后的预览恢复延迟。
+        True：预览发布间隔拉到 eco_interval（默认 2s）、读帧 sleep 加大；
+        False（唤醒）：立刻允许发布下一帧并唤醒等待中的相机线程，缩短恢复延迟。
         """
         enabled = bool(enabled)
         with self._lock:
@@ -1318,6 +1405,7 @@ class RealtimeCamera:
             self._eco = enabled
             if not enabled:
                 self._next_save = min(self._next_save, time.time())
+            self._wake_ev.set()
 
     def power_state(self) -> dict:
         with self._lock:

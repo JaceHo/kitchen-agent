@@ -106,7 +106,7 @@ def main() -> int:
     # 手机补图收件箱：默认启用（map.env 可覆盖）；板上 photo_inbox 服务写同一目录
     args += ["--photo-inbox",
              os.environ.get("KITCHEN_PHOTO_INBOX", str(REPO / "data" / "photo_inbox"))]
-    # 烹饪页实时台面预览：默认 0.25s（≈4fps），单例相机常驻 read() 覆盖写固定路径；
+    # 烹饪页实时台面预览：默认 0.5s（≈2fps），单例相机常驻 read() 覆盖写固定路径；
     # 只刷新预览画面，不触发识别（识别仍走「拍一下盘点」）。env 可覆盖。
     args += ["--live-interval", os.environ.get("KITCHEN_LIVE_INTERVAL", "0.5")]
     if os.environ.get("KITCHEN_NO_VOICE_INPUT") == "1":

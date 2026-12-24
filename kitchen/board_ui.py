@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import gc
 import inspect
 import json
 import math
@@ -197,6 +198,10 @@ class KitchenUI:
         self.audit_path: str | None = None
         self.audit_entries: list[dict] = []      # 最新在前
         self.audit_chain: dict = {"ok": True, "count": 0, "broken_at": None}
+        self._audit_cache_path: str | None = None
+        self._audit_offset = 0
+        self._audit_size = -1
+        self._audit_chain_verified = False
         self.audit_filter = "all"                # all | patrol | recipe
         self.audit_idx = 0                       # 当前筛选下的下标（0=最新）
         # 交互细节
@@ -526,13 +531,20 @@ class KitchenUI:
     # ------------------------------------------------------------ 数据更新
     def set_report(self, report: dict, *, frame: str | None = None,
                    state: KitchenState | None = None) -> None:
+        old_risk = str(getattr(self, "risk", "") or "")
+        old_summary = str(getattr(self, "summary", "") or "")
+        old_ack = bool(getattr(self, "acknowledged", False))
         self.risk = str(report.get("risk", "unknown") or "unknown")
         if self.risk not in RISK_TEXT:
             self.risk = "unknown"
         self.summary = str(report.get("summary", "") or "")
         self.detail = list(report.get("detail") or [])
         self.last_ts = float(report.get("ts") or time.time())
-        self.acknowledged = False
+        # 完全相同的持续报告（同一风险、同一摘要）不重置「我在这里」确认；
+        # 风险或摘要变化（新巡检结论）仍按旧语义复位，要求用户重新确认。
+        same_report = bool(old_risk and self.risk == old_risk
+                           and self.summary == old_summary)
+        self.acknowledged = old_ack if same_report else False
         if frame:
             self.frame_path = frame
         if state is not None:
@@ -870,17 +882,55 @@ class KitchenUI:
         self.reload_audit()
 
     def reload_audit(self) -> None:
-        """重读审计文件；若正在看某条旧记录则尽量保持选中，不因新事件跳走。"""
+        """增量刷新审计条目；若正在看某条旧记录则尽量保持选中，不因新事件跳走。
+
+        板端每 20s 巡检 + 每次事件都会写审计：旧实现每次 `_record_audit` 都
+        重读全量 audit.jsonl 并全量 verify 哈希链（几百到几千行反复 JSON 解析），
+        1.5h 后既拖 CPU 又造成 Python 内存碎片；这里按字节 offset 只解析新增行，
+        哈希链只在启动/进入「记录」页时全量复核。
+        """
         if not self.audit_path:
             self.audit_entries = []
             self.audit_chain = {"ok": True, "count": 0, "broken_at": None}
+            self._audit_cache_path = None
+            self._audit_offset = 0
+            self._audit_size = -1
+            self._audit_chain_verified = False
             self.audit_idx = 0
             return
         cur = self.audit_selected() if self.page == "audit" else None
         cur_hash = cur.get("hash") if isinstance(cur, dict) else None
-        entries = audit_mod.read_audit(self.audit_path)
-        self.audit_entries = entries[::-1]
-        self.audit_chain = audit_mod.verify_audit_chain(self.audit_path)
+        try:
+            st = Path(self.audit_path).stat()
+            size = int(st.st_size)
+        except OSError:
+            size = 0
+        same = (self._audit_cache_path == self.audit_path
+                and self._audit_offset <= size and size > 0)
+        if same and size == self._audit_size:
+            entries_new: list[dict] = []
+            self._audit_offset = size
+        elif same:
+            entries_new, new_off = audit_mod.read_audit_tail(
+                self.audit_path, self._audit_offset)
+            self._audit_offset = int(new_off)
+            self._audit_size = size
+        else:
+            entries = audit_mod.read_audit(self.audit_path)
+            self.audit_entries = entries[::-1]
+            self._audit_cache_path = self.audit_path
+            self._audit_offset = size
+            self._audit_size = size
+            self._audit_chain_verified = False
+            entries_new = []
+        if entries_new:
+            # audit_entries 最新在前：本轮新行按写盘顺序 prepend 后倒序
+            self.audit_entries = entries_new[::-1] + self.audit_entries
+        if self.page == "audit" or not self._audit_chain_verified:
+            self.audit_chain = audit_mod.verify_audit_chain(self.audit_path)
+            self._audit_chain_verified = True
+        elif isinstance(self.audit_chain, dict) and self.audit_chain.get("ok"):
+            self.audit_chain["count"] = len(self.audit_entries)
         if cur_hash:
             # 正在复盘页看某条旧记录：新事件到来时保持选中，不把用户跳走
             items = self.audit_filtered()
@@ -2336,6 +2386,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     ui.voice_out = _speak
     deferred_patrol_voice: list[str] = []
+    _gc_watch = {"ts": time.time()}
 
     def _flush_deferred_patrol_voice() -> None:
         """Omni/录音结束后补播后台巡检期间暂存的告警语音。"""
@@ -2422,11 +2473,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _set_power("active", reason)
 
     def _power_block_reason() -> str:
-        """只有在安全巡检 safe、无未确认告警、无交互/播报/做菜忙碌时才允许休眠。"""
-        if ui.risk != "safe":
-            return f"risk:{ui.risk}"
-        if ui.alert and not ui.acknowledged:
-            return "alert_pending"
+        """只拦「正在进行的交互」；环境风险/告警不再永久阻止熄屏。
+
+        持续风险（例如画面里一直有电线）由巡检后台继续盯着；告警/风险跃变
+        会通过 `_user_activity()` 唤醒屏幕并重置空闲计时，用户长时间不看屏时
+        允许按 idle 计时进入 dim/sleep，避免 20s 一轮的持续告警把屏锁死在
+        active 全帧率渲染（2026-12-24 板端 load 6.5–7.9 的根因之一）。
+        """
         if ui.omni_state:
             return "omni_active"
         if ui.voice_state:
@@ -2833,6 +2886,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # 巡检后台任务：VLM/MAP 判定可能 10–30s，绝不能阻塞 UI 主循环（否则启动即冻结实时预览）。
     patrol_job: dict = {"thread": None, "result": None, "error": None,
                         "alerts": [], "spawn_mode": mode}
+    # 跨轮告警边沿门：持续同一隐患只首轮响铃/TTS/推送（600s 后才提醒一次），
+    # 避免每轮巡检重复触发，导致日志膨胀、TTS 抢占、屏幕永不熄屏。
+    patrol_alert_gate: dict = {"repeat_sec": 600.0}
 
     def _start_omni_session(reason: str = "voice", text: str = "") -> bool:
         """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵」唤醒共用入口。"""
@@ -5409,9 +5465,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 risk = str(report.get("risk") or "unknown")
                 _prev_reported_risk = last_reported_risk["value"]
                 last_reported_risk["value"] = risk
-                # 安全告警/失败/unknown 必须唤醒屏幕；正常 safe 巡检在休眠中静默完成。
-                if job["alerts"] or risk in ("warn", "danger", "unknown"):
-                    _user_activity("patrol_alert" if job["alerts"] else "patrol_risk")
+                # 安全告警/风险跃变必须唤醒屏幕；正常 safe 巡检和「持续同一风险」
+                # 的后续轮次在休眠中静默完成（否则 screen 永远 active 全帧率渲染）。
+                risk_changed = risk != _prev_reported_risk
+                new_alert = bool(job["alerts"])
+                if new_alert or (risk in ("warn", "danger", "unknown")
+                                 and risk_changed):
+                    _user_activity("patrol_alert" if new_alert else "patrol_risk")
                 if job["alerts"]:
                     ui.alert_sink(job["alerts"][-1])
                 if ui.page == "patrol":
@@ -5509,6 +5569,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
                 def _defer_patrol_voice_if_busy(msg, _fn=_patrol_voice):
                     if ui.omni_state or ui.voice_state:
+                        if len(deferred_patrol_voice) >= 8:
+                            deferred_patrol_voice.pop(0)
                         deferred_patrol_voice.append(str(msg))
                         _append_ui_event(ui_log, "patrol_voice_deferred",
                                          text=str(msg)[:80])
@@ -5522,7 +5584,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     patrol_job["result"] = patrol(
                         cap, analyze_fn, _sinks, log_path=log_path,
                         targets=targets, state=_state, mode=_mode,
-                        local_probe_fn=local_probe_fn, prefilter=prefilter)
+                        local_probe_fn=local_probe_fn, prefilter=prefilter,
+                        alert_gate=patrol_alert_gate)
                 except Exception as e:  # noqa: BLE001 — 巡检异常不能打崩 UI/预览
                     patrol_job["error"] = f"{type(e).__name__}: {e}"
 
@@ -5962,6 +6025,14 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _set_power("active", reason)
         elif changed:
             _set_power(changed, "idle")
+        if time.time() - _gc_watch["ts"] >= 120.0:
+            # 板端长期运行：周期性回收 maix 图像/字节缓冲产生的循环引用，
+            # 抑制 Python RSS 缓慢爬升（只做低频 120s 一次，不影响交互）。
+            _gc_watch["ts"] = time.time()
+            try:
+                gc.collect()
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(0.05)
     _persist_continuity()
     if power_state != "active":
