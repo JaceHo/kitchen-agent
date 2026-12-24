@@ -924,8 +924,9 @@ class KitchenUI:
             self._audit_chain_verified = False
             entries_new = []
         if entries_new:
-            # audit_entries 最新在前：本轮新行按写盘顺序 prepend 后倒序
-            self.audit_entries = entries_new[::-1] + self.audit_entries
+            # audit_entries 最新在前：新行按写盘顺序 prepend 后倒序。
+            # 原地 slice 赋值避免每 20s 为 1900+ 条记录复制整个列表。
+            self.audit_entries[:0] = entries_new[::-1]
         if self.page == "audit" or not self._audit_chain_verified:
             self.audit_chain = audit_mod.verify_audit_chain(self.audit_path)
             self._audit_chain_verified = True
@@ -6031,6 +6032,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _gc_watch["ts"] = time.time()
             try:
                 gc.collect()
+                # glibc 不一定会把 Python 释放的小对象页还给系统；板端 447MB
+                # 内存紧，周期 trim 减少 RSS 爬升（macOS 测试环境无此符号，忽略）。
+                __import__("ctypes").CDLL("libc.so.6").malloc_trim(0)
             except Exception:  # noqa: BLE001
                 pass
         time.sleep(0.05)

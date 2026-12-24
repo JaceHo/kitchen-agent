@@ -643,11 +643,14 @@ def pcm_is_speech_like(pcm: bytes, *, noise_floor: float = 60.0,
     peak = max(levels)
     ordered = sorted(levels)
     median = ordered[len(ordered) // 2]
-    active_thr = max(160.0, floor0 * 1.6)
+    # 2026-12-24 真机采样：100ms/180 门仍让「I.」「The.」等单字噪声进入 ASR
+    # （16 分钟 13 次误识别，SenseVoice 周期尖峰 15–20%）。提高持续时间到 180ms
+    # 与对比度，同时保持正常说话音量可过（≈0.5s 连续能量抬起）。
+    active_thr = max(200.0, floor0 * 1.8)
     active_frames = sum(1 for r in levels if r >= active_thr)
     active_ms = active_frames * frame_ms
-    contrast_thr = max(180.0, floor0 * 2.2, median * 1.8)
-    has_speech = bool(peak >= contrast_thr and active_ms >= 100.0)
+    contrast_thr = max(240.0, floor0 * 2.4, median * 2.0)
+    has_speech = bool(peak >= contrast_thr and active_ms >= 180.0)
     return has_speech, float(peak), float(median), int(active_ms)
 
 # ---------------------------------------------------------------- 随口说（板载 ASR）
@@ -1194,12 +1197,21 @@ class RealtimeCamera:
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
                  warm_small_first: bool = False, eco_interval: float = 2.0,
-                 eco_frame_sleep: float = 0.8, _maix=None):
+                 eco_frame_sleep: float = 0.8, fps: int = 5, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)
         self.height = int(height)
         self.jpeg_quality = int(jpeg_quality)
+        # 相机传感器帧率：旧实现没传 fps，OS04D10 默认 30fps 持续触发 ISP，
+        # 即使 Python 侧 sleep 0.25s 读一帧，ISP_RUN_0 仍长期 26% CPU
+        # （2026-12-24 采样）。显式申请低 fps，让 sensor/ISP 在源头降频；
+        # 驱动不接受时 _open_cam 自动回退旧 3 参构造，不改变功能语义。
+        try:
+            env_fps = int(os.environ.get("KITCHEN_CAMERA_FPS", "") or 0)
+        except ValueError:
+            env_fps = 0
+        self.fps = max(1, int(env_fps or fps))
         self.warmup_sec = max(0.0, float(warmup_sec))
         self.save_interval = max(0.02, float(save_interval))
         # 读帧节流：640×480 RGB888 每读一帧都要走 ISP 拷贝/格式化，旧默认
@@ -1302,8 +1314,18 @@ class RealtimeCamera:
 
     def _open_cam(self, width: int | None = None, height: int | None = None):
         camera, image = self._modules()
-        return camera.Camera(int(width or self.width), int(height or self.height),
-                             image.Format.FMT_RGB888)
+        w = int(width or self.width)
+        h = int(height or self.height)
+        try:
+            return camera.Camera(w, h, image.Format.FMT_RGB888, fps=int(self.fps))
+        except TypeError:
+            # 老固件/测试 fake 的函数签名只接受 (w, h, format)
+            return camera.Camera(w, h, image.Format.FMT_RGB888)
+        except Exception as e:  # noqa: BLE001 — 驱动不支持低 fps 时退回默认帧率
+            try:
+                return camera.Camera(w, h, image.Format.FMT_RGB888)
+            except Exception:  # noqa: BLE001
+                raise e
 
     def _warm_small_camera(self) -> None:
         """ASR 常驻时先开一次 320×240 小口并关闭，之后 640×480 才能正常 VI init。"""

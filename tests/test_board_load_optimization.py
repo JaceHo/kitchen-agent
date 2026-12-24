@@ -185,3 +185,47 @@ def test_realtime_camera_defaults_throttle_isp_and_eco():
     assert cam.frame_sleep >= 0.25
     assert cam.eco_interval >= 1.5
     assert cam.eco_frame_sleep >= 0.6
+
+
+def test_realtime_camera_requests_low_fps_and_falls_back():
+    class _Cam:
+        def __init__(self, w, h, fmt, fps=None):
+            self.args = (w, h, fmt, fps)
+        def read(self, wait=True):
+            return self
+        def close(self):
+            pass
+    class _Mod:
+        class camera:
+            @staticmethod
+            def Camera(w, h, fmt, fps=None):
+                return _Cam(w, h, fmt, fps)
+        class image:
+            class Format:
+                FMT_RGB888 = "rgb"
+    mod = _Mod()
+    cam = board.RealtimeCamera(out_dir="/tmp", _maix=(mod.camera, mod.image), fps=4)
+    c = cam._open_cam()
+    assert c.args[3] == 4, c.args
+    # 只有 3 参的 fake/老固件必须自动退回
+    class _Old:
+        class camera:
+            @staticmethod
+            def Camera(w, h, fmt):
+                return _Cam(w, h, fmt)
+        image = _Mod.image
+    old = board.RealtimeCamera(out_dir="/tmp", _maix=(_Old.camera, _Old.image), fps=4)
+    assert old._open_cam().args[3] is None
+
+
+def test_pcm_speech_gate_rejects_short_transient():
+    # 20ms 短促噪声（<180ms 持续）即使峰值很高也不应触发 ASR
+    short = bytearray()
+    for _ in range(20):
+        short += b"\x00\x00"
+    for _ in range(6):
+        short += (3000).to_bytes(2, "little", signed=True) * 320
+    for _ in range(40):
+        short += b"\x00\x00"
+    ok, peak, _med, active = board.pcm_is_speech_like(bytes(short))
+    assert peak > 1000 and active < 180 and ok is False

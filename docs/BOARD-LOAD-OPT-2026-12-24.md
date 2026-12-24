@@ -37,3 +37,22 @@
 - `tests/test_board_load_optimization.py`：7 passed（边沿门、ack 保留、持续风险仍可休眠且告警/语音只一次、VAD 静音/稳态噪声/语音、watch loop 静音跳过 ASR、审计增量、相机默认节流）。
 - `tests/test_power_sleep.py tests/test_live_preview_camera.py tests/test_background_patrol.py tests/test_board_cpu_loop_fixes.py tests/test_board_ui.py tests/test_audit_review.py`：62 passed。
 - 待办：板端断电重启后 `PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply`，采集部署后 10–30min 的 `uptime`、App/SenseVoice/console CPU/RSS、`free`、`ui_events` power 事件与线程热点，验证巡检/实时预览/常驻语音/触摸/小灵唤醒无回归。真机数据未回填前不宣称 24h 长稳。
+
+## 第一轮真机验证（024934c，2026-12-24 10:04–10:24，16 分钟）
+
+部署健康检查全绿，但 **16 分钟采样显示第一轮优化仍不足**：
+
+- App CPU 仍 **55–80%**（avg 63%），`ISP_RUN_0` 仍稳定 **25.6–26.6%**；App RSS 从 **135.7MB 涨到 151.1MB**，`MemAvailable` 从 102MB 掉到 **43MB**；load ≈5.8；SenseVoice 仍周期 15–20% CPU；console CPU avg 6.2%（峰值 30%，部署时日报验图）。
+- 线程热点：`ISP_RUN_0` 26%、常驻相机 python 线程 13–18%、另一 python 线程随 ASR 尖峰 28–32%；`ui_events` 中 `voice_heard` 仍 13 条/16min（多为 `I./The./그./不.` 单字噪声），`voice_ignored_noise` 54 条。
+- 10:31 板子再次 SSH/8770 无响应（ping 通），说明 App 内存爬升 + 高 ISP/CPU 仍会拖死整机；必须继续从源头降相机帧率、收紧 VAD、让 glibc 归还内存。
+
+## 第二轮修复（本次）
+
+1. **相机传感器低帧率（根因 ISP 26%）**：旧代码只 sleep 节流 `read()`，但 `camera.Camera(w,h,fmt)` 没传 fps，OS04D10 以默认 30fps 持续跑，ISP 中断/拷贝不停。`RealtimeCamera` 新增 `fps=5`（可用 `KITCHEN_CAMERA_FPS` 覆盖），`_open_cam` 先 `camera.Camera(w,h,fmt,fps=5)`；驱动/旧 fake 不支持时自动回退 3 参构造，不改变巡检/预览/烹饪语义。
+2. **VAD 再收紧**：门从 ≥100ms/180 提升到 **≥180ms 持续 + 对比度 ≥240/2.4×噪声底/2×中位**，拒绝短促瞬态与单字噪声幻觉，正常语音（0.4s 3000 幅值）仍通过；`pcm_is_speech_like` 单测补短瞬态反例。
+3. **内存归还**：每 120s `gc.collect()` 后调用 glibc `malloc_trim(0)`（无符号环境忽略），减少 App RSS 爬升；`reload_audit` 新条目改原地 `[:0]` 插入，避免每 20s 复制 1900+ 条列表。
+4. 复核接口 `/api/audit` 本身返回正常：chain ok 1916、photos 1879/1879 ok；10:31 卡死发生在并发 audit/报告导出/SSH 校验压测时，低可用内存下不可并发跑重接口，后续 QA 默认串行、错峰。
+
+## 第二轮验证计划
+
+板端断电恢复后自动/手工 `PINECAM_SSH=root@192.168.31.186 ./scripts/deploy_zaoling.sh --apply`，采样 10–30min 的 uptime、App/SenseVoice/console CPU/RSS、free、线程热点与 `ui_events`；重点验收 `ISP_RUN_0` 是否随 fps=5 明显下降、MemAvailable 是否不再下滑、`voice_heard` 噪声是否明显减少，以及巡检/预览/常驻语音/触摸/小灵唤醒无回归。
