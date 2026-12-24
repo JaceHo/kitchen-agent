@@ -46,6 +46,15 @@ ACTIONS = {
 }
 
 
+def spoken_alert_text(event) -> str:
+    """给 TTS 的自然中文告警文案：不念 [kitchen] 调试前缀和“(高)”置信后缀。"""
+    hazard = str(getattr(event, "hazard", "") or "").strip() or "发现异常"
+    conf = str(getattr(event, "confidence", "") or "").strip()
+    if conf in ("未知", "unknown") or "判定失败" in hazard or "转人工" in hazard:
+        return f"巡检异常：{hazard}，请人工确认。"
+    return f"巡检提醒：{hazard}。"
+
+
 def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
     """按事件分数选择动作并执行；返回实际执行的动作列表。"""
     conf = str(getattr(event, "confidence", "") or "").strip().lower()
@@ -59,9 +68,12 @@ def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
         if fn is None:
             continue
         # 单个外设挂掉（TTS/推送服务抽风）不能中断处置链：跳过并留痕（探针 V1 修）
+        message = (spoken_alert_text(event) if name == "voice_callout"
+                   else f"[{getattr(event,'position','?')}] "
+                        f"{getattr(event,'hazard','')} "
+                        f"({getattr(event,'confidence','')})")
         try:
-            res = fn(f"[{getattr(event,'position','?')}] {getattr(event,'hazard','')} "
-                     f"({getattr(event,'confidence','')})")
+            res = fn(message)
         except Exception as e:
             print(f"[kitchen] 动作 {name} 执行失败：{type(e).__name__}: {e}",
                   file=sys.stderr)

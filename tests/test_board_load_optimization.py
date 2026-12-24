@@ -296,3 +296,25 @@ def test_transcribe_pcm_parses_list_response(monkeypatch):
     assert op.req.full_url.endswith("/asr_pcm")
     assert op.req.data == b"\1\0" * 3200
     assert op.req.headers.get("Content-type") == "application/octet-stream"
+
+
+def test_patrol_multi_target_same_hazard_alerts_once_with_spoken_chinese():
+    calls = []
+
+    def sink(name):
+        return lambda msg: calls.append((name, msg)) or True
+
+    sinks = {k: sink(k) for k in
+             ("screen_alert", "voice_callout", "manual_confirm", "push")}
+    gate = {"repeat_sec": 600.0}
+    targets = [
+        {"id": "stove", "label": "灶台"},
+        {"id": "sink", "label": "水槽"},
+        {"id": "person", "label": "人在场"},
+    ]
+    patrol_mod.patrol(lambda t: "/tmp/same.jpg", _hazard_verdict, sinks,
+                      targets=targets, alert_gate=gate)
+    voice = [m for n, m in calls if n == "voice_callout"]
+    assert len(voice) == 1, calls
+    assert "电线杂乱" in voice[0] and voice[0].startswith("巡检提醒"), voice
+    assert "kitchen" not in voice[0].lower() and "高" not in voice[0], voice

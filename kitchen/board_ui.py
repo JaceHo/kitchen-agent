@@ -5700,7 +5700,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ledger, source="patrol_alert", mode="patrol")
 
                 def _defer_patrol_voice_if_busy(msg, _fn=_patrol_voice):
-                    if ui.omni_state or ui.voice_state:
+                    # 正在念菜谱步骤/Omni 对话时，后台巡检告警先排队，别插进半句里。
+                    if (ui.omni_state or ui.voice_state
+                            or voice_playing["active"] or not voice_out_q.empty()):
                         if len(deferred_patrol_voice) >= 8:
                             deferred_patrol_voice.pop(0)
                         deferred_patrol_voice.append(str(msg))

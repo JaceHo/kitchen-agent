@@ -234,6 +234,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     ids: set[str] = set()
     verdict_cache: dict = {}
     local_cache: dict = {}
+    # 三个目标共用同一帧时 VLM 结论相同：同轮同一隐患只告警/播报一次。
+    round_alert_sigs: set = set()
     vlm_calls = 0
     local_probe_calls = 0
     local_probe_available = 0
@@ -376,7 +378,13 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                  str(top.get("confidence") or ""),
                  "unknown" if unknown else "abnormal") if _abnormal else ())
         if _alert_gate_allows(alert_gate, tid or label, _sig, ev.ts):
-            ev.actions = run(ev, sinks)
+            if _abnormal and _sig in round_alert_sigs:
+                ev.actions = []
+                ev.suppressed_round_repeat = True
+            else:
+                if _abnormal:
+                    round_alert_sigs.add(_sig)
+                ev.actions = run(ev, sinks)
         else:
             ev.actions = []
             ev.suppressed_repeat = True
