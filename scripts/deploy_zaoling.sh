@@ -255,6 +255,17 @@ if [ "$RESTART_APP" = 1 ]; then
       if [ -n \"\$OLD\" ]; then kill -9 \"\$OLD\" 2>/dev/null || true; sleep 2; fi
       sleep 3
     fi
+    PATCH_OUT=\$(python3 /maixapp/zaoling/scripts/patch_sensevoice_pcm.py 2>&1 || true)
+    echo \"\$PATCH_OUT\"
+    if echo \"\$PATCH_OUT\" | grep -q 'CHANGED=1'; then
+      echo 'SENSEVOICE_PATCH_APPLIED：重启 sensevoice 服务加载 /asr_pcm'
+      systemctl restart sensevoice.service
+      i=0
+      while [ \$i -lt 30 ]; do
+        if python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:12347/status", timeout=2).read()' >/dev/null 2>&1; then break; fi
+        i=\$((i+1)); sleep 0.5
+      done
+    fi
     systemctl restart launcher.service
     sleep 6
     for attempt in 1 2 3; do

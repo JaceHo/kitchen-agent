@@ -756,6 +756,7 @@ class BoardVoiceInput:
         self._reload_lock = threading.Lock()
         self._last_reload_attempt = 0.0
         self._reload_count = 0
+        self._pcm_endpoint: bool | None = None
         if preload:
             self.warmup_sync()
 
@@ -850,6 +851,23 @@ class BoardVoiceInput:
         return pcm
 
     # ------------------------------------------------------------ ASR 服务保活/自愈
+    def _transcribe_pcm(self, pcm: bytes) -> str:
+        """走 /asr_pcm 传原始 16k/16bit PCM，避开 maix.sensevoice 客户端把
+        56k 采样转 float list 再 json.dumps 的 ~0.3–0.6s CPU（板端 2026-12-24
+        实测 watch 线程 17% user CPU 的主要来源）。服务端旧版无此端点时由
+        transcribe 捕获 404 并自动回退 asr.refer。"""
+        req = urllib.request.Request(
+            self._asr_url + "/asr_pcm", data=pcm, method="POST",
+            headers={"Content-Type": "application/octet-stream"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=15.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw or "{}")
+        text = data.get("text", "")
+        if isinstance(text, list):
+            text = text[0] if text else ""
+        return str(text or "").strip()
+
     def _local_http(self, path: str, *, method: str = "GET",
                     body: bytes | None = None, timeout: float = 1.5) -> str:
         """访问本机 SenseVoice HTTP 服务（绕过代理；测试可 monkeypatch）。"""
@@ -938,6 +956,17 @@ class BoardVoiceInput:
                 raise RuntimeError(f"语音识别不可用：{self._error or '未加载'}")
             if self._sense_status() == "not_loaded":
                 self._reload_model_http()
+            if self._pcm_endpoint is not False:
+                try:
+                    out = self._transcribe_pcm(pcm)
+                    self._pcm_endpoint = True
+                    return out
+                except Exception as e:  # noqa: BLE001
+                    if getattr(e, "code", None) in (404, 405):
+                        # 旧版服务端：永久回退 maix.sensevoice 客户端
+                        self._pcm_endpoint = False
+                    else:
+                        raise
             try:
                 out = str(self._asr.refer(audio_data=pcm) or "").strip()
             except Exception as e:  # noqa: BLE001 — 尝试重载后重试一次

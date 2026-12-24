@@ -229,3 +229,57 @@ def test_pcm_speech_gate_rejects_short_transient():
         short += b"\x00\x00"
     ok, peak, _med, active = board.pcm_is_speech_like(bytes(short))
     assert peak > 1000 and active < 180 and ok is False
+
+
+def test_transcribe_prefers_raw_pcm_endpoint_and_falls_back(monkeypatch):
+    class _Asr:
+        def __init__(self):
+            self.refer_calls = 0
+        def refer(self, audio_data=None):
+            self.refer_calls += 1
+            return "旧接口"
+
+    v = board.BoardVoiceInput(preload=False)
+    v._asr = _Asr()
+    monkeypatch.setattr(v, "_sense_status", lambda: "loaded")
+    monkeypatch.setattr(v, "_transcribe_pcm", lambda pcm: "巡检模式")
+    assert v.transcribe(b"\0" * 3200) == "巡检模式"
+    assert v._pcm_endpoint is True
+    assert v._asr.refer_calls == 0
+
+    class _Http404(Exception):
+        code = 404
+
+    v2 = board.BoardVoiceInput(preload=False)
+    v2._asr = _Asr()
+    monkeypatch.setattr(v2, "_sense_status", lambda: "loaded")
+    def _missing(_pcm):
+        raise _Http404("no endpoint")
+    monkeypatch.setattr(v2, "_transcribe_pcm", _missing)
+    assert v2.transcribe(b"\0" * 3200) == "旧接口"
+    assert v2._pcm_endpoint is False
+    assert v2._asr.refer_calls == 1
+
+
+def test_transcribe_pcm_parses_list_response(monkeypatch):
+    class _Resp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            return b'{"text": ["\\u5c0f\\u7075"]}'
+    class _Opener:
+        def __init__(self):
+            self.req = None
+        def open(self, req, timeout=None):
+            self.req = req
+            return _Resp()
+    op = _Opener()
+    monkeypatch.setattr(board.urllib.request, "build_opener", lambda *_a: op)
+    v = board.BoardVoiceInput(preload=False)
+    v._asr = object()
+    assert v._transcribe_pcm(b"\1\0" * 3200) == "小灵"
+    assert op.req.full_url.endswith("/asr_pcm")
+    assert op.req.data == b"\1\0" * 3200
+    assert op.req.headers.get("Content-type") == "application/octet-stream"
