@@ -35,3 +35,12 @@ def test_explicit_family_profile_commands_still_work():
     }
     for t, want in cases.items():
         assert dd.classify_diet_intent(t) == want, (t, dd.classify_diet_intent(t))
+
+
+def test_watch_backoff_step_keeps_short_commands_fast():
+    from kitchen import board
+    assert board.watch_backoff_step(1.75, "巡检模式") == 1.75
+    assert board.watch_backoff_step(1.75, "烹饪模式") == 1.75
+    assert board.watch_backoff_step(1.75, "小灵，帮我看看微波炉加热要多久") > 1.75
+    assert board.watch_backoff_step(1.75, "") > 1.75
+    assert board.watch_backoff_step(1.75, "x" * 30) <= 3.5

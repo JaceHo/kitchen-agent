@@ -673,6 +673,23 @@ def pcm_is_speech_like(pcm: bytes, *, noise_floor: float = 60.0,
     return has_speech, float(peak), float(median), int(active_ms)
 
 # ---------------------------------------------------------------- 随口说（板载 ASR）
+def watch_backoff_step(step: float, text: str) -> float:
+    """常驻监听下一轮间隔：短口令/唤醒词保持快节奏，长句/空识别退避。
+
+    2026-12-24 实机：厨房旁边电视/闲聊连续被 SenseVoice 转写时，每 1.75s 一次
+    ASR 让 App 常驻线程 + SenseVoice 服务合计约 28% CPU。长句或空识别后退避到
+    1.6×（上限 3.5s），静音窗口立即恢复快节奏，短模式口令/「小灵」仍及时响应。
+    """
+    try:
+        fast = max(0.05, float(step))
+    except (TypeError, ValueError):
+        fast = 1.75
+    raw = str(text or "").strip()
+    if not raw or len(raw) >= 8:
+        return max(fast, min(3.5, fast * 1.6))
+    return fast
+
+
 class BoardVoiceInput:
     """松果CAM 板载「随口说」+ v2a 模式切换监听：SenseVoice 本地识别（不上云）。
 
@@ -1027,9 +1044,15 @@ class BoardVoiceInput:
         return False
 
     def _watch_loop(self, on_text: Callable[[str], None], step: float) -> None:
-        """重叠窗口识别线程：每 step 秒取最后 window 做一次本地 ASR。"""
+        """重叠窗口识别线程：动态间隔取最后 window 做本地 ASR。
+
+        连续长句/空识别后退避，静音窗口恢复 `step`；重叠窗口仍保证短口令
+        不会落在两轮之间被切掉。
+        """
         last_text = ""
         last_ts = 0.0
+        fast_step = max(0.05, float(step))
+        cur_step = fast_step
         while not self._watch_stop.is_set():
             if self._watch_pause.is_set():
                 time.sleep(0.05)
@@ -1046,7 +1069,8 @@ class BoardVoiceInput:
             # 静音/环境噪声不跑 ASR（否则 SenseVoice 每 1.75s 空转，且吐出
             # 「I.」「我.」等幻觉把内存和日志拖大）；有语音能量才识别。
             if not self._watch_speech_gate(pcm):
-                wait = max(0.05, step - (time.time() - t0))
+                cur_step = fast_step
+                wait = max(0.05, fast_step - (time.time() - t0))
                 time.sleep(wait)
                 continue
             try:
@@ -1063,14 +1087,15 @@ class BoardVoiceInput:
                 now = time.time()
                 # 重叠窗口会重复同一句：同文本短时间去重；用户重复同一口令也不影响
                 # （页面已经切过去，重复同目标本就不需要再动作）。
-                if not (txt == last_text and now - last_ts < max(2.5, step * 1.4)):
+                if not (txt == last_text and now - last_ts < max(2.5, fast_step * 1.4)):
                     last_text, last_ts = txt, now
                     try:
                         on_text(txt)
                     except Exception as e:  # noqa: BLE001 — 回调异常不能杀监听
                         print(f"[kitchen] 语音回调失败：{type(e).__name__}: {e}",
                               file=sys.stderr)
-            wait = max(0.05, step - (time.time() - t0))
+            cur_step = watch_backoff_step(fast_step, txt if isinstance(txt, str) else "")
+            wait = max(0.05, cur_step - (time.time() - t0))
             time.sleep(wait)
 
     def pause_watch(self) -> None:

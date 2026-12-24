@@ -241,8 +241,20 @@ else:
 PY"
 
 if [ "$RESTART_APP" = 1 ]; then
-  echo "-- 5/6 重启 launcher 并拉起新版前屏 App"
+  echo "-- 5/6 重启 launcher 并拉起新版前屏 App（优雅停旧→等 AX 资源释放→等预览/语音就绪）"
   ssh "${SSH_OPTS[@]}" "$HOST" "set -e
+    systemctl stop '${WATCHDOG_SERVICE}' 2>/dev/null || true
+    OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
+    if [ -n \"\$OLD\" ]; then
+      kill -TERM \"\$OLD\" 2>/dev/null || true
+      for i in \$(seq 1 10); do
+        if ! pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' >/dev/null 2>&1; then break; fi
+        sleep 1
+      done
+      OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
+      if [ -n \"\$OLD\" ]; then kill -9 \"\$OLD\" 2>/dev/null || true; sleep 2; fi
+      sleep 3
+    fi
     systemctl restart launcher.service
     sleep 6
     for attempt in 1 2 3; do
@@ -264,13 +276,23 @@ PY
       sleep 5
     done
     PID=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
-    if [ -n \"\$PID\" ]; then
-      echo \"APP_RUNNING pid=\$PID cwd=\$(readlink /proc/\$PID/cwd)\"
-    else
-      echo 'APP_NOT_RUNNING'
+    if [ -z \"\$PID\" ]; then echo 'APP_NOT_RUNNING'; exit 1; fi
+    echo \"APP_RUNNING pid=\$PID cwd=\$(readlink /proc/\$PID/cwd)\"
+    READY=0
+    for i in \$(seq 1 60); do
+      if grep -aq '首帧预览已就绪' /maixapp/tmp/last_run.log 2>/dev/null && \
+         grep -aq '常驻模式语音监听 已启动' /maixapp/tmp/last_run.log 2>/dev/null; then
+        READY=1; break
+      fi
+      sleep 1
+    done
+    if [ \"\$READY\" != 1 ]; then
+      echo 'APP_NOT_READY：首帧预览/常驻语音未就绪，部署判失败（不是成功）'
+      tail -n 30 /maixapp/tmp/last_run.log 2>/dev/null || true
+      exit 1
     fi
+    echo \"APP_READY preview=ok voice_watch=ok\"
     systemctl is-active launcher.service"
-
   echo "-- 5b/6 安装/刷新并启动 App 看门狗（${WATCHDOG_SERVICE}）"
   ssh "${SSH_OPTS[@]}" "$HOST" "set -e
     cat > /etc/systemd/system/${WATCHDOG_SERVICE} <<'UNIT'
