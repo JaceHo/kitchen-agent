@@ -966,7 +966,9 @@ class BoardVoiceInput:
                         # 旧版服务端：永久回退 maix.sensevoice 客户端
                         self._pcm_endpoint = False
                     else:
-                        raise
+                        # 服务端 5xx/超时：落回旧 refer 路径，保留原有
+                        # 「空串 + /status 确认未加载 → 自动重载重试」恢复语义。
+                        self._error = f"{type(e).__name__}: {e}"
             try:
                 out = str(self._asr.refer(audio_data=pcm) or "").strip()
             except Exception as e:  # noqa: BLE001 — 尝试重载后重试一次

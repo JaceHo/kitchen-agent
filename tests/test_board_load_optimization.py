@@ -260,6 +260,19 @@ def test_transcribe_prefers_raw_pcm_endpoint_and_falls_back(monkeypatch):
     assert v2._pcm_endpoint is False
     assert v2._asr.refer_calls == 1
 
+    class _Http503(Exception):
+        code = 503
+
+    v3 = board.BoardVoiceInput(preload=False)
+    v3._asr = _Asr()
+    monkeypatch.setattr(v3, "_sense_status", lambda: "loaded")
+    def _unloaded(_pcm):
+        raise _Http503("model not loaded")
+    monkeypatch.setattr(v3, "_transcribe_pcm", _unloaded)
+    assert v3.transcribe(b"\0" * 3200) == "旧接口"
+    assert v3._asr.refer_calls == 1
+    assert v3._pcm_endpoint is None
+
 
 def test_transcribe_pcm_parses_list_response(monkeypatch):
     class _Resp:
