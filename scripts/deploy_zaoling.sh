@@ -244,17 +244,24 @@ if [ "$RESTART_APP" = 1 ]; then
   echo "-- 5/6 重启 launcher 并拉起新版前屏 App（优雅停旧→等 AX 资源释放→等预览/语音就绪）"
   ssh "${SSH_OPTS[@]}" "$HOST" "set -e
     systemctl stop '${WATCHDOG_SERVICE}' 2>/dev/null || true
-    OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
-    if [ -n \"\$OLD\" ]; then
-      kill -TERM \"\$OLD\" 2>/dev/null || true
+    OLDS=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' || true)
+    if [ -n \"\$OLDS\" ]; then
+      # 只等待「旧 PID」退出：launcher 会在 App 正常退出后自动再拉起一个新
+      # PID，旧实现用 pgrep 判存活会把新 App 误判成旧 App 未退出并 kill -9。
+      kill -TERM \$OLDS 2>/dev/null || true
+      ALIVE=\"\$OLDS\"
       for i in \$(seq 1 20); do
-        if ! pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' >/dev/null 2>&1; then break; fi
+        ALIVE=''
+        for p in \$OLDS; do
+          if kill -0 \"\$p\" 2>/dev/null; then ALIVE=\"\$ALIVE \$p\"; fi
+        done
+        ALIVE=\$(echo \$ALIVE)
+        if [ -z \"\$ALIVE\" ]; then break; fi
         sleep 1
       done
-      OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
-      if [ -n \"\$OLD\" ]; then
+      if [ -n \"\$ALIVE\" ]; then
         echo 'APP_STOP_TIMEOUT：SIGTERM 20s 未退出，强制结束并等待设备释放'
-        kill -9 \"\$OLD\" 2>/dev/null || true; sleep 5
+        kill -9 \$ALIVE 2>/dev/null || true; sleep 5
       fi
       sleep 2
     fi
