@@ -1197,7 +1197,7 @@ class RealtimeCamera:
                  capture_timeout: float = 8.0, out_dir: str | Path | None = None,
                  should_run: Callable[[], bool] | None = None, preopen: bool = False,
                  warm_small_first: bool = False, eco_interval: float = 2.0,
-                 eco_frame_sleep: float = 0.8, fps: int = 5, _maix=None):
+                 eco_frame_sleep: float = 1.6, fps: int = 5, _maix=None):
         self.preopen = bool(preopen)
         self.warm_small_first = bool(warm_small_first)
         self.width = int(width)

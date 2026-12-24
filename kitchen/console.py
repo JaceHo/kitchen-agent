@@ -137,9 +137,47 @@ def _read_json(path: Path) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
+def _read_jsonl_tail(path: Path, limit: int) -> list[dict]:
+    """从文件尾部倒读最后 limit 条 dict，避免看板每次轮询解析整份 ui_events/审计。"""
+    out_rev: list[dict] = []
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            buf = b""
+            while pos > 0 and len(out_rev) < limit:
+                step = min(65536, pos)
+                pos -= step
+                f.seek(pos)
+                chunk = f.read(step) + buf
+                lines = chunk.split(b"\n")
+                if pos > 0:
+                    buf = lines[0]
+                    lines = lines[1:]
+                else:
+                    buf = b""
+                for bline in reversed(lines):
+                    line = bline.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line.decode("utf-8", "replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict):
+                        out_rev.append(obj)
+                        if len(out_rev) >= limit:
+                            break
+    except OSError:
+        return []
+    return list(reversed(out_rev[:limit]))
+
+
 def _read_jsonl(path: Path, limit: int = 0) -> list[dict]:
     if not path.is_file():
         return []
+    if limit and limit > 0:
+        return _read_jsonl_tail(path, int(limit))
     out: list[dict] = []
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
@@ -155,7 +193,7 @@ def _read_jsonl(path: Path, limit: int = 0) -> list[dict]:
                     out.append(obj)
     except OSError:
         return []
-    return out[-limit:] if limit and limit > 0 else out
+    return out
 
 
 def _load_recipes_raw(path: Path) -> list[dict]:
@@ -479,6 +517,8 @@ class ConsoleApp:
         self._photo_inbox_lock = threading.Lock()
         self._pantry_lock = threading.Lock()
         self._review_lock = threading.Lock()
+        self._audit_cache: dict = {"key": None, "entries": []}
+        self._chain_cache: dict = {"key": None, "result": None}
         self.simulator = Simulator(self)
 
     @property
@@ -556,10 +596,43 @@ class ConsoleApp:
         return None
 
     def _audit_entries(self) -> list[dict]:
+        path = self.audit_path()
         try:
-            return audit_mod.read_audit(self.audit_path())
+            st = path.stat()
+            key = (str(path), int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            key = None
+        with self._lock:
+            if key is not None and self._audit_cache.get("key") == key:
+                return self._audit_cache.get("entries") or []
+        try:
+            entries = audit_mod.read_audit(path)
         except Exception:  # noqa: BLE001 — 坏行/权限不崩管理台
-            return _read_jsonl(self.audit_path())
+            entries = _read_jsonl(path)
+        if key is not None:
+            with self._lock:
+                self._audit_cache = {"key": key, "entries": entries}
+        return entries
+
+    def _audit_chain_cached(self, audit_file: str | Path | None = None) -> dict:
+        path = Path(audit_file) if audit_file else self.audit_path()
+        try:
+            st = path.stat()
+            key = (str(path), int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            key = None
+        with self._lock:
+            if key is not None and self._chain_cache.get("key") == key:
+                return dict(self._chain_cache.get("result") or {})
+        try:
+            result = audit_mod.verify_audit_chain(path)
+        except Exception:  # noqa: BLE001
+            result = {"ok": False, "count": len(self._audit_entries()), "broken_at": None,
+                      "reason": "审计链校验不可用"}
+        if key is not None:
+            with self._lock:
+                self._chain_cache = {"key": key, "result": result}
+        return dict(result)
 
     def _diet_entries(self) -> list[dict]:
         return _read_jsonl(self.diet_log_path())
@@ -826,11 +899,7 @@ class ConsoleApp:
         """记录与报告：审计证据时间线 + 完整性校验 + 巡检/烹饪截图 + 复核标记。"""
         entries = self._audit_entries()
         audit_file = self.audit_path()
-        try:
-            chain = audit_mod.verify_audit_chain(audit_file)
-        except Exception:  # noqa: BLE001
-            chain = {"ok": False, "count": len(entries), "broken_at": None,
-                     "reason": "审计链校验不可用"}
+        chain = self._audit_chain_cached(audit_file)
         try:
             photos = audit_mod.verify_photos(audit_file, entries)
         except Exception:  # noqa: BLE001
@@ -1136,11 +1205,7 @@ class ConsoleApp:
                     dishes.append(dish)
         skip_pct = (round(100.0 * prefilter_skipped / prefilter_total, 1)
                     if prefilter_total > 0 else 0.0)
-        try:
-            chain = audit_mod.verify_audit_chain(self.audit_path())
-        except Exception:  # noqa: BLE001
-            chain = {"ok": False, "count": len(entries), "broken_at": None,
-                     "reason": "审计链校验不可用"}
+        chain = self._audit_chain_cached(self.audit_path())
         recent_entries = entries[-12:]
         recent_start = len(entries) - len(recent_entries) + 1
         try:

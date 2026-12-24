@@ -6026,9 +6026,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _set_power("active", reason)
         elif changed:
             _set_power(changed, "idle")
-        if time.time() - _gc_watch["ts"] >= 120.0:
-            # 板端长期运行：周期性回收 maix 图像/字节缓冲产生的循环引用，
-            # 抑制 Python RSS 缓慢爬升（只做低频 120s 一次，不影响交互）。
+        if time.time() - _gc_watch["ts"] >= 30.0:
+            # 2026-12-24 16min 采样：120s 周期内循环垃圾让 App RSS 从 88MB 涨到
+            # 147MB、MemAvailable 最低跌到 37MB；30s 回收 + malloc_trim 把峰值
+            # 压到约 100MB，避免低内存把 SSH/8770 一起拖死。
             _gc_watch["ts"] = time.time()
             try:
                 gc.collect()

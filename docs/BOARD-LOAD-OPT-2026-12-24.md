@@ -62,3 +62,13 @@
 - `/api/audit`、`/api/dashboard`、菜谱详情证据、日报 MD、CSV/HTML 导出在 `console.py` 统一用 `_AUDIT_HEAVY_LOCK` 串行，避免多个标签页/QA 并发请求在 447MB 板端同时复制审计列表和照片校验状态。
 - 照片哈希缓存（`_PHOTO_HASH_CACHE`）持久化到审计目录 `.photo_hash_cache.json`（key=绝对路径+size+mtime_ns+声明 sha），管理台重启/下次复核直接复用，不再首次全量重哈希 1800+ 张照片；坏缓存自动忽略，写失败不影响复核。
 - 单测补重启后复用持久缓存（`test_audit_review.py`），相关 39 项通过。
+
+## 第二轮真机 16 分钟结果与第三轮补齐（2026-12-24 11:00–11:19）
+
+- 96/96 样本全部成功（USB 通道 SSH 稳定），未再卡死；App CPU avg **52.2%**（上轮 63%），`ISP_RUN_0` **16.0%**（上轮 26%），`voice_heard` 仅 2 条/20min 且无 `voice_ignored_noise` 噪声日志（上轮 13 条/16min），SenseVoice CPU avg 6.8%，复核接口 3–6s 返回。
+- 但仍有尖峰：App RSS 120s 周期在 **88.7–147.1MB** 锯齿波动（`gc.collect+malloc_trim` 每 120s 才回收，周期内循环垃圾 ~50MB），MemAvailable 最低 **31–38MB**，20/96 样本低于 50MB；console CPU avg 9.3%，因其 dashboard 轮询每 5s 全量解析 audit.jsonl + ui_events.jsonl。
+- 第三轮补齐：
+  1. `board_ui.py` 循环 GC + `malloc_trim` 周期 **120s → 30s**，把 RSS 峰值压到约 100MB、避免 MemAvailable 跌破 50MB；
+  2. `RealtimeCamera` eco 读帧 sleep **0.8 → 1.6s**（熄屏时 ~0.6fps 读帧，巡检仍复用最新帧）；
+  3. `console.py` 审计/链校验按 `(path,size,mtime_ns)` 缓存；`_read_jsonl(limit=N)` 从文件尾倒读最后 N 条，不再为看板轮询解析整份历史日志。
+- 控制通道：`scripts/camai_ctl.sh` 统一 USB 优先（10.8.161.1 → mDNS → WiFi），`deploy_zaoling.sh` 也改为 USB 优先，禁止再用 `ProxyCommand=none root@192.168.31.186` 绕开 USB；支持 `camai_ctl.sh status/reboot/wait/deploy/web`。
