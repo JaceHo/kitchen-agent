@@ -45,7 +45,7 @@ for arg in "$@"; do
   esac
 done
 
-SSH_OPTS=(-o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
+SSH_OPTS=(-o ConnectTimeout="${DEPLOY_SSH_CONNECT_TIMEOUT:-8}" -o StrictHostKeyChecking=accept-new)
 HOST=""
 if [ -n "${PINECAM_SSH:-}" ]; then
   HOST="${PINECAM_SSH}"
