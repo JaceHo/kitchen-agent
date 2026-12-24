@@ -263,7 +263,13 @@ def _run(args) -> int:
     exit_event = threading.Event()
 
     def _on_exit_signal(signum, frame):  # noqa: ANN001, ARG001
+        if exit_event.is_set():
+            return
         exit_event.set()
+        # 只设标志时，若主线程正卡在巡检 HTTP/相机调用里要等超时才退出，
+        # 部署脚本等到超时会 kill -9 导致 AX_POOL 泄漏。抛 SystemExit
+        # 立即中断阻塞调用并沿栈执行 finally 释放相机/语音资源。
+        raise SystemExit(0)
 
     for _sig in (signal.SIGTERM, signal.SIGINT):
         try:
