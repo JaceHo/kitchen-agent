@@ -46,7 +46,7 @@ for arg in "$@"; do
 done
 
 SSH_OPTS=(-o ConnectTimeout="${DEPLOY_SSH_CONNECT_TIMEOUT:-8}" -o StrictHostKeyChecking=accept-new
-          -o ProxyCommand=none -o HostKeyAlias=camai -i "${HOME}/.ssh/id_ed25519")
+          -o ProxyCommand=none -o HostKeyAlias=camai -i "${HOME:-/root}/.ssh/id_ed25519")
 HOST=""
 if [ -n "${PINECAM_SSH:-}" ]; then
   HOST="${PINECAM_SSH}"
@@ -247,13 +247,16 @@ if [ "$RESTART_APP" = 1 ]; then
     OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
     if [ -n \"\$OLD\" ]; then
       kill -TERM \"\$OLD\" 2>/dev/null || true
-      for i in \$(seq 1 10); do
+      for i in \$(seq 1 20); do
         if ! pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' >/dev/null 2>&1; then break; fi
         sleep 1
       done
       OLD=\$(pgrep -f '^python3 /maixapp/apps/kitchen_agent/main.py' | head -1 || true)
-      if [ -n \"\$OLD\" ]; then kill -9 \"\$OLD\" 2>/dev/null || true; sleep 2; fi
-      sleep 3
+      if [ -n \"\$OLD\" ]; then
+        echo 'APP_STOP_TIMEOUT：SIGTERM 20s 未退出，强制结束并等待设备释放'
+        kill -9 \"\$OLD\" 2>/dev/null || true; sleep 5
+      fi
+      sleep 2
     fi
     PATCH_OUT=\$(python3 /maixapp/zaoling/scripts/patch_sensevoice_pcm.py 2>&1 || true)
     echo \"\$PATCH_OUT\"
@@ -266,6 +269,7 @@ if [ "$RESTART_APP" = 1 ]; then
         i=\$((i+1)); sleep 0.5
       done
     fi
+    : > /maixapp/tmp/last_run.log 2>/dev/null || true
     systemctl restart launcher.service
     sleep 6
     for attempt in 1 2 3; do
@@ -300,6 +304,9 @@ PY
     if [ \"\$READY\" != 1 ]; then
       echo 'APP_NOT_READY：首帧预览/常驻语音未就绪，部署判失败（不是成功）'
       tail -n 30 /maixapp/tmp/last_run.log 2>/dev/null || true
+      if grep -aq 'AX_POOL_CreatePool failed' /maixapp/tmp/last_run.log 2>/dev/null; then
+        echo 'AX_POOL_EXHAUSTED：板端媒体内存池异常，需要断电/重启一次释放后再部署'
+      fi
       exit 1
     fi
     echo \"APP_READY preview=ok voice_watch=ok\"

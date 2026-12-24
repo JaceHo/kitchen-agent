@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import json
 import math
@@ -517,8 +518,17 @@ class ConsoleApp:
         self._photo_inbox_lock = threading.Lock()
         self._pantry_lock = threading.Lock()
         self._review_lock = threading.Lock()
-        self._audit_cache: dict = {"key": None, "entries": []}
-        self._chain_cache: dict = {"key": None, "result": None}
+        self._audit_cache: dict = {"key": None, "identity": None, "offset": 0,
+                                  "prefix_sha": "", "entries": [], "history_id": 0}
+        self._audit_history_seq = 0
+        self._csv_row_cache: dict = {"history_id": 0, "rows": []}
+        self._csv_diet_cache: dict = {"key": None, "lines": []}
+        self._chain_cache: dict = {"key": None, "identity": None, "offset": 0,
+                                  "prefix_sha": "", "count": 0, "prev_hash": "",
+                                  "result": None}
+        self._photo_verify_cache: dict = {"key": None, "result": None}
+        self._csv_cache: dict = {"key": None, "text": ""}
+        self._html_cache: dict = {"key": None, "limit": None, "text": ""}
         self.simulator = Simulator(self)
 
     @property
@@ -595,44 +605,252 @@ class ConsoleApp:
                 return obj
         return None
 
-    def _audit_entries(self) -> list[dict]:
-        path = self.audit_path()
+    @staticmethod
+    def _audit_stat(path: Path):
+        """返回 (cache_key, identity, size)；不存在时 (None, None, 0)。"""
         try:
             st = path.stat()
-            key = (str(path), int(st.st_size), int(st.st_mtime_ns))
         except OSError:
-            key = None
+            return None, None, 0
+        identity = (str(path), int(st.st_dev), int(st.st_ino))
+        key = identity + (int(st.st_size), int(st.st_mtime_ns))
+        return key, identity, int(st.st_size)
+
+    def _audit_entries(self) -> list[dict]:
+        """读取审计记录：文件追加时只解析新增尾部，并校验旧前缀未被改写。
+
+        巡检每 20s 追加一条，旧实现每次缓存失效都全量重读+JSON 解析 2000+
+        行（板端约 0.8s）；这里按 inode + 偏移增量读取，并用前缀 SHA-256 防止
+        原地篡改旧记录后仍复用旧结果。
+        """
+        path = self.audit_path()
+        key, identity, size = self._audit_stat(path)
         with self._lock:
-            if key is not None and self._audit_cache.get("key") == key:
-                return self._audit_cache.get("entries") or []
+            c = self._audit_cache
+            if key is not None and c.get("key") == key:
+                return c.get("entries") or []
+            identity_same = (identity is not None
+                             and c.get("identity") == identity)
+            offset = int(c.get("offset") or 0)
+            prev_entries = c.get("entries") or []
+            prev_sha = str(c.get("prefix_sha") or "")
+            can_incremental = (identity_same and offset > 0
+                               and size >= offset and bool(prev_sha))
+        raw = None
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raw = None
+        if raw is not None and can_incremental:
+            prefix_ok = hashlib.sha256(raw[:offset]).hexdigest() == prev_sha
+            if prefix_ok:
+                entries = list(prev_entries)
+                tail = raw[offset:]
+                if tail:
+                    for bline in tail.splitlines():
+                        if not bline.strip():
+                            continue
+                        try:
+                            obj = json.loads(bline.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            continue
+                        if isinstance(obj, dict):
+                            entries.append(obj)
+                if key is not None:
+                    with self._lock:
+                        # 读文件期间若又追加了，下一次请求会按新 size 再增量。
+                        # history_id 在「旧前缀未变、仅追加」时保持不变，供
+                        # CSV 行缓存复用旧行；全量重读/篡改/截断则换新 id。
+                        hist = int(c.get("history_id") or 0) or self._next_audit_history_id()
+                        self._audit_cache = {
+                            "key": key, "identity": identity, "offset": len(raw),
+                            "prefix_sha": hashlib.sha256(raw).hexdigest(),
+                            "entries": entries, "history_id": hist,
+                        }
+                return entries
         try:
             entries = audit_mod.read_audit(path)
         except Exception:  # noqa: BLE001 — 坏行/权限不崩管理台
             entries = _read_jsonl(path)
         if key is not None:
-            with self._lock:
-                self._audit_cache = {"key": key, "entries": entries}
+            try:
+                if raw is None:
+                    raw = path.read_bytes()
+            except OSError:
+                raw = None
+            # 读取期间文件可能已变化：只有 size 与 raw 对齐才缓存，避免下次
+            # 增量读取从错误偏移开始。
+            if raw is not None and len(raw) == size:
+                with self._lock:
+                    self._audit_cache = {
+                        "key": key, "identity": identity, "offset": size,
+                        "prefix_sha": hashlib.sha256(raw).hexdigest(),
+                        "entries": entries,
+                        "history_id": self._next_audit_history_id(),
+                    }
         return entries
 
-    def _audit_chain_cached(self, audit_file: str | Path | None = None) -> dict:
-        path = Path(audit_file) if audit_file else self.audit_path()
-        try:
-            st = path.stat()
-            key = (str(path), int(st.st_size), int(st.st_mtime_ns))
-        except OSError:
-            key = None
+    def _next_audit_history_id(self) -> int:
         with self._lock:
-            if key is not None and self._chain_cache.get("key") == key:
-                return dict(self._chain_cache.get("result") or {})
+            self._audit_history_seq = int(self._audit_history_seq) + 1
+            return self._audit_history_seq
+
+    def _verify_chain_incremental(self, raw: bytes, prev_hash: str,
+                                  old_count: int) -> tuple[dict, str, int]:
+        """从已校验的前缀之后继续校验哈希链（与 verify_audit_chain 语义一致）。"""
+        events: list[tuple[int, dict]] = []
+        count = old_count
+        for bline in raw.splitlines():
+            if not bline.strip():
+                continue
+            count += 1
+            try:
+                obj = json.loads(bline.decode("utf-8"))
+            except UnicodeDecodeError:
+                return ({"ok": False, "count": count - 1, "broken_at": count,
+                         "reason": "bad_utf8"}, prev_hash, old_count)
+            except json.JSONDecodeError:
+                return ({"ok": False, "count": count - 1, "broken_at": count,
+                         "reason": "bad_json"}, prev_hash, old_count)
+            if not isinstance(obj, dict):
+                return ({"ok": False, "count": count - 1, "broken_at": count,
+                         "reason": "bad_entry"}, prev_hash, old_count)
+            events.append((count, obj))
+        prev = prev_hash
+        for line_no, e in events:
+            claimed = e.get("hash", "")
+            expect = hashlib.sha256(
+                (prev + audit_mod._canonical(e)).encode("utf-8")).hexdigest()
+            if not isinstance(claimed, str) or claimed != expect or e.get("prev_hash", "") != prev:
+                return ({"ok": False, "count": old_count + len(events),
+                         "broken_at": line_no, "reason": "hash_mismatch"},
+                        prev, old_count)
+            prev = claimed
+        return ({"ok": True, "count": old_count + len(events),
+                 "broken_at": None, "reason": ""}, prev, old_count + len(events))
+
+    def _audit_chain_cached(self, audit_file: str | Path | None = None) -> dict:
+        """哈希链复核缓存：追加后只校验新增行，旧记录未变不再重算全链。
+
+        旧实现巡检每追加一条就重读+重解析+重哈希 2000+ 条（板端约 1.5s），
+        直接拖慢复核/日报/导出接口；合并前缀 SHA-256 后仍能发现旧记录被改。
+        """
+        path = Path(audit_file) if audit_file else self.audit_path()
+        key, identity, size = self._audit_stat(path)
+        with self._lock:
+            c = self._chain_cache
+            if key is not None and c.get("key") == key:
+                return dict(c.get("result") or {})
+            identity_same = (identity is not None
+                             and c.get("identity") == identity)
+            offset = int(c.get("offset") or 0)
+            prev_sha = str(c.get("prefix_sha") or "")
+            prev_result = c.get("result")
+            can_incremental = (identity_same and offset > 0
+                               and size >= offset and bool(prev_sha)
+                               and isinstance(prev_result, dict)
+                               and bool(prev_result.get("ok")))
+            prev_hash = str(c.get("prev_hash") or "")
+            prev_count = int(c.get("count") or 0)
+        raw = None
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raw = None
+        if raw is not None and can_incremental:
+            if hashlib.sha256(raw[:offset]).hexdigest() == prev_sha:
+                result, new_prev, new_count = self._verify_chain_incremental(
+                    raw[offset:], prev_hash, prev_count)
+                if result.get("ok"):
+                    if key is not None:
+                        with self._lock:
+                            self._chain_cache = {
+                                "key": key, "identity": identity, "offset": len(raw),
+                                "prefix_sha": hashlib.sha256(raw).hexdigest(),
+                                "count": new_count, "prev_hash": new_prev,
+                                "result": result,
+                            }
+                elif key is not None:
+                    # 断链结果也缓存，避免坏文件反复全量校验；下次文件变化时
+                    # 因为 result 非 ok 会退回完整校验重新确认。
+                    with self._lock:
+                        self._chain_cache = {
+                            "key": key, "identity": identity, "offset": len(raw),
+                            "prefix_sha": hashlib.sha256(raw).hexdigest(),
+                            "count": new_count, "prev_hash": new_prev,
+                            "result": result,
+                        }
+                return dict(result)
         try:
             result = audit_mod.verify_audit_chain(path)
         except Exception:  # noqa: BLE001
             result = {"ok": False, "count": len(self._audit_entries()), "broken_at": None,
                       "reason": "审计链校验不可用"}
         if key is not None:
-            with self._lock:
-                self._chain_cache = {"key": key, "result": result}
+            if raw is None:
+                try:
+                    raw = path.read_bytes()
+                except OSError:
+                    raw = None
+            if raw is not None and len(raw) == size:
+                last_hash = ""
+                if result.get("ok"):
+                    for bline in reversed(raw.splitlines()):
+                        if not bline.strip():
+                            continue
+                        try:
+                            obj = json.loads(bline.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            obj = None
+                        if isinstance(obj, dict):
+                            last_hash = str(obj.get("hash") or "")
+                        break
+                cached_result = dict(result)
+                with self._lock:
+                    self._chain_cache = {
+                        "key": key, "identity": identity, "offset": size,
+                        "prefix_sha": hashlib.sha256(raw).hexdigest(),
+                        "count": int(result.get("count") or 0),
+                        "prev_hash": last_hash,
+                        "result": cached_result,
+                    }
         return dict(result)
+
+    def _audit_photos_dir_key(self, audit_file: Path):
+        d = audit_file.parent / "audit_photos"
+        try:
+            st = d.stat()
+            return (str(d), int(st.st_dev), int(st.st_ino), int(st.st_mtime_ns))
+        except OSError:
+            return None
+
+    def _photo_verify_cached(self, audit_file: Path | None = None,
+                             *, force: bool = False) -> dict:
+        """照片证据复核缓存：审计与 audit_photos 目录都没变时直接复用结果。
+
+        常规翻页/筛选只读缓存；用户点「刷新复核」传 force=True 重新逐张校验。
+        新增/删除审计照片会改 audit_photos 的 mtime，从而自动失效缓存。
+        """
+        path = Path(audit_file) if audit_file else self.audit_path()
+        key = (self._audit_stat(path)[0], self._audit_photos_dir_key(path))
+        if key[0] is not None and not force:
+            with self._lock:
+                c = self._photo_verify_cache
+                if c.get("key") == key and isinstance(c.get("result"), dict):
+                    return dict(c["result"])
+        entries = self._audit_entries()
+        try:
+            photos = audit_mod.verify_photos(path, entries)
+        except Exception:  # noqa: BLE001
+            photos = {"ok": False, "total": 0, "ok_count": 0, "missing": 0,
+                      "mismatch": 0, "issues": []}
+        if key[0] is not None:
+            with self._lock:
+                self._photo_verify_cache = {"key": key, "result": dict(photos)}
+                if force:
+                    # 强制复核后让 HTML 导出缓存失效，避免继续复用旧校验结论。
+                    self._html_cache = {"key": None, "limit": None, "text": ""}
+        return dict(photos)
 
     def _diet_entries(self) -> list[dict]:
         return _read_jsonl(self.diet_log_path())
@@ -895,16 +1113,12 @@ class ConsoleApp:
 
     def review_payload(self, *, kind: str = "all", review: str = "all",
                        only_photo: bool = False, limit: int = 24,
-                       offset: int = 0) -> dict:
+                       offset: int = 0, force_verify: bool = False) -> dict:
         """记录与报告：审计证据时间线 + 完整性校验 + 巡检/烹饪截图 + 复核标记。"""
         entries = self._audit_entries()
         audit_file = self.audit_path()
         chain = self._audit_chain_cached(audit_file)
-        try:
-            photos = audit_mod.verify_photos(audit_file, entries)
-        except Exception:  # noqa: BLE001
-            photos = {"ok": False, "total": 0, "ok_count": 0, "missing": 0,
-                      "mismatch": 0, "issues": []}
+        photos = self._photo_verify_cached(audit_file, force=force_verify)
         issue_lines = {}
         for it in (photos.get("issues") or []):
             try:
@@ -1080,10 +1294,7 @@ class ConsoleApp:
         now = _now(self.now_fn)
         start, end, today = _day_bounds(now)
         entries = self._audit_entries()
-        try:
-            photos = audit_mod.verify_photos(self.audit_path(), entries)
-        except Exception:  # noqa: BLE001
-            photos = {"ok": False, "ok_count": 0, "total": 0, "missing": 0, "mismatch": 0, "issues": []}
+        photos = self._photo_verify_cached(self.audit_path())
         issue_lines = {}
         for it in (photos.get("issues") or []):
             try:
@@ -1334,10 +1545,7 @@ class ConsoleApp:
     def _recipe_evidence(self, dish_name: str) -> dict:
         """这道菜最近做菜步骤的审计截图（管理台菜谱详情里可直接看实拍复核）。"""
         entries = self._audit_entries()
-        try:
-            photos = audit_mod.verify_photos(self.audit_path(), entries)
-        except Exception:  # noqa: BLE001
-            photos = {"issues": []}
+        photos = self._photo_verify_cached(self.audit_path())
         issue_lines = {}
         for it in (photos.get("issues") or []):
             try:
@@ -1515,34 +1723,91 @@ class ConsoleApp:
     def export_csv_text(self) -> str:
         now = _now(self.now_fn)
         _, _, today = _day_bounds(now)
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        w.writerow(["record_type", "date", "time", "ts", "kind", "action",
-                    "title", "summary", "risk", "dish", "hash", "meta_json"])
-        for e in self._audit_entries():
-            meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
-            w.writerow([
-                "audit", _fmt_time(e.get("ts"))[:10], _fmt_time(e.get("ts")),
-                e.get("ts") or "", e.get("kind") or "", e.get("action") or "",
-                e.get("title") or "", e.get("summary") or "",
-                meta.get("risk") or e.get("risk") or "",
-                meta.get("dish") or "", e.get("hash") or "",
-                json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
-            ])
-        for e in self._diet_entries():
-            nut = e.get("nutrition") if isinstance(e.get("nutrition"), dict) else {}
-            totals = nut.get("totals") if isinstance(nut.get("totals"), dict) else {}
-            w.writerow([
-                "diet", str(e.get("date") or today), _fmt_time(e.get("ts")),
-                e.get("ts") or "", "diet", "meal", e.get("dish") or "",
-                f"kcal≈{totals.get('kcal', 0)}", "", e.get("dish") or "",
-                e.get("hash") or "",
-                json.dumps({"totals": totals, "servings": e.get("servings")},
-                           ensure_ascii=False, separators=(",", ":")),
-            ])
-        return "\ufeff" + buf.getvalue()
+        diet_path = self.diet_log_path()
+        try:
+            dst = diet_path.stat()
+            diet_key = (str(diet_path), int(dst.st_dev), int(dst.st_ino),
+                        int(dst.st_size), int(dst.st_mtime_ns))
+        except OSError:
+            diet_key = None
+        audit_key = self._audit_stat(self.audit_path())[0]
+        cache_key = (audit_key, diet_key, today)
+        with self._lock:
+            if audit_key is not None and self._csv_cache.get("key") == cache_key:
+                return str(self._csv_cache.get("text") or "")
+        entries = self._audit_entries()
+        with self._lock:
+            hist = int(self._audit_cache.get("history_id") or 0)
+        header = ",".join(["record_type", "date", "time", "ts", "kind", "action",
+                           "title", "summary", "risk", "dish", "hash", "meta_json"]) + "\r\n"
+        # 旧前缀 bytes 未变（仅在尾部追加）时，按 history_id 复用已编码行，
+        # 避免巡检每 20s 追加一条就重新 json.dumps/csv 编码全部 2000+ 行。
+        with self._lock:
+            row_cache = self._csv_row_cache
+            if int(row_cache.get("history_id") or 0) != hist:
+                row_cache = {"history_id": hist, "rows": []}
+                self._csv_row_cache = row_cache
+            rows = list(row_cache.get("rows") or [])
+        if len(rows) > len(entries):
+            rows = rows[:len(entries)]
+        if len(rows) < len(entries):
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            for e in entries[len(rows):]:
+                meta = e.get("meta") if isinstance(e.get("meta"), dict) else {}
+                ts_text = _fmt_time(e.get("ts"))
+                buf.seek(0)
+                buf.truncate(0)
+                w.writerow([
+                    "audit", ts_text[:10], ts_text,
+                    e.get("ts") or "", e.get("kind") or "", e.get("action") or "",
+                    e.get("title") or "", e.get("summary") or "",
+                    meta.get("risk") or e.get("risk") or "",
+                    meta.get("dish") or "", e.get("hash") or "",
+                    json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+                ])
+                rows.append(buf.getvalue())
+            with self._lock:
+                row_cache["rows"] = list(rows)
+        diet_entries = self._diet_entries()
+        with self._lock:
+            dcache = self._csv_diet_cache
+            if dcache.get("key") == diet_key and len(dcache.get("lines") or []) == len(diet_entries):
+                diet_lines = list(dcache.get("lines") or [])
+            else:
+                diet_lines = []
+                dbuf = io.StringIO()
+                dw = csv.writer(dbuf)
+                for e in diet_entries:
+                    nut = e.get("nutrition") if isinstance(e.get("nutrition"), dict) else {}
+                    totals = nut.get("totals") if isinstance(nut.get("totals"), dict) else {}
+                    dbuf.seek(0)
+                    dbuf.truncate(0)
+                    dw.writerow([
+                        "diet", str(e.get("date") or today), _fmt_time(e.get("ts")),
+                        e.get("ts") or "", "diet", "meal", e.get("dish") or "",
+                        f"kcal≈{totals.get('kcal', 0)}", "", e.get("dish") or "",
+                        e.get("hash") or "",
+                        json.dumps({"totals": totals, "servings": e.get("servings")},
+                                   ensure_ascii=False, separators=(",", ":")),
+                    ])
+                    diet_lines.append(dbuf.getvalue())
+                self._csv_diet_cache = {"key": diet_key, "lines": list(diet_lines)}
+        text = "\ufeff" + header + "".join(rows) + "".join(diet_lines)
+        if audit_key is not None:
+            with self._lock:
+                self._csv_cache = {"key": cache_key, "text": text}
+        return text
 
-    def export_html_text(self, limit: int = 0) -> str:
+    def export_html_text(self, limit: int = 50, *, force_verify: bool = False) -> str:
+        audit_file = self.audit_path()
+        cache_key = (self._audit_stat(audit_file)[0],
+                     self._audit_photos_dir_key(audit_file), int(limit))
+        if not force_verify and cache_key[0] is not None:
+            with self._lock:
+                c = self._html_cache
+                if c.get("key") == cache_key and c.get("limit") == int(limit):
+                    return str(c.get("text") or "")
         try:
             from scripts import audit_report
         except Exception:  # noqa: BLE001 — 直接脚本运行时按路径加载
@@ -1553,8 +1818,15 @@ class ConsoleApp:
             assert spec.loader is not None
             spec.loader.exec_module(mod)
             audit_report = mod
+        entries = self._audit_entries()
+        chain = self._audit_chain_cached(audit_file)
+        photos = self._photo_verify_cached(audit_file, force=force_verify)
         doc, _ = audit_report.build_html(
-            self.audit_path(), limit=limit, title="灶灵 ZaoLing · 复盘报告")
+            audit_file, limit=limit, title="灶灵 ZaoLing · 复盘报告",
+            entries=entries, chain=chain, photos=photos)
+        if cache_key[0] is not None:
+            with self._lock:
+                self._html_cache = {"key": cache_key, "limit": int(limit), "text": doc}
         return doc
 
     # ---- simulator ----
@@ -1925,7 +2197,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
       <div class="row">
         <button class="btn sm ghost" id="btnRefresh">刷新数据</button>
         <a class="btn sm" id="btnCsv" href="/api/export.csv">导出复盘 CSV</a>
-        <a class="btn sm" id="btnHtml" href="/api/export.html">导出复盘 HTML</a>
+        <a class="btn sm" id="btnHtml" href="/api/export.html?limit=50">导出复盘 HTML</a>
       </div>
     </div>
     <div class="grid g6" id="metrics" style="margin-top:12px"></div>
@@ -1939,7 +2211,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
       <h2 class="sec">记录与报告 <small>巡检 / 烹饪截图证据 · 哈希链复核 · 可导出报告</small></h2>
       <div class="audit-actions-bar">
         <button class="btn sm" id="btnAuditRefresh" type="button">刷新复核</button>
-        <a class="btn sm" id="btnAuditHtml" href="/api/export.html">导出复盘 HTML</a>
+        <a class="btn sm" id="btnAuditHtml" href="/api/export.html?limit=50">导出复盘 HTML</a>
         <a class="btn sm" id="btnAuditDaily" href="/api/report/daily.md">今日日报 MD</a>
         <a class="btn sm ghost" id="btnAuditCsv" href="/api/export.csv">复盘 CSV</a>
       </div>
@@ -2246,19 +2518,19 @@ function refreshPantryPanel(){
 document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
 document.getElementById('btnCsv').href = apiUrl('/api/export.csv');
-document.getElementById('btnHtml').href = apiUrl('/api/export.html');
-document.getElementById('btnAuditHtml').href = apiUrl('/api/export.html');
+document.getElementById('btnHtml').href = apiUrl('/api/export.html?limit=50');
+document.getElementById('btnAuditHtml').href = apiUrl('/api/export.html?limit=50');
 document.getElementById('btnAuditDaily').href = apiUrl('/api/report/daily.md');
 document.getElementById('btnAuditCsv').href = apiUrl('/api/export.csv');
-[['btnAuditHtml', '/api/export.html', 'zaoling_review.html'],
+[['btnAuditHtml', '/api/export.html?limit=50', 'zaoling_review.html'],
  ['btnAuditDaily', '/api/report/daily.md', 'zaoling_daily.md'],
  ['btnAuditCsv', '/api/export.csv', 'zaoling_review.csv'],
  ['btnCsv', '/api/export.csv', 'zaoling_review.csv'],
- ['btnHtml', '/api/export.html', 'zaoling_review.html']].forEach(([id, path, fname]) => {
+ ['btnHtml', '/api/export.html?limit=50', 'zaoling_review.html']].forEach(([id, path, fname]) => {
   const el = document.getElementById(id);
   if(el) el.addEventListener('click', ev => { ev.preventDefault(); downloadReport(path, fname, el); });
 });
-document.getElementById('btnAuditRefresh').addEventListener('click', () => loadAudit(false));
+document.getElementById('btnAuditRefresh').addEventListener('click', () => loadAudit(false, {force:true}));
 document.getElementById('btnAuditMore').addEventListener('click', () => loadAudit(true));
 document.getElementById('auditOnlyPhoto').addEventListener('change', e => {
   S.auditFilter.only_photo = !!e.target.checked; loadAudit(false);
@@ -2635,22 +2907,45 @@ function renderAuditList(){
   }
   box.innerHTML = items.map((x, i) => auditCardHtml(x, i)).join('');
 }
-async function loadAudit(append){
+async function loadAudit(append, opts){
+  const force = !!(opts && opts.force);
+  const seq = (S.auditSeq = (S.auditSeq || 0) + 1);
+  S.auditBusy = (S.auditBusy || 0) + 1;
+  const refreshBtn = document.getElementById('btnAuditRefresh');
+  const moreBtn = document.getElementById('btnAuditMore');
+  if(refreshBtn){
+    refreshBtn.disabled = true;
+    if(force){ refreshBtn.setAttribute('aria-busy', 'true'); refreshBtn.textContent = '复核中…'; }
+  }
+  if(moreBtn) moreBtn.disabled = true;
   const f = S.auditFilter;
   const offset = append ? (S.auditItems || []).length : 0;
   const qs = 'kind=' + encodeURIComponent(f.kind) + '&review=' + encodeURIComponent(f.review) +
-    '&only_photo=' + (f.only_photo ? '1' : '0') + '&limit=24&offset=' + offset;
+    '&only_photo=' + (f.only_photo ? '1' : '0') + '&limit=24&offset=' + offset +
+    (force ? '&verify=1' : '');
   try{
     const d = await api('/api/audit?' + qs);
+    if(seq !== S.auditSeq) return;
     S.audit = d;
     S.auditItems = append ? (S.auditItems || []).concat(d.items || []) : (d.items || []);
     renderAuditSummary(d);
     renderAuditList();
     document.getElementById('btnAuditMore').hidden = !d.has_more;
+    if(force) toast('已重新复核证据链与截图');
   }catch(err){
+    if(seq !== S.auditSeq) return;
     document.getElementById('auditConclusion').className = 'audit-conclusion card bad';
     document.getElementById('auditConclusion').innerHTML = '<div class="ac-title">读取记录失败</div><div class="ac-detail">' + esc(err.message) + '</div>';
     document.getElementById('auditList').innerHTML = '<div class="empty">读取失败：' + esc(err.message) + '</div>';
+  }finally{
+    S.auditBusy = Math.max(0, (S.auditBusy || 1) - 1);
+    const busy = S.auditBusy > 0;
+    if(refreshBtn){
+      refreshBtn.disabled = busy;
+      refreshBtn.removeAttribute('aria-busy');
+      if(!busy) refreshBtn.textContent = '刷新复核';
+    }
+    if(moreBtn) moreBtn.disabled = busy;
   }
 }
 function setAuditFilter(key, value){
@@ -3922,8 +4217,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/photo/photo/"):
                 self._serve_photo(path[len("/api/photo/photo/"):])
             elif path == "/api/dashboard":
-                with _AUDIT_HEAVY_LOCK:
-                    payload = self.app.dashboard()
+                payload = self.app.dashboard()
                 self._json(200, payload)
             elif path == "/api/audit":
                 def _int_arg(key, default):
@@ -3932,14 +4226,15 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     except (TypeError, ValueError):
                         return default
                 only_photo = str(first("only_photo") or "").lower() in ("1", "true", "yes", "on")
-                with _AUDIT_HEAVY_LOCK:
-                    payload = self.app.review_payload(
-                        kind=first("kind") or "all",
-                        review=first("review") or "all",
-                        only_photo=only_photo,
-                        limit=_int_arg("limit", 24),
-                        offset=_int_arg("offset", 0),
-                    )
+                force_verify = str(first("verify") or "").lower() in ("1", "true", "yes", "on")
+                payload = self.app.review_payload(
+                    kind=first("kind") or "all",
+                    review=first("review") or "all",
+                    only_photo=only_photo,
+                    limit=_int_arg("limit", 24),
+                    offset=_int_arg("offset", 0),
+                    force_verify=force_verify,
+                )
                 self._json(200, payload)
             elif path.startswith("/api/audit/photo/"):
                 self._serve_audit_photo(path[len("/api/audit/photo/"):])
@@ -3956,8 +4251,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path == "/api/recipes":
                 self._json(200, self.app.recipes_payload(first("q")))
             elif path == "/api/recipes/detail":
-                with _AUDIT_HEAVY_LOCK:
-                    det = self.app.recipe_detail(first("name"))
+                det = self.app.recipe_detail(first("name"))
                 if det is None:
                     self._err(404, "菜谱不存在")
                 else:
@@ -3969,24 +4263,28 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             elif path == "/api/sim":
                 self._json(200, self.app.sim_query())
             elif path == "/api/report/daily.md":
-                with _AUDIT_HEAVY_LOCK:
-                    body = self.app.daily_report_markdown().encode("utf-8")
+                body = self.app.daily_report_markdown().encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/markdown; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_daily_{day}.md"'})
             elif path == "/api/export.csv":
-                with _AUDIT_HEAVY_LOCK:
-                    body = self.app.export_csv_text().encode("utf-8")
+                body = self.app.export_csv_text().encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/csv; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.csv"'})
             elif path == "/api/export.html":
+                raw_limit = first("limit")
                 try:
-                    limit = int(first("limit") or 0)
+                    limit = int(raw_limit) if raw_limit else 50
                 except (TypeError, ValueError):
-                    limit = 0
-                with _AUDIT_HEAVY_LOCK:
-                    body = self.app.export_html_text(limit=max(0, min(2000, limit))).encode("utf-8")
+                    limit = 50
+                # 默认只内嵌最近 50 条（约 4MB）；旧实现默认 0=全部 2000+
+                # 条照片，单次响应可达数百 MB，板端内存吃紧时直接 502/卡死。
+                # 上限收到 200，既够完整复盘又不至于把 447MB 板端拖垮。
+                limit = max(1, min(200, limit))
+                force_verify = str(first("verify") or "").lower() in ("1", "true", "yes", "on")
+                body = self.app.export_html_text(
+                    limit=limit, force_verify=force_verify).encode("utf-8")
                 day = _day_bounds(_now(self.app.now_fn))[2].replace("-", "")
                 self._send(200, body, "text/html; charset=utf-8",
                            {"Content-Disposition": f'attachment; filename="zaoling_review_{day}.html"'})

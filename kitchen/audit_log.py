@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -73,7 +74,7 @@ def _save_photo_hash_cache(audit_path: str | Path) -> None:
                  and isinstance(k[0], str) and k[0].startswith(prefix)]
     if not items:
         return
-    tmp = fp.with_name(f".{fp.name}.{os.getpid()}.tmp")
+    tmp = fp.with_name(f".{fp.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_text(json.dumps({"items": items}, ensure_ascii=False),
                        encoding="utf-8")
@@ -252,19 +253,29 @@ def verify_photos(path: str | Path, entries: list[dict] | None = None,
         if not declared and not rel:
             continue
         total += 1
-        p = entry_photo_path(e, path)
-        if p is None:
+        rel = rel.strip()
+        if not rel:
             missing += 1
             issues.append({"line": i, "kind": e.get("kind"), "reason": "missing"})
             continue
+        p = Path(rel)
+        if not p.is_absolute():
+            p = Path(path).parent / p
         cache_key = None
         try:
+            # 一次 stat 同时完成「存在/是普通文件/大小/mtime」判定，避免旧实现
+            # 先 is_file() 再 stat() 且 resolve() 逐级 readlink 的重复系统调用；
+            # 板端 audit_photos 超过 2000 张时这是复核慢的主因之一。
             st = p.stat()
-            cache_key = (str(p.resolve()), st.st_size, st.st_mtime_ns, declared)
+            if not stat.S_ISREG(st.st_mode):
+                raise FileNotFoundError(str(p))
+            cache_key = (os.path.abspath(str(p)), st.st_size, st.st_mtime_ns, declared)
             with _PHOTO_HASH_LOCK:
                 cached = _PHOTO_HASH_CACHE.get(cache_key)
         except OSError:
-            cached = None
+            missing += 1
+            issues.append({"line": i, "kind": e.get("kind"), "reason": "missing"})
+            continue
         if cached is None:
             try:
                 actual = _sha_bytes(p.read_bytes())

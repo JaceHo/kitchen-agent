@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import html
 import json
 import sys
@@ -75,17 +76,49 @@ def _photo_status(entry: dict, audit_path: Path) -> tuple[Path | None, str, str]
     return p, "ok", ""
 
 
+def _issues_by_line(photos: dict) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for it in (photos or {}).get("issues") or []:
+        try:
+            out[int(it.get("line"))] = str(it.get("reason") or "")
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def _photo_from_issues(entry: dict, audit_path: Path, line_no: int,
+                       issues: dict[int, str]) -> tuple[Path | None, str, str]:
+    """复用 verify_photos 的结果给出照片状态，避免导出时逐张重复读+哈希。"""
+    rel = str(entry.get("photo") or "")
+    declared = str(entry.get("photo_sha256") or "")
+    if not rel and not declared:
+        return None, "none", "无照片"
+    reason = issues.get(int(line_no), "")
+    if reason in ("missing", "unreadable"):
+        return None, "missing", ("照片缺失" if reason == "missing" else "照片不可读")
+    p = audit_mod.entry_photo_path(entry, audit_path)
+    if p is None:
+        return None, "missing", "照片缺失"
+    if reason == "hash_mismatch":
+        return p, "mismatch", "照片哈希不一致"
+    return p, "ok", ""
+
+
 def build_markdown(audit_path: str | Path, *, limit: int = 0,
-                   title: str = "厨房复盘审计报告") -> tuple[str, dict]:
+                   title: str = "厨房复盘审计报告",
+                   entries: list[dict] | None = None,
+                   chain: dict | None = None,
+                   photos: dict | None = None) -> tuple[str, dict]:
     audit_path = Path(audit_path)
-    entries = audit_mod.read_audit(audit_path)
-    chain = audit_mod.verify_audit_chain(audit_path)
-    photos = audit_mod.verify_photos(audit_path, entries)
+    entries = audit_mod.read_audit(audit_path) if entries is None else list(entries)
+    chain = audit_mod.verify_audit_chain(audit_path) if chain is None else dict(chain)
+    photos = audit_mod.verify_photos(audit_path, entries) if photos is None else dict(photos)
     summary = audit_mod.summarize(entries)
     total = len(entries)
-    shown = entries[::-1]
+    shown_pairs = list(enumerate(entries, 1))[::-1]
     if limit and limit > 0:
-        shown = shown[:limit]
+        shown_pairs = shown_pairs[:limit]
+    issues = _issues_by_line(photos)
     lines: list[str] = [f"# {title}", ""]
     lines.append(f"- 数据源：`{audit_path}`")
     lines.append(f"- 生成时间：{_fmt_ts(time.time())}")
@@ -103,14 +136,14 @@ def build_markdown(audit_path: str | Path, *, limit: int = 0,
         lines.append(f"- 照片证据：❌ 缺失 {photos.get('missing', 0)} · "
                      f"哈希不一致 {photos.get('mismatch', 0)}")
     lines.append("")
-    if not shown:
+    if not shown_pairs:
         lines.append("_还没有复盘记录：完成一次巡检或做菜后重新生成。_")
         return "\n".join(lines) + "\n", {"chain": chain, "photos": photos,
                                          "summary": summary}
 
     lines.append("## 时间线（最新在前）")
     lines.append("")
-    for i, e in enumerate(shown, 1):
+    for i, (line_no, e) in enumerate(shown_pairs, 1):
         kind = str(e.get("kind") or "patrol")
         klabel = audit_mod.KIND_LABELS.get(kind, kind)
         lines.append(f"### {i}. {_fmt_ts(e.get('ts'))} · [{klabel}] "
@@ -119,7 +152,7 @@ def build_markdown(audit_path: str | Path, *, limit: int = 0,
         if e.get("summary"):
             lines.append(str(e.get("summary")))
             lines.append("")
-        photo_path, status, note = _photo_status(e, audit_path)
+        photo_path, status, note = _photo_from_issues(e, audit_path, line_no, issues)
         rel = str(e.get("photo") or "")
         if photo_path is not None:
             lines.append(f"![{klabel}证据]({rel})")
@@ -146,25 +179,33 @@ def build_markdown(audit_path: str | Path, *, limit: int = 0,
                                      "summary": summary}
 
 
-def _img_data_uri(photo_path: Path) -> str:
-    suffix = photo_path.suffix.lower()
+def _data_uri_from_bytes(suffix: str, data: bytes) -> str:
+    suffix = suffix.lower()
     mime = {".png": "image/png", ".webp": "image/webp", ".bmp": "image/bmp"}.get(
         suffix, "image/jpeg")
-    b64 = base64.b64encode(photo_path.read_bytes()).decode("ascii")
+    b64 = base64.b64encode(data).decode("ascii")
     return f"data:{mime};base64,{b64}"
 
 
+def _img_data_uri(photo_path: Path) -> str:
+    return _data_uri_from_bytes(photo_path.suffix, photo_path.read_bytes())
+
+
 def build_html(audit_path: str | Path, *, limit: int = 0,
-               title: str = "厨房复盘审计报告") -> tuple[str, dict]:
+               title: str = "厨房复盘审计报告",
+               entries: list[dict] | None = None,
+               chain: dict | None = None,
+               photos: dict | None = None) -> tuple[str, dict]:
     audit_path = Path(audit_path)
-    entries = audit_mod.read_audit(audit_path)
-    chain = audit_mod.verify_audit_chain(audit_path)
-    photos = audit_mod.verify_photos(audit_path, entries)
+    entries = audit_mod.read_audit(audit_path) if entries is None else list(entries)
+    chain = audit_mod.verify_audit_chain(audit_path) if chain is None else dict(chain)
+    photos = audit_mod.verify_photos(audit_path, entries) if photos is None else dict(photos)
     summary = audit_mod.summarize(entries)
     total = len(entries)
-    shown = entries[::-1]
+    shown_pairs = list(enumerate(entries, 1))[::-1]
     if limit and limit > 0:
-        shown = shown[:limit]
+        shown_pairs = shown_pairs[:limit]
+    issues = _issues_by_line(photos)
     esc = html.escape
 
     def badge(text: str, color: str) -> str:
@@ -172,14 +213,18 @@ def build_html(audit_path: str | Path, *, limit: int = 0,
                 f'<i></i>{esc(text)}</span>')
 
     cards: list[str] = []
-    for i, e in enumerate(shown, 1):
+    for i, (line_no, e) in enumerate(shown_pairs, 1):
         kind = str(e.get("kind") or "patrol")
         klabel = audit_mod.KIND_LABELS.get(kind, kind)
         kcolor = KIND_COLORS.get(kind, "#6eb4ff")
-        photo_path, pstatus, pnote = _photo_status(e, audit_path)
+        photo_path, pstatus, pnote = _photo_from_issues(e, audit_path, line_no, issues)
         if photo_path is not None:
             try:
-                uri = _img_data_uri(photo_path)
+                raw = photo_path.read_bytes()
+                declared = str(e.get("photo_sha256") or "")
+                if declared and hashlib.sha256(raw).hexdigest() != declared:
+                    pstatus, pnote = "mismatch", "照片哈希不一致"
+                uri = _data_uri_from_bytes(photo_path.suffix, raw)
                 img_html = f'<img class="evidence" src="{uri}" alt="{esc(klabel)}证据">'
             except OSError:
                 img_html = '<div class="photo none">照片不可读</div>'

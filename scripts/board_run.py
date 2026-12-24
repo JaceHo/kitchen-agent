@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import queue
+import signal
 import sys
 import tempfile
 import threading
@@ -256,6 +257,19 @@ def _wait_first_preview(ui, cam, *, timeout: float = 2.5,
 def _run(args) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
+    # 部署/系统重启会发 SIGTERM：Python 默认直接终止，不跑 finally，相机/语音的
+    # AX/ISP/VO 资源不会显式释放，多次部署后会耗尽 AX_POOL（新 App 屏显初始化卡死）。
+    # 用事件标志触发主循环正常退出，统一走 finally 停相机、关语音再退出。
+    exit_event = threading.Event()
+
+    def _on_exit_signal(signum, frame):  # noqa: ANN001, ARG001
+        exit_event.set()
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _on_exit_signal)
+        except (ValueError, OSError):
+            pass
     # 家庭场景预设（管理台「场景预设」写入 log 同目录 household.json）：
     # - 安全宽限：作用于状态机全局阈值（本次进程）
     # - 音色：env 未显式覆盖时写入 VoxCPM2 指令前缀（巡检男声 / 烹饪女声预设）
@@ -301,204 +315,207 @@ def _run(args) -> int:
         t_ui = time.time()
         ui = board_ui.KitchenUI()
         _, _, _, app_mod = ui._modules()
-        need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
+        app_need_exit = app_mod.need_exit if hasattr(app_mod, "need_exit") else (lambda: False)
+        need_exit = lambda: exit_event.is_set() or bool(app_need_exit())  # noqa: E731
         state = load_state(args.state_file or None, args.mode)
         voice_input = None
         voice_queue: queue.Queue = queue.Queue()
         preview_ready = False
-        if args.live_interval > 0:
-            # 首帧预览前置：ASR 首次 warmup ~15s，若先等 ASR 再开相机，屏上要空 18s。
-            # 真机实测先开相机可在 ~1.3s 出图，且相机常驻线程与主线程 ASR warmup 可共存
-            # （warmup 期间持续出帧，ASR 完成后循环立即续播，无需 320×240 小口）。
-            try:
-                warm_sec = float(settings.get("camera.warmup_sec", 0.5))
-            except (TypeError, ValueError):
-                warm_sec = 0.5
-            try:
-                ui.set_status("画面准备中…")
-                ui.render()
-            except Exception as e:  # noqa: BLE001
-                print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
-                      file=sys.stderr)
-            realtime_cam = board.RealtimeCamera(
-                out_dir=args.out_dir,
-                save_interval=max(0.05, args.live_interval),
-                warmup_sec=warm_sec,
-                preopen=True,
-                warm_small_first=False,
-            ).start()
-            base_camera = realtime_cam
-            preview_ready = _wait_first_preview(
-                ui, realtime_cam, timeout=max(2.0, warm_sec + 1.5))
-            print(f"[kitchen] 首帧预览{'已就绪' if preview_ready else '未就绪'}"
-                  f"（{int((time.time() - t_ui) * 1000)}ms）", flush=True)
-        if not args.no_voice_input:
-            # dev = Mac 本机 SenseVoice（~/code/ai/sensevoice）；qa/prod = 板载 SenseVoice。
-            local_dev = (settings.profile() == "dev"
-                         and str(settings.get("voice.asr", "") or "") == "local_sensevoice")
-            if local_dev:
-                from kitchen import local_voice
-                voice_input = local_voice.LocalVoiceInput(
-                    seconds=args.voice_seconds, preload=False)
-                tip = "语音准备中…（Mac 本地 SenseVoice）"
-            else:
-                # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
-                # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
-                voice_input = board.BoardVoiceInput(
-                    seconds=args.voice_seconds, preload=False)
-                tip = "画面已就绪 · 语音准备中…（首次约 15 秒）" if preview_ready \
-                    else "语音准备中…（首次约 15 秒）"
-            try:
-                ui.set_status(tip)
-                ui.render()
-            except Exception as e:  # noqa: BLE001
-                print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
-                      file=sys.stderr)
-            if voice_input.warmup_sync():
-                print("[kitchen] 常驻语音模型已就绪" if local_dev
-                      else "[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）",
-                      flush=True)
-                _greet_ready(ui)
-            else:
-                print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
-            if local_dev and not args.no_voice:
-                # 后台预加载 VoxCPM2（约 20s+），避免第一条告警播报卡住
-                local_voice.preload_tts_async()
-        elif preview_ready:
-            try:
-                ui.set_status("画面已就绪 · 语音监听已关闭")
-                ui.render()
-            except Exception:  # noqa: BLE001
-                pass
-        _base_capture = board.make_capture_fn(args.out_dir, base_camera)
-
-        def capture_fn(target):
-            with cam_lock:
-                return _base_capture(target)
-
-        # MiniCPM-o 实时问答：进程内会话优先；预检/连接前失败时交接到官方应用（P0）
-        omni_start_fn = None
-        omni_stop_fn = None
-        omni_available = False
-        if not args.no_omni and os.environ.get("KITCHEN_NO_OMNI") != "1":
-            omni_cfg = omni_realtime.OmniConfig.from_settings()
-            is_local_omni = (settings.profile() == "dev"
-                             and getattr(omni_cfg, "protocol", "map") == "local")
-            if is_local_omni:
-                # Mac dev：没有板端相机/AudioIO，用夹具帧 + 本机音频 worker 接通
-                # misc_service/dev.sh omni（:19080 /backend）；服务在会话启动时按需拉起。
-                from kitchen import local_omni as dev_omni
-                frame_fn = dev_omni.make_dev_frame_fn(
-                    realtime_cam.latest_jpeg if realtime_cam is not None else None)
-                audio_factory = dev_omni.make_local_audio_factory()
-            else:
-                frame_fn = realtime_cam.latest_jpeg if realtime_cam is not None else None
-                audio_factory = (omni_realtime.try_load_board_audio_factory(omni_cfg)
-                                 if omni_cfg.enabled and frame_fn is not None else None)
-            pause_watch = getattr(voice_input, "pause_watch", None) if voice_input is not None else None
-            resume_watch = getattr(voice_input, "resume_watch", None) if voice_input is not None else None
-            if (pause_watch is None and voice_input is not None
-                    and hasattr(voice_input, "_watch_pause")):
-                pause_watch = voice_input._watch_pause.set
-                resume_watch = voice_input._watch_pause.clear
-            omni_ctrl = omni_realtime.OmniMode(
-                omni_cfg,
-                frame_fn=frame_fn,
-                audio_factory=audio_factory,
-                before_audio=pause_watch,
-                after_audio=resume_watch,
-            )
-            omni_available = omni_ctrl.available()
-            if omni_available:
-                omni_start_fn = omni_ctrl.start
-                omni_stop_fn = omni_ctrl.stop
-            else:
-                print(f"[kitchen] 实时问答未启用：{omni_ctrl.inline_unavailable_reason() or '不可用'}",
-                      flush=True)
-
-        # 统一食材池注入：手机补图（收件箱）+ 随口说（板载 ASR）+ 实时台面抓帧
-        upload_kwargs: dict = {}
-        if args.photo_inbox:
-            from kitchen import photo_inbox as pi
-            box = pi.PhotoInbox(args.photo_inbox)
-            push_sink = sinks.get("push")
-
-            def _request(reason, dishes):
-                rec = box.request(reason, dishes=dishes)
-                if push_sink:
-                    try:
-                        push_sink(f"灶灵：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
-                    except Exception as e:  # noqa: BLE001 — 推送失败不能让请求变失败
-                        print(f"[kitchen] 补图推送失败：{type(e).__name__}: {e}",
-                              file=sys.stderr)
-                return rec
-
-            upload_kwargs.update({
-                "request_upload_fn": _request,
-                "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
-            })
-        if voice_input is not None:
-            upload_kwargs["listen_fn"] = voice_input.listen
-            if voice_input.ready:
-                started = voice_input.start_watch(voice_queue.put, seconds=3.5)
-                print(f"[kitchen] 常驻模式语音监听 {'已启动' if started else '未启动'}",
-                      flush=True)
-            upload_kwargs["voice_queue"] = voice_queue
-            upload_kwargs["watch_pause_fn"] = voice_input.pause_watch
-            upload_kwargs["watch_resume_fn"] = voice_input.resume_watch
-        if realtime_cam is not None:
-            upload_kwargs.update({
-                "live_interval": args.live_interval,
-                "live_frame_fn": realtime_cam.latest,
-                "eco_preview_fn": realtime_cam.set_power_eco,
-            })
-        # 按需视觉验证：只在步骤切换/用户说完成/风险状态变化时后台单飞调用本地 VLM，
-        # 不阻塞 640×480 UI；可用 KITCHEN_VISUAL_VERIFY=0 关闭（默认开）。
-        if str(os.environ.get("KITCHEN_VISUAL_VERIFY", "1")).strip() != "0":
-            upload_kwargs.update({
-                "visual_verify_fn": visual_verify.verify_step,
-                "visual_risk_verify_fn": visual_verify.verify_risk,
-            })
-        # 闲时省电：屏幕/预览/可选语音分层休眠；0 关闭休眠时也关闭降亮。
-        # 优先级：显式 CLI > 环境变量 KITCHEN_IDLE_*_SEC > 家庭预设 > 默认 30/90s。
-        _idle_dim_arg = args.idle_dim_sec
-        _idle_sleep_arg = args.idle_sleep_sec
-        _hp = household.get("power") if isinstance(household.get("power"), dict) else {}
-        if _hp:
-            if not getattr(args, "_cli_idle_sleep", False) and "KITCHEN_IDLE_SLEEP_SEC" not in os.environ:
-                _idle_sleep_arg = _hp.get("idle_sleep_sec", _idle_sleep_arg)
-            if not getattr(args, "_cli_idle_dim", False) and "KITCHEN_IDLE_DIM_SEC" not in os.environ:
-                _idle_dim_arg = _hp.get("idle_dim_sec", _idle_dim_arg)
-        idle_sleep = max(0.0, float(_idle_sleep_arg or 0.0))
-        idle_dim = max(0.0, float(_idle_dim_arg or 0.0)) if idle_sleep > 0 else 0.0
-        upload_kwargs.update({
-            "idle_dim_sec": idle_dim,
-            "idle_sleep_sec": idle_sleep,
-            "idle_sleep_audio": bool(args.idle_sleep_audio),
-        })
-        sleep_patrol = max(0.0, float(args.sleep_patrol_sec or 0.0))
-        night_patrol = max(0.0, float(args.night_patrol_sec or 0.0))
-        dark_patrol = max(0.0, float(args.dark_patrol_sec or 0.0))
-        dark_threshold = float(args.dark_luma_threshold)
-        upload_kwargs.update({
-            "sleep_patrol_sec": sleep_patrol,
-            "night_patrol_sec": night_patrol,
-            "dark_patrol_sec": dark_patrol,
-            "night_start": str(args.night_start),
-            "night_end": str(args.night_end),
-            "dark_luma_threshold": dark_threshold,
-        })
-        if idle_sleep > 0:
-            print(f"[kitchen] 闲时省电已启用：降亮 {idle_dim:g}s / 熄屏 {idle_sleep:g}s"
-                  f"（语音唤醒{'关闭，仅触摸' if args.idle_sleep_audio else '保持'}）",
-                  flush=True)
-        if args.interval > 0 and (sleep_patrol > 0 or night_patrol > 0 or dark_patrol > 0):
-            print(f"[kitchen] 智能巡检降频：基准 {args.interval:g}s · 闲时 {sleep_patrol:g}s"
-                  f" · 夜间 {args.night_start}–{args.night_end} {night_patrol:g}s"
-                  f" · 暗光(≤{dark_threshold:g}) {dark_patrol:g}s；触摸/语音/画面变化即时恢复",
-                  flush=True)
-        run_result = None
         try:
+            if args.live_interval > 0:
+                # 首帧预览前置：ASR 首次 warmup ~15s，若先等 ASR 再开相机，屏上要空 18s。
+                # 真机实测先开相机可在 ~1.3s 出图，且相机常驻线程与主线程 ASR warmup 可共存
+                # （warmup 期间持续出帧，ASR 完成后循环立即续播，无需 320×240 小口）。
+                try:
+                    warm_sec = float(settings.get("camera.warmup_sec", 0.5))
+                except (TypeError, ValueError):
+                    warm_sec = 0.5
+                try:
+                    ui.set_status("画面准备中…")
+                    ui.render()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
+                          file=sys.stderr)
+                realtime_cam = board.RealtimeCamera(
+                    out_dir=args.out_dir,
+                    save_interval=max(0.05, args.live_interval),
+                    warmup_sec=warm_sec,
+                    preopen=True,
+                    warm_small_first=False,
+                ).start()
+                base_camera = realtime_cam
+                preview_ready = _wait_first_preview(
+                    ui, realtime_cam, timeout=max(2.0, warm_sec + 1.5))
+                print(f"[kitchen] 首帧预览{'已就绪' if preview_ready else '未就绪'}"
+                      f"（{int((time.time() - t_ui) * 1000)}ms）", flush=True)
+            if not args.no_voice_input and not exit_event.is_set():
+                # dev = Mac 本机 SenseVoice（~/code/ai/sensevoice）；qa/prod = 板载 SenseVoice。
+                local_dev = (settings.profile() == "dev"
+                             and str(settings.get("voice.asr", "") or "") == "local_sensevoice")
+                if local_dev:
+                    from kitchen import local_voice
+                    voice_input = local_voice.LocalVoiceInput(
+                        seconds=args.voice_seconds, preload=False)
+                    tip = "语音准备中…（Mac 本地 SenseVoice）"
+                else:
+                    # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
+                    # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
+                    voice_input = board.BoardVoiceInput(
+                        seconds=args.voice_seconds, preload=False)
+                    tip = "画面已就绪 · 语音准备中…（首次约 15 秒）" if preview_ready \
+                        else "语音准备中…（首次约 15 秒）"
+                try:
+                    ui.set_status(tip)
+                    ui.render()
+                except Exception as e:  # noqa: BLE001
+                    print(f"[kitchen] 启动画面渲染失败：{type(e).__name__}: {e}",
+                          file=sys.stderr)
+                if exit_event.is_set():
+                    pass
+                elif voice_input.warmup_sync():
+                    print("[kitchen] 常驻语音模型已就绪" if local_dev
+                          else "[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）",
+                          flush=True)
+                    _greet_ready(ui)
+                else:
+                    print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
+                if local_dev and not args.no_voice:
+                    # 后台预加载 VoxCPM2（约 20s+），避免第一条告警播报卡住
+                    local_voice.preload_tts_async()
+            elif preview_ready and not exit_event.is_set():
+                try:
+                    ui.set_status("画面已就绪 · 语音监听已关闭")
+                    ui.render()
+                except Exception:  # noqa: BLE001
+                    pass
+            _base_capture = board.make_capture_fn(args.out_dir, base_camera)
+
+            def capture_fn(target):
+                with cam_lock:
+                    return _base_capture(target)
+
+            # MiniCPM-o 实时问答：进程内会话优先；预检/连接前失败时交接到官方应用（P0）
+            omni_start_fn = None
+            omni_stop_fn = None
+            omni_available = False
+            if not args.no_omni and os.environ.get("KITCHEN_NO_OMNI") != "1":
+                omni_cfg = omni_realtime.OmniConfig.from_settings()
+                is_local_omni = (settings.profile() == "dev"
+                                 and getattr(omni_cfg, "protocol", "map") == "local")
+                if is_local_omni:
+                    # Mac dev：没有板端相机/AudioIO，用夹具帧 + 本机音频 worker 接通
+                    # misc_service/dev.sh omni（:19080 /backend）；服务在会话启动时按需拉起。
+                    from kitchen import local_omni as dev_omni
+                    frame_fn = dev_omni.make_dev_frame_fn(
+                        realtime_cam.latest_jpeg if realtime_cam is not None else None)
+                    audio_factory = dev_omni.make_local_audio_factory()
+                else:
+                    frame_fn = realtime_cam.latest_jpeg if realtime_cam is not None else None
+                    audio_factory = (omni_realtime.try_load_board_audio_factory(omni_cfg)
+                                     if omni_cfg.enabled and frame_fn is not None else None)
+                pause_watch = getattr(voice_input, "pause_watch", None) if voice_input is not None else None
+                resume_watch = getattr(voice_input, "resume_watch", None) if voice_input is not None else None
+                if (pause_watch is None and voice_input is not None
+                        and hasattr(voice_input, "_watch_pause")):
+                    pause_watch = voice_input._watch_pause.set
+                    resume_watch = voice_input._watch_pause.clear
+                omni_ctrl = omni_realtime.OmniMode(
+                    omni_cfg,
+                    frame_fn=frame_fn,
+                    audio_factory=audio_factory,
+                    before_audio=pause_watch,
+                    after_audio=resume_watch,
+                )
+                omni_available = omni_ctrl.available()
+                if omni_available:
+                    omni_start_fn = omni_ctrl.start
+                    omni_stop_fn = omni_ctrl.stop
+                else:
+                    print(f"[kitchen] 实时问答未启用：{omni_ctrl.inline_unavailable_reason() or '不可用'}",
+                          flush=True)
+
+            # 统一食材池注入：手机补图（收件箱）+ 随口说（板载 ASR）+ 实时台面抓帧
+            upload_kwargs: dict = {}
+            if args.photo_inbox:
+                from kitchen import photo_inbox as pi
+                box = pi.PhotoInbox(args.photo_inbox)
+                push_sink = sinks.get("push")
+
+                def _request(reason, dishes):
+                    rec = box.request(reason, dishes=dishes)
+                    if push_sink:
+                        try:
+                            push_sink(f"灶灵：{reason}。请用手机拍冰箱/橱柜上传补拍图。")
+                        except Exception as e:  # noqa: BLE001 — 推送失败不能让请求变失败
+                            print(f"[kitchen] 补图推送失败：{type(e).__name__}: {e}",
+                                  file=sys.stderr)
+                    return rec
+
+                upload_kwargs.update({
+                    "request_upload_fn": _request,
+                    "collect_upload_fn": lambda ing: pi.merge_uploads(box, ing),
+                })
+            if voice_input is not None:
+                upload_kwargs["listen_fn"] = voice_input.listen
+                if voice_input.ready and not exit_event.is_set():
+                    started = voice_input.start_watch(voice_queue.put, seconds=3.5)
+                    print(f"[kitchen] 常驻模式语音监听 {'已启动' if started else '未启动'}",
+                          flush=True)
+                upload_kwargs["voice_queue"] = voice_queue
+                upload_kwargs["watch_pause_fn"] = voice_input.pause_watch
+                upload_kwargs["watch_resume_fn"] = voice_input.resume_watch
+            if realtime_cam is not None:
+                upload_kwargs.update({
+                    "live_interval": args.live_interval,
+                    "live_frame_fn": realtime_cam.latest,
+                    "eco_preview_fn": realtime_cam.set_power_eco,
+                })
+            # 按需视觉验证：只在步骤切换/用户说完成/风险状态变化时后台单飞调用本地 VLM，
+            # 不阻塞 640×480 UI；可用 KITCHEN_VISUAL_VERIFY=0 关闭（默认开）。
+            if str(os.environ.get("KITCHEN_VISUAL_VERIFY", "1")).strip() != "0":
+                upload_kwargs.update({
+                    "visual_verify_fn": visual_verify.verify_step,
+                    "visual_risk_verify_fn": visual_verify.verify_risk,
+                })
+            # 闲时省电：屏幕/预览/可选语音分层休眠；0 关闭休眠时也关闭降亮。
+            # 优先级：显式 CLI > 环境变量 KITCHEN_IDLE_*_SEC > 家庭预设 > 默认 30/90s。
+            _idle_dim_arg = args.idle_dim_sec
+            _idle_sleep_arg = args.idle_sleep_sec
+            _hp = household.get("power") if isinstance(household.get("power"), dict) else {}
+            if _hp:
+                if not getattr(args, "_cli_idle_sleep", False) and "KITCHEN_IDLE_SLEEP_SEC" not in os.environ:
+                    _idle_sleep_arg = _hp.get("idle_sleep_sec", _idle_sleep_arg)
+                if not getattr(args, "_cli_idle_dim", False) and "KITCHEN_IDLE_DIM_SEC" not in os.environ:
+                    _idle_dim_arg = _hp.get("idle_dim_sec", _idle_dim_arg)
+            idle_sleep = max(0.0, float(_idle_sleep_arg or 0.0))
+            idle_dim = max(0.0, float(_idle_dim_arg or 0.0)) if idle_sleep > 0 else 0.0
+            upload_kwargs.update({
+                "idle_dim_sec": idle_dim,
+                "idle_sleep_sec": idle_sleep,
+                "idle_sleep_audio": bool(args.idle_sleep_audio),
+            })
+            sleep_patrol = max(0.0, float(args.sleep_patrol_sec or 0.0))
+            night_patrol = max(0.0, float(args.night_patrol_sec or 0.0))
+            dark_patrol = max(0.0, float(args.dark_patrol_sec or 0.0))
+            dark_threshold = float(args.dark_luma_threshold)
+            upload_kwargs.update({
+                "sleep_patrol_sec": sleep_patrol,
+                "night_patrol_sec": night_patrol,
+                "dark_patrol_sec": dark_patrol,
+                "night_start": str(args.night_start),
+                "night_end": str(args.night_end),
+                "dark_luma_threshold": dark_threshold,
+            })
+            if idle_sleep > 0:
+                print(f"[kitchen] 闲时省电已启用：降亮 {idle_dim:g}s / 熄屏 {idle_sleep:g}s"
+                      f"（语音唤醒{'关闭，仅触摸' if args.idle_sleep_audio else '保持'}）",
+                      flush=True)
+            if args.interval > 0 and (sleep_patrol > 0 or night_patrol > 0 or dark_patrol > 0):
+                print(f"[kitchen] 智能巡检降频：基准 {args.interval:g}s · 闲时 {sleep_patrol:g}s"
+                      f" · 夜间 {args.night_start}–{args.night_end} {night_patrol:g}s"
+                      f" · 暗光(≤{dark_threshold:g}) {dark_patrol:g}s；触摸/语音/画面变化即时恢复",
+                      flush=True)
+            run_result = None
             with board.busy_lock(args.lock or None):
                 run_result = board_ui.run_ui_loop(
                     ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
@@ -518,6 +535,8 @@ def _run(args) -> int:
                     **upload_kwargs,
                 )
         finally:
+            if exit_event.is_set():
+                print("[kitchen] 收到退出信号，释放相机/语音资源…", flush=True)
             # 先停相机（释放 VI/VO/ISP 资源），再关语音（恢复 npu/ai_isp 并停常驻线程）：
             # 避免相机仍打开时恢复 AI ISP 导致退出卡死/资源告警（启动时相机先开、ASR 后加载已验证可共存）。
             if realtime_cam is not None:
@@ -541,7 +560,7 @@ def _run(args) -> int:
 
     with board.busy_lock(args.lock or None):
         done = 0
-        while args.rounds == 0 or done < args.rounds:
+        while (args.rounds == 0 or done < args.rounds) and not exit_event.is_set():
             done += 1
             report = patrol(capture_fn, analyze_fn, sinks, log_path=log_path,
                             targets=targets, state=state, mode=args.mode,
@@ -557,7 +576,9 @@ def _run(args) -> int:
                 Path(args.json_out).write_text(
                     json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
             if args.rounds == 0 or done < args.rounds:
-                time.sleep(max(0.0, args.interval))
+                deadline = time.monotonic() + max(0.0, args.interval)
+                while not exit_event.is_set() and time.monotonic() < deadline:
+                    time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
     return 0
 
 
