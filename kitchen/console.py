@@ -529,6 +529,18 @@ class ConsoleApp:
         self._photo_verify_cache: dict = {"key": None, "result": None}
         self._csv_cache: dict = {"key": None, "text": ""}
         self._html_cache: dict = {"key": None, "limit": None, "text": ""}
+        # 2026-12-25 启动自愈：硬断电造成的 NUL 空洞/坏行先备份再原子修复，
+        # 管理台不再展示 bad_json 断链；纯 hash_mismatch（合法 JSON 篡改）保持原样。
+        try:
+            from . import log_health as _log_health
+            _rep = _log_health.repair_data_logs(self.data_dir)
+            for _it in _rep.get("files", []):
+                if _it.get("repaired"):
+                    print(f"[console] 日志自愈：{Path(_it['file']).name} 保留 {_it['lines_kept']} 行"
+                          f"（剔除 {_it['lines_removed']} 坏行，NUL {_it['nul_bytes']} 字节，"
+                          f"备份 {Path(_it['backup']).name}）", flush=True)
+        except Exception:  # noqa: BLE001 — 自愈失败不阻断管理台启动
+            pass
         self.simulator = Simulator(self)
 
     @property

@@ -257,6 +257,19 @@ def _wait_first_preview(ui, cam, *, timeout: float = 2.5,
 def _run(args) -> int:
     targets = parse_targets(args.targets)
     log_path = args.log or resolve_log()
+    # 2026-12-25 日志自愈：硬断电后 JSONL 可能出现 NUL 空洞/坏行，启动时
+    # 先备份原文件再原子修复（纯篡改 hash_mismatch 不重链），并让后续追加
+    # 使用 fsync 落盘。修复失败不阻断启动。
+    try:
+        from kitchen import log_health
+        _repair = log_health.repair_data_logs(Path(log_path).resolve().parent)
+        for _it in _repair.get("files", []):
+            if _it.get("repaired"):
+                print(f"[kitchen] 日志自愈：{Path(_it['file']).name} 保留 {_it['lines_kept']} 行"
+                      f"（剔除 {_it['lines_removed']} 坏行，NUL {_it['nul_bytes']} 字节，"
+                      f"备份 {Path(_it['backup']).name}）", flush=True)
+    except Exception as e:  # noqa: BLE001 — 自愈失败不能拦路
+        print(f"[kitchen] 日志自愈跳过：{type(e).__name__}: {e}", flush=True)
     # 部署/系统重启会发 SIGTERM：Python 默认直接终止，不跑 finally，相机/语音的
     # AX/ISP/VO 资源不会显式释放，多次部署后会耗尽 AX_POOL（新 App 屏显初始化卡死）。
     # 用事件标志触发主循环正常退出，统一走 finally 停相机、关语音再退出。

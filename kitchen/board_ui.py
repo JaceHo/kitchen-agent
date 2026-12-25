@@ -42,6 +42,7 @@ from . import brand
 from . import camera as camera_mod
 from . import continuity, context_router, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
 from . import experience_memory
+from . import log_health
 from . import feedback as feedback_mod
 from . import pantry_store
 from . import patrol_cadence
@@ -2108,16 +2109,13 @@ def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
 
 
 def _append_ui_event(path: str | None, event: str, **props) -> None:
-    """CRO 埋点：本地 JSONL（不阻塞、不抛错）。"""
+    """CRO 埋点：本地 JSONL（跨进程锁 + 整行 fsync，坏日志自愈见 log_health）。"""
     if not path:
         return
     rec = {"ts": round(time.time(), 3), "event": event, **props}
     try:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001
+        log_health.append_jsonl(path, rec, chain=False, fsync=True)
+    except Exception:  # noqa: BLE001 — 埋点失败不阻断 UI
         pass
 
 

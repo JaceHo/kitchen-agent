@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import sys
@@ -70,34 +69,13 @@ def append_event(log_path: str | Path, event: Event) -> str:
     探针 H2：断电可能截在多字节汉字中间（不是合法 UTF-8），按字节读写、
     逐行解码，坏尾行按空链续写，绝不让编码异常拖垮后续采集。
     """
-    p = Path(log_path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a+b") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            f.seek(0)
-            raw = f.read()
-            lines = [l for l in raw.splitlines() if l.strip()]
-            prev_hash = ""
-            if lines:
-                try:
-                    last = json.loads(lines[-1].decode("utf-8"))
-                    raw_prev = last.get("hash", "") if isinstance(last, dict) else ""
-                    # 探针 Y1：OTA/坏盘行可能把 hash 写成 null/数字/列表；旧实现
-                    # 直接拿它做 prev_hash + payload → TypeError，之后整条证据链
-                    # 永久写不进去。非字符串按空链续写，断点仍由 verify_chain 报告。
-                    prev_hash = raw_prev if isinstance(raw_prev, str) else ""
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    prev_hash = ""          # 半行崩溃（含截断汉字）残留：按空链续写
-            # 半行残行没有换行符结尾：先补一个换行再写（探针 N3/H2）。
-            if raw and not raw.endswith(b"\n"):
-                f.write(b"\n")
-            event.prev_hash = prev_hash
-            event.hash = _event_hash(prev_hash, event)
-            f.write((event.to_json() + "\n").encode("utf-8"))
-            f.flush()
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    from . import log_health
+    body = asdict(event)
+    body.pop("prev_hash", None)
+    body.pop("hash", None)
+    rec = log_health.append_jsonl(log_path, body, chain=True, fsync=True)
+    event.prev_hash = str(rec.get("prev_hash", "") or "")
+    event.hash = str(rec.get("hash", "") or "")
     return event.hash
 
 

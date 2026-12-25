@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -109,35 +108,14 @@ def entry_photo_path(entry: dict, audit_path: str | Path) -> Path | None:
 
 
 def append_audit(path: str | Path, entry: dict) -> dict:
-    """线程/进程安全追加一条记录并串哈希链，返回写盘后的记录（含 hash）。"""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    rec = dict(entry)
-    rec.pop("prev_hash", None)
-    rec.pop("hash", None)
-    with open(p, "a+b") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            f.seek(0)
-            raw = f.read()
-            lines = [ln for ln in raw.splitlines() if ln.strip()]
-            prev = ""
-            if lines:
-                try:
-                    last = json.loads(lines[-1].decode("utf-8"))
-                    val = last.get("hash", "") if isinstance(last, dict) else ""
-                    prev = val if isinstance(val, str) else ""
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    prev = ""
-            if raw and not raw.endswith(b"\n"):
-                f.write(b"\n")
-            rec["prev_hash"] = prev
-            rec["hash"] = hashlib.sha256((prev + _canonical(rec)).encode("utf-8")).hexdigest()
-            f.write((json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
-            f.flush()
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-    return rec
+    """线程/进程安全追加一条记录并串哈希链，返回写盘后的记录（含 hash）。
+
+    2026-12-25 抗断电修复：委托 ``log_health.append_jsonl`` —— 只读末尾一行
+    取 prev_hash（不再每次整文件读取），完整行写入后 flush + fsync，避免硬
+    断电把已分配块留成全零 NUL。
+    """
+    from . import log_health
+    return log_health.append_jsonl(path, entry, chain=True, fsync=True)
 
 
 def read_audit(path: str | Path) -> list[dict]:

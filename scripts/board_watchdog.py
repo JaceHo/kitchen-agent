@@ -264,9 +264,10 @@ class Watchdog:
                 pass
         if event and self.event_log:
             try:
-                self.event_log.parent.mkdir(parents=True, exist_ok=True)
-                with self.event_log.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(event, ensure_ascii=False) + "\n")
+                if str(ROOT) not in sys.path:
+                    sys.path.insert(0, str(ROOT))
+                from kitchen import log_health  # noqa: PLC0415
+                log_health.append_jsonl(self.event_log, event, chain=False, fsync=True)
             except Exception:  # noqa: BLE001
                 pass
 
