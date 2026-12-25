@@ -230,6 +230,23 @@ def repair_jsonl(path: str | Path, *, chain: bool | None = None,
             if chain is None:
                 chain = p.name in CHAINED_NAMES
             out["chain"] = bool(chain)
+            # 快路径：无 NUL 且末尾是完整合法 JSON 行 → 直接跳过，避免板端
+            # 每次启动把 13MB JSONL 全量 json.loads（实测 MIPS 上 ~15s 卡启动）。
+            if b"\x00" not in raw:
+                clean_tail = True
+                if raw and not raw.endswith(b"\n"):
+                    clean_tail = False
+                elif raw:
+                    tail = raw.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+                    try:
+                        obj_tail = json.loads(tail.decode("utf-8"))
+                        if not isinstance(obj_tail, dict):
+                            clean_tail = False
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        clean_tail = False
+                if clean_tail:
+                    out["clean_bytes"] = len(raw)
+                    return out
             blines = raw.splitlines()
             out["lines_before"] = len(blines)
             rows: list[dict] = []
