@@ -357,3 +357,245 @@ def snapshot_state(path: str | Path) -> tuple[int, int] | None:
         return int(st.st_size), int(st.st_mtime_ns)
     except OSError:
         return None
+
+# ---------------------------------------------------------------------------
+# 事件日志去重压缩（2026-12-25）
+#
+# 目的：清理历史里「画面/结论相同、每轮重复写」的无意义记录：
+# - events.jsonl：巡检每轮的 normal/log_only 空记录不是事件，全部剔除；同一
+#   目标同一天同一结论只保留首条与末条（保留首次发生与最新状态，证据照片不变）；
+#   非 patrol 事件原样保留。
+# - audit.jsonl：非巡检记录、手动巡检原样保留；自动巡检 round 与风险复核 verify
+#   按「天 + 语义签名」保留首条与末条，去掉每轮重复的「今天家里一切正常」/同一错误。
+# - ui_events.jsonl：按「天 + 去掉时间戳的完整事件」保留首条与末条，去掉 TV 环境
+#   噪声同一句话刷几千条。
+# 改写前整文件备份为 *.clean-<ts>.bak，链式文件重算 prev_hash/hash，保留审计链可验。
+# ---------------------------------------------------------------------------
+
+
+def _day_key(ts, offset_hours: int = 8) -> str:
+    try:
+        from datetime import datetime, timedelta, timezone
+        return datetime.fromtimestamp(float(ts), timezone(timedelta(hours=offset_hours))).strftime("%Y-%m-%d")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "unknown-day"
+
+
+def _is_meaningful_patrol_event(e: dict) -> bool:
+    """巡检 normal/log_only 空记录不算事件；异常/unknown/有实际动作的记录保留。"""
+    if e.get("source") != "patrol":
+        return True
+    v = e.get("verdict") if isinstance(e.get("verdict"), dict) else {}
+    if v.get("normal") is True and not str(e.get("hazard") or "").strip():
+        actions = [a for a in (e.get("actions") or [])
+                   if a not in ("", "log_only", None)]
+        if not actions:
+            return False
+    return True
+
+
+def _patrol_event_sig(e: dict) -> tuple:
+    v = e.get("verdict") if isinstance(e.get("verdict"), dict) else {}
+    hazard = str(e.get("hazard") or "")
+    if hazard.endswith("判定失败转人工") or str(e.get("confidence") or "") == "未知":
+        return ("unknown", str(v.get("summary") or "")[:80])
+    return ("abnormal", hazard, str(e.get("confidence") or ""))
+
+
+def compact_events(rows: list[dict]) -> tuple[list[dict], dict]:
+    """清理 events.jsonl 无意义重复记录（保持原顺序；不改写保留行正文）。"""
+    stats = {"before": len(rows), "dropped_normal": 0,
+             "dropped_duplicate": 0}
+    groups: dict[tuple, list[int]] = {}
+    keep: set[int] = set()
+    for i, e in enumerate(rows):
+        if not isinstance(e, dict):
+            continue
+        if e.get("source") != "patrol":
+            keep.add(i)
+            continue
+        if not _is_meaningful_patrol_event(e):
+            stats["dropped_normal"] += 1
+            continue
+        v = e.get("verdict") if isinstance(e.get("verdict"), dict) else {}
+        target = (v.get("target_id") or v.get("target_label")
+                  or e.get("hazard") or "global")
+        key = (_day_key(e.get("ts")), str(target), _patrol_event_sig(e))
+        groups.setdefault(key, []).append(i)
+    for idxs in groups.values():
+        keep.add(idxs[0])
+        keep.add(idxs[-1])
+    kept = [e for i, e in enumerate(rows) if i in keep]
+    stats["dropped_duplicate"] = len(rows) - stats["dropped_normal"] - len(kept)
+    stats["after"] = len(kept)
+    return kept, stats
+
+
+def _audit_round_group(a: dict):
+    kind, act = a.get("kind"), a.get("action")
+    m = a.get("meta") if isinstance(a.get("meta"), dict) else {}
+    if kind == "patrol" and act == "round":
+        if m.get("manual"):
+            return None
+        return ("round", _day_key(a.get("ts")), m.get("risk"),
+                str(a.get("title") or ""), str(a.get("summary") or ""),
+                tuple(str(x) for x in (a.get("abnormal") or [])))
+    if kind == "patrol" and act == "verify":
+        return ("verify", _day_key(a.get("ts")), str(a.get("title") or ""),
+                str(a.get("summary") or ""), m.get("status"),
+                m.get("risk_before"), m.get("risk_after"), m.get("reason"))
+    return None
+
+
+def compact_audit(rows: list[dict]) -> tuple[list[dict], dict]:
+    """清理 audit.jsonl：只压自动巡检 round/verify 的同日重复，其余全保留。"""
+    stats = {"before": len(rows), "dropped_duplicate": 0}
+    groups: dict[tuple, list[int]] = {}
+    keep: set[int] = set()
+    for i, a in enumerate(rows):
+        if not isinstance(a, dict):
+            continue
+        key = _audit_round_group(a)
+        if key is None:
+            keep.add(i)
+        else:
+            groups.setdefault(key, []).append(i)
+    for idxs in groups.values():
+        keep.add(idxs[0])
+        keep.add(idxs[-1])
+    kept = [a for i, a in enumerate(rows) if i in keep]
+    stats["dropped_duplicate"] = len(rows) - len(kept)
+    stats["after"] = len(kept)
+    return kept, stats
+
+
+def compact_ui_events(rows: list[dict]) -> tuple[list[dict], dict]:
+    """清理 ui_events.jsonl：同日完全同事件（忽略 ts）保留首末条。"""
+    stats = {"before": len(rows), "dropped_duplicate": 0}
+    groups: dict[tuple, list[int]] = {}
+    for i, e in enumerate(rows):
+        if not isinstance(e, dict):
+            continue
+        body = {k: v for k, v in e.items() if k != "ts"}
+        sig = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                         default=str)
+        groups.setdefault((_day_key(e.get("ts")), sig), []).append(i)
+    keep: set[int] = set()
+    for idxs in groups.values():
+        keep.add(idxs[0])
+        keep.add(idxs[-1])
+    kept = [e for i, e in enumerate(rows) if i in keep]
+    stats["dropped_duplicate"] = len(rows) - len(kept)
+    stats["after"] = len(kept)
+    return kept, stats
+
+
+def _rows_from_bytes(raw: bytes) -> tuple[list[dict], int]:
+    rows: list[dict] = []
+    bad = 0
+    for bline in raw.splitlines():
+        if not bline.strip():
+            continue
+        obj, _had_nul, valid = _clean_line(bline)
+        if obj is None:
+            if valid:
+                continue
+            bad += 1
+            continue
+        rows.append(obj)
+    return rows, bad
+
+
+def compact_data_logs(data_dir: str | Path, *, apply: bool = True,
+                      backup: bool = True, include_ui: bool = True) -> dict:
+    """清理历史 events/audit/ui_events 重复记录；默认只预演，apply=True 才写盘。"""
+    d = Path(data_dir)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    specs = [
+        ("events.jsonl", True, compact_events),
+        ("audit.jsonl", True, compact_audit),
+    ]
+    if include_ui:
+        specs.append(("ui_events.jsonl", False, compact_ui_events))
+    files: list[dict] = []
+    for name, chain, compactor in specs:
+        p = d / name
+        info = {"file": str(p), "exists": p.is_file(), "applied": False,
+                "before": 0, "after": 0, "dropped": 0,
+                "dropped_normal": 0, "dropped_duplicate": 0,
+                "bad_lines": 0, "backup": "", "error": ""}
+        if not p.is_file():
+            files.append(info)
+            continue
+        try:
+            with _file_lock(p):
+                if not p.is_file():
+                    files.append(info)
+                    continue
+                st = p.stat()
+                mode = stat.S_IMODE(st.st_mode)
+                raw = p.read_bytes()
+                rows, bad = _rows_from_bytes(raw)
+                kept, stats = compactor(rows)
+                info.update({
+                    "before": len(rows), "after": len(kept),
+                    "dropped": len(rows) - len(kept), "bad_lines": bad,
+                    "dropped_normal": stats.get("dropped_normal", 0),
+                    "dropped_duplicate": stats.get("dropped_duplicate", 0),
+                })
+                needs = bool(bad or len(kept) != len(rows))
+                if not apply or not needs:
+                    files.append(info)
+                    continue
+                out_rows = kept
+                if chain:
+                    prev = ""
+                    rechained: list[dict] = []
+                    for row in kept:
+                        rec = dict(row)
+                        rec.pop("prev_hash", None)
+                        rec.pop("hash", None)
+                        rec["prev_hash"] = prev
+                        rec["hash"] = chain_hash(prev, rec)
+                        prev = rec["hash"]
+                        rechained.append(rec)
+                    out_rows = rechained
+                data = "".join(
+                    json.dumps(r, ensure_ascii=False) + "\n" for r in out_rows
+                ).encode("utf-8")
+                bak_path = ""
+                if backup:
+                    bak_path = str(p.with_name(
+                        f"{p.name}.clean-{stamp}.bak"))
+                    n = 1
+                    while Path(bak_path).exists():
+                        bak_path = str(p.with_name(
+                            f"{p.name}.clean-{stamp}-{n}.bak"))
+                        n += 1
+                    _atomic_write_bytes(Path(bak_path), raw, mode=mode)
+                _atomic_write_bytes(p, data, mode=mode)
+                info.update({"applied": True, "backup": bak_path})
+                files.append(info)
+        except Exception as e:  # noqa: BLE001 — 清理失败不能破坏原日志
+            info["error"] = f"{type(e).__name__}: {e}"
+            files.append(info)
+    changed = any(f.get("applied") for f in files)
+    report = {
+        "ts": round(time.time(), 3),
+        "data_dir": str(d),
+        "apply": bool(apply),
+        "changed": changed,
+        "files": files,
+        "dropped_total": sum(int(f.get("dropped") or 0) for f in files),
+        "bad_lines_total": sum(int(f.get("bad_lines") or 0) for f in files),
+    }
+    if apply and changed:
+        try:
+            _atomic_write_bytes(
+                d / "log_cleanup_report.json",
+                json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8"),
+                mode=0o600,
+            )
+        except OSError:
+            pass
+    return report

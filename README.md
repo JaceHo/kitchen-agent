@@ -150,6 +150,13 @@ python3 scripts/board_preflight.py                    # 板到当天 preflight �
 # 手机/电脑统一服务：http://192.168.31.186:8770/（管理台） · 独立手机补拍页：http://192.168.31.186:8770/capture
 ```
 
+清理历史 events/audit/ui_events 里重复、无意义的巡检轮次（默认 dry-run；`--apply` 先备份 `*.clean-<ts>.bak` 再原子重写并重算哈希链）：
+
+```bash
+python3 scripts/clean_logs.py --data-dir /maixapp/zaoling/data          # 只预览
+python3 scripts/clean_logs.py --data-dir /maixapp/zaoling/data --apply  # 真机清理
+```
+
 板端（真机 qa 冒烟）：
 
 ```bash
