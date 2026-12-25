@@ -2204,6 +2204,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     last_reported_risk: dict = {"value": None}
     done = 0
     next_due = 0.0
+    manual_patrol_pending = False
     next_live = 0.0
     next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
@@ -3004,6 +3005,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # 跨轮告警边沿门：持续同一隐患只首轮响铃/TTS/推送（600s 后才提醒一次），
     # 避免每轮巡检重复触发，导致日志膨胀、TTS 抢占、屏幕永不熄屏。
     patrol_alert_gate: dict = {"repeat_sec": 600.0}
+    # 跨轮事件边沿门：画面/判定结论不变的轮次不写 events.jsonl / audit.jsonl，
+    # 也不重复屏显或播报，仅更新状态机并报告「本轮无新事件」。
+    patrol_event_gate: dict = {}
 
     def _start_omni_session(reason: str = "voice", text: str = "") -> bool:
         """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵」唤醒共用入口。"""
@@ -5590,64 +5594,76 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     if on_state is not None:
                         on_state(state)
                 last_report = report
-                ui.set_report(report, frame=cap.frame, state=state)
-                risk = str(report.get("risk") or "unknown")
-                _prev_reported_risk = last_reported_risk["value"]
-                last_reported_risk["value"] = risk
-                # 安全告警/风险跃变必须唤醒屏幕；正常 safe 巡检和「持续同一风险」
-                # 的后续轮次在休眠中静默完成（否则 screen 永远 active 全帧率渲染）。
-                risk_changed = risk != _prev_reported_risk
-                new_alert = bool(job["alerts"])
-                if new_alert or (risk in ("warn", "danger", "unknown")
-                                 and risk_changed):
-                    _user_activity("patrol_alert" if new_alert else "patrol_risk")
-                if job["alerts"]:
-                    ui.alert_sink(job["alerts"][-1])
-                if ui.page == "patrol":
-                    ui.set_status("待机")
-                # 声光电屏反馈：只在风险等级跃变到 warn/danger/unknown 时触发，
-                # 避免持续 danger 每轮重复闪灯/响铃造成告警轰炸。
-                _risk_fb_meta = None
-                if risk in ("warn", "danger", "unknown") and risk != _prev_reported_risk:
-                    _cue = feedback_mod.cue_for_risk(risk)
-                    _fb_voice = str(report.get("summary") or "")[:80]
-                    ui.emit_feedback(_cue, source="patrol", voice=_fb_voice)
-                    _risk_fb_meta = ui.feedback_meta(
-                        _cue, source="patrol", voice=_fb_voice)
-                risk_label = RISK_TEXT.get(risk, ("待判定",))[0]
-                details = []
-                for item in (report.get("detail") or [])[:6]:
-                    if not isinstance(item, dict):
-                        continue
-                    details.append({
-                        "target": item.get("target_label") or item.get("target_id") or "",
-                        "normal": bool(item.get("normal")),
-                        "summary": str(item.get("summary") or "")[:120],
-                        "hazards": item.get("hazards", []),
-                    })
-                _record_audit("patrol", "round",
-                              title=f"巡检 · {risk_label}",
-                              summary=str(report.get("summary") or ""),
-                              photo=cap.frame or _audit_live_photo(),
-                              meta={"risk": risk,
-                                    "abnormal": report.get("abnormal", []),
-                                    "points": report.get("points"),
-                                    "detail": details, "mode": job.get("spawn_mode"),
-                                    "prefilter": report.get("prefilter"),
-                                    "vlm_calls": report.get("vlm_calls"),
-                                    "model_contrib": report.get("model_contrib"),
-                                    "feedback": _risk_fb_meta})
-                # 风险状态变化才触发按需画面复核（首轮 warn/danger 也算安全相关变化）
-                if ((_prev_reported_risk is not None and risk != _prev_reported_risk)
-                        or (_prev_reported_risk is None and risk in ("warn", "danger"))):
-                    _harness_cycle(
-                        "risk_change",
-                        frame=(cap.frame or getattr(ui, "live_frame", None)
-                               or getattr(ui, "frame_path", None)),
-                        risk_before=str(_prev_reported_risk or "unknown"),
-                        risk_after=risk, trigger="patrol")
+                manual_run = bool(job.get("manual"))
+                no_new = bool(report.get("no_new_events")) and not manual_run
+                if no_new:
+                    # 同画面且判定结论未变化：保留上次屏显与审计，不重复告警/播报，
+                    # 只把状态栏更新为「本轮无新事件」，避免静态画面刷屏刷日志。
+                    if ui.page == "patrol":
+                        ui.set_status("待机 · 本轮无新事件")
+                else:
+                    ui.set_report(report, frame=cap.frame, state=state)
+                    risk = str(report.get("risk") or "unknown")
+                    _prev_reported_risk = last_reported_risk["value"]
+                    last_reported_risk["value"] = risk
+                    # 安全告警/风险跃变必须唤醒屏幕；正常 safe 巡检和「持续同一风险」
+                    # 的后续轮次在休眠中静默完成（否则 screen 永远 active 全帧率渲染）。
+                    risk_changed = risk != _prev_reported_risk
+                    new_alert = bool(job["alerts"])
+                    if new_alert or (risk in ("warn", "danger", "unknown")
+                                     and risk_changed):
+                        _user_activity("patrol_alert" if new_alert else "patrol_risk")
+                    if job["alerts"]:
+                        ui.alert_sink(job["alerts"][-1])
+                    if ui.page == "patrol":
+                        ui.set_status("待机")
+                    # 声光电屏反馈：只在风险等级跃变到 warn/danger/unknown 时触发，
+                    # 避免持续 danger 每轮重复闪灯/响铃造成告警轰炸。
+                    _risk_fb_meta = None
+                    if risk in ("warn", "danger", "unknown") and risk != _prev_reported_risk:
+                        _cue = feedback_mod.cue_for_risk(risk)
+                        _fb_voice = str(report.get("summary") or "")[:80]
+                        ui.emit_feedback(_cue, source="patrol", voice=_fb_voice)
+                        _risk_fb_meta = ui.feedback_meta(
+                            _cue, source="patrol", voice=_fb_voice)
+                    risk_label = RISK_TEXT.get(risk, ("待判定",))[0]
+                    details = []
+                    for item in (report.get("detail") or [])[:6]:
+                        if not isinstance(item, dict):
+                            continue
+                        details.append({
+                            "target": item.get("target_label") or item.get("target_id") or "",
+                            "normal": bool(item.get("normal")),
+                            "summary": str(item.get("summary") or "")[:120],
+                            "hazards": item.get("hazards", []),
+                        })
+                    _record_audit("patrol", "round",
+                                  title=f"巡检 · {risk_label}" + (" · 手动" if manual_run else ""),
+                                  summary=str(report.get("summary") or ""),
+                                  photo=cap.frame or _audit_live_photo(),
+                                  meta={"risk": risk,
+                                        "abnormal": report.get("abnormal", []),
+                                        "points": report.get("points"),
+                                        "detail": details, "mode": job.get("spawn_mode"),
+                                        "prefilter": report.get("prefilter"),
+                                        "vlm_calls": report.get("vlm_calls"),
+                                        "model_contrib": report.get("model_contrib"),
+                                        "new_events": report.get("new_events"),
+                                        "suppressed_events": report.get("suppressed_events"),
+                                        "frame_unchanged": report.get("frame_unchanged"),
+                                        "manual": manual_run,
+                                        "feedback": _risk_fb_meta})
+                    # 风险状态变化才触发按需画面复核（首轮 warn/danger 也算安全相关变化）
+                    if ((_prev_reported_risk is not None and risk != _prev_reported_risk)
+                            or (_prev_reported_risk is None and risk in ("warn", "danger"))):
+                        _harness_cycle(
+                            "risk_change",
+                            frame=(cap.frame or getattr(ui, "live_frame", None)
+                                   or getattr(ui, "frame_path", None)),
+                            risk_before=str(_prev_reported_risk or "unknown"),
+                            risk_after=risk, trigger="patrol")
                 done += 1
-            job.update({"result": None, "error": None, "alerts": []})
+            job.update({"result": None, "error": None, "alerts": [], "manual": False})
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
@@ -5717,12 +5733,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         cap, analyze_fn, _sinks, log_path=log_path,
                         targets=targets, state=_state, mode=_mode,
                         local_probe_fn=local_probe_fn, prefilter=prefilter,
-                        alert_gate=patrol_alert_gate)
+                        alert_gate=patrol_alert_gate,
+                        event_gate=patrol_event_gate)
                 except Exception as e:  # noqa: BLE001 — 巡检异常不能打崩 UI/预览
                     patrol_job["error"] = f"{type(e).__name__}: {e}"
 
+            spawn_manual = bool(manual_patrol_pending)
+            manual_patrol_pending = False
             patrol_job.update({"spawn_mode": spawn_mode, "alerts": alerts,
-                               "result": None, "error": None})
+                               "result": None, "error": None,
+                               "manual": spawn_manual})
             th = threading.Thread(target=_run_patrol, name="kitchen-patrol", daemon=True)
             patrol_job["thread"] = th
             th.start()
@@ -5896,6 +5916,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.render()
             elif act == "patrol":
                 _append_ui_event(ui_log, "patrol_manual")
+                manual_patrol_pending = True
                 next_due = 0.0
             elif act == "toggle_mode":
                 mode = "away" if mode == "home" else "home"

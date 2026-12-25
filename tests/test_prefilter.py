@@ -151,3 +151,112 @@ def test_patrol_reports_max_age_forced_reason(tmp_path):
     assert r2["detail"][0]["_prefilter"]["reused"] is False
     assert r2["detail"][0]["_prefilter"]["forced_reason"] == "max_age"
     assert r2["detail"][0]["_prefilter"]["age_s"] >= 60.0
+
+
+def test_prefilter_unknown_backoff_reuses_same_failed_frame_until_retry(tmp_path):
+    """同画面上的 JSON 损坏/unknown：冷却窗内复用（不烧 VLM），到期再探测。"""
+    from PIL import Image
+    from kitchen.prefilter import PrefilterState
+
+    img = tmp_path / "static.jpg"
+    Image.new("RGB", (64, 64), (90, 90, 90)).save(img, "JPEG")
+    now = [1000.0]
+    gate = PrefilterState(threshold=6.0, unknown_retry_sec=120.0,
+                          clock=lambda: now[0])
+    assert gate.lookup("stove", str(img)) is None
+    assert gate.last_probe["same_frame"] is None
+    gate.save("stove", {"normal": False, "summary": "JSON 损坏",
+                        "confidence": "未知"})
+
+    now[0] = 1060.0
+    reused = gate.lookup("stove", str(img))
+    assert reused and reused["_prefilter"]["reused"] is True
+    assert reused["_prefilter"]["reused_unknown"] is True
+    assert gate.last_probe["same_frame"] is True
+    s = gate.summary()
+    assert s["analyzed"] == 1 and s["skipped"] == 1 and s["unknown_reused"] == 1
+
+    now[0] = 1120.0
+    assert gate.lookup("stove", str(img)) is None       # 冷却到期，重新探测
+    assert gate.last_probe["same_frame"] is True
+    assert gate.summary()["analyzed"] == 2
+
+
+def test_patrol_event_gate_suppresses_unchanged_events_and_actions(tmp_path):
+    """画面与判定结论不变：不重复写事件、不重复屏显/播报，报告 no_new_events。"""
+    from PIL import Image
+    from kitchen.patrol import patrol
+    from kitchen.prefilter import PrefilterState
+    from kitchen.state import KitchenState
+
+    img = tmp_path / "static.jpg"
+    Image.new("RGB", (64, 64), (10, 120, 30)).save(img, "JPEG")
+    log = tmp_path / "events.jsonl"
+    gate = PrefilterState(threshold=6.0, unknown_retry_sec=120.0,
+                          clock=lambda: 1000.0)
+    event_gate, alert_gate = {}, {"repeat_sec": 600.0}
+    calls, actions = [], []
+
+    def analyze(frame):
+        calls.append(frame)
+        return {"scene": "灶台", "normal": False, "hazards": [],
+                "summary": "JSON 损坏", "confidence": "未知"}
+
+    sinks = {"screen_alert": lambda m: actions.append(m) or True,
+             "manual_confirm": lambda m: actions.append(m) or True}
+    targets = [{"id": "stove", "label": "灶台"},
+               {"id": "person", "label": "人在场"}]
+    st = KitchenState(mode="home")
+    r1 = patrol(lambda t: str(img), analyze, sinks, log_path=str(log),
+                targets=targets, state=st, mode="home", prefilter=gate,
+                alert_gate=alert_gate, event_gate=event_gate)
+    st = r1.pop("next_state")
+    assert r1["new_events"] == 2 and r1["no_new_events"] is False
+    lines1 = log.read_text().splitlines()
+    actions1 = list(actions)
+
+    r2 = patrol(lambda t: str(img), analyze, sinks, log_path=str(log),
+                targets=targets, state=st, mode="home", prefilter=gate,
+                alert_gate=alert_gate, event_gate=event_gate)
+    assert r2["new_events"] == 0 and r2["no_new_events"] is True
+    assert r2["suppressed_events"] == 2 and r2["frame_unchanged"] is True
+    assert "无新事件" in r2["summary"]
+    assert r2["vlm_calls"] == 0 and len(calls) == 1
+    assert log.read_text().splitlines() == lines1
+    assert actions == actions1
+
+
+def test_board_ui_static_patrol_audits_only_new_events(tmp_path):
+    """主循环连续两轮同画面：只落 1 条巡检审计，第二轮状态提示无新事件。"""
+    from PIL import Image
+    from tests.test_board_ui import _make_ui
+    from kitchen import audit_log, board_ui
+    from kitchen.prefilter import PrefilterState
+    from kitchen.state import KitchenState
+
+    img = tmp_path / "static.jpg"
+    Image.new("RGB", (64, 64), (180, 40, 30)).save(img, "JPEG")
+    ui, _fake = _make_ui(tmp_path)
+    gate = PrefilterState(threshold=6.0, unknown_retry_sec=120.0)
+    calls = []
+
+    def analyze(_frame):
+        calls.append(_frame)
+        return {"scene": "灶台", "normal": True, "hazards": [],
+                "summary": "正常", "confidence": "高"}
+
+    rep = board_ui.run_ui_loop(
+        ui, lambda t: str(img), analyze,
+        targets=[{"id": "stove", "label": "灶台"},
+                 {"id": "person", "label": "人在场"}],
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home",
+        interval=0.01, rounds=2, sinks={"log_only": lambda m: None},
+        live_interval=0.0, need_exit=lambda: False,
+        prefilter=gate, harness_enabled=False)
+    assert len(calls) == 1
+    entries = audit_log.read_audit(tmp_path / "audit.jsonl")
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "patrol" and entries[0]["action"] == "round"
+    assert rep["no_new_events"] is True and rep["frame_unchanged"] is True
+    assert "无新事件" in ui.status

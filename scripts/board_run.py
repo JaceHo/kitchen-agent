@@ -162,6 +162,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--prefilter-threshold", type=float,
                     default=float(os.environ.get("KITCHEN_PREFILTER_THRESHOLD", "6.0")),
                     help="16×16 灰度帧差阈值（0–255，默认 6.0；越大越省但更迟钝）")
+    ap.add_argument("--prefilter-unknown-retry-sec", type=float,
+                    default=float(os.environ.get(
+                        "KITCHEN_PREFILTER_UNKNOWN_RETRY_SEC", "120")),
+                    help="同画面 unknown/JSON 损坏判定的重试间隔秒（默认 120；0 关闭复用）")
     ap.add_argument("--no-omni", action="store_true",
                     help="关闭 MiniCPM-o 实时问答（进程内会话 + 官方应用交接）")
     ap.add_argument("--voice-seconds", type=float, default=4.0,
@@ -327,7 +331,8 @@ def _run(args) -> int:
     prefilter = PrefilterState(
         threshold=args.prefilter_threshold,
         enabled=(not args.no_prefilter
-                 and os.environ.get("KITCHEN_NO_PREFILTER") != "1"))
+                 and os.environ.get("KITCHEN_NO_PREFILTER") != "1"),
+        unknown_retry_sec=args.prefilter_unknown_retry_sec)
 
     if args.ui:
         from kitchen import board_ui
@@ -579,11 +584,14 @@ def _run(args) -> int:
 
     with board.busy_lock(args.lock or None):
         done = 0
+        alert_gate = {"repeat_sec": 600.0}
+        event_gate: dict = {}
         while (args.rounds == 0 or done < args.rounds) and not exit_event.is_set():
             done += 1
             report = patrol(capture_fn, analyze_fn, sinks, log_path=log_path,
                             targets=targets, state=state, mode=args.mode,
-                            local_probe_fn=local_probe_fn, prefilter=prefilter)
+                            local_probe_fn=local_probe_fn, prefilter=prefilter,
+                            alert_gate=alert_gate, event_gate=event_gate)
             nxt = report.pop("next_state", None)
             if nxt is not None:
                 state = nxt

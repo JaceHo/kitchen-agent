@@ -94,7 +94,7 @@
 | `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON（有界重试/unknown 降级） |
 | `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证接口 → 灶热证据（板端音频分类器尚未接入生产巡检，roadmap；无证据报 unknown） |
 | `kitchen/patrol.py` | 巡检编排 + 状态机集成 + 同帧/跨轮帧差预筛复用 + 本地 YOLO 旁证 |
-| `kitchen/prefilter.py` | 16×16 灰度帧差预筛（默认 `max_reuse_sec=60` 到期强制重判）+ 可复算 `call_budget` 成本账 |
+| `kitchen/prefilter.py` | 16×16 灰度帧差预筛（默认 `max_reuse_sec=60` 到期强制重判；生产同画面 unknown 冷却 120s 再探测）+ 可复算 `call_budget` 成本账；`patrol.event_gate` 边沿去重，同画面/同结论不重复写事件/审计/播报，报告 `no_new_events` |
 | `kitchen/state.py` | 双模式跨帧状态机（核心机制） |
 | `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
 | `kitchen/board_ui.py` | 松果CAM 640×480 触屏 UI（相机优先主视图 + 窄栏 + 语音/Omni/食材池） |

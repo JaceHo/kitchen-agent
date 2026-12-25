@@ -214,7 +214,8 @@ def _alert_gate_allows(alert_gate: dict | None, key: str, sig: tuple, now: float
 def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
            state: KitchenState | None = None, mode: str | None = None,
            audio_events=None, local_probe_fn=None, prefilter=None,
-           alert_gate: dict | None = None) -> dict:
+           alert_gate: dict | None = None,
+           event_gate: dict | None = None) -> dict:
     """跑一轮巡检（默认主作品的厨房三目标），返回报告；异常项各产生一条事件。
 
     state 传入上一轮状态时，按「离开厨房/在家」双模式计算灶热×在场时序风险
@@ -223,6 +224,10 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     降本/反脆弱：
     - 同一轮里 capture_fn 返回同一帧路径时，analyze_fn 只调用一次并复用结果
       （官方最佳实践「每轮单帧复用」；否则三目标会把同一张图送三次 MAP VLM）；
+    - event_gate（可选，跨轮持久 dict）做事件边沿去重：同一目标只有首次基线
+      或判定结果真正变化（正常↔异常、隐患/失败原因变化）才写 events.jsonl、
+      触发语音/屏幕动作；画面/结论不变的轮次只更新状态机并报告 no_new_events。
+      event_gate=None 保持旧行为（离线调用/单测不受影响）。
     - local_probe_fn（可选，板端预装 YOLO11 Pose）只做本地「人在场」旁证：
       VLM 漏字段/失败时兜底填入 person_present 并标注来源，冲突只记
       local_person_conflict 不静默覆盖云判定；probe 异常绝不阻断巡检。
@@ -239,6 +244,9 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
     vlm_calls = 0
     local_probe_calls = 0
     local_probe_available = 0
+    new_events = 0
+    suppressed_events = 0
+    frame_probes: list = []
     for target in targets:
         tid, label = _target_meta(target)
         if tid:
@@ -248,12 +256,18 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         frame_key = None
         prefilter_reuse = None
         prefilter_forced = None
+        probe_same = None
         try:
             frame = capture_fn(target)
             captured_frame = frame
             frame_key = _frame_cache_key(frame)
             if prefilter is not None:
                 prefilter_reuse = prefilter.lookup(tid or label, frame)
+                probe = getattr(prefilter, "last_probe", None)
+                if isinstance(probe, dict):
+                    probe_same = probe.get("same_frame")
+                    if probe_same is not None:
+                        frame_probes.append(bool(probe_same))
                 if prefilter_reuse is None:
                     prefilter_forced = getattr(prefilter, "last_forced", None)
             if prefilter_reuse is not None:
@@ -369,14 +383,39 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             # {"normal":true,"hazards":[{"item":"无危险","score":0.9}]}
             # 旧逻辑把「无危险」当高置信隐患 → 语音+推送误报。正常帧只记观察日志。
             top = {"item": "", "confidence": "低", "score": 0}
-        ev = Event(ts=time.time(), source="patrol", position="kitchen",
-                   scene=v.get("scene", ""), hazard=top.get("item", ""),
-                   confidence=top.get("confidence", "低"), score=top.get("score", 0),
-                   verdict=v, evidence=str(frame))
         _abnormal = bool(unknown or v.get("normal", True) is False)
         _sig = ((str(top.get("item") or ""),
                  str(top.get("confidence") or ""),
                  "unknown" if unknown else "abnormal") if _abnormal else ())
+        # 跨轮事件边沿签名：正常 / 异常隐患集合 / unknown 原因；同签名不是新事件。
+        # 这样静止画面即使 VLM 每轮返回同一「JSON 损坏」，也不会重复写事件、
+        # 重复响铃或刷审计。
+        if unknown:
+            outcome_sig = ("unknown", str(top.get("item") or ""),
+                           summary_s[:120])
+        elif _abnormal:
+            hazard_sig = tuple(sorted(
+                (str(h.get("item") or ""), str(h.get("confidence") or ""))
+                for h in clean_hazards if isinstance(h, dict)))
+            outcome_sig = ("abnormal", hazard_sig,
+                           str(top.get("confidence") or ""))
+        else:
+            outcome_sig = ("normal",)
+        is_new_event = True
+        if event_gate is not None:
+            _gkey = tid or label
+            _last_sigs = event_gate.setdefault("last_sig", {})
+            if _gkey in _last_sigs and _last_sigs.get(_gkey) == outcome_sig:
+                is_new_event = False
+                suppressed_events += 1
+            else:
+                _last_sigs[_gkey] = outcome_sig
+        if not is_new_event:
+            continue
+        ev = Event(ts=time.time(), source="patrol", position="kitchen",
+                   scene=v.get("scene", ""), hazard=top.get("item", ""),
+                   confidence=top.get("confidence", "低"), score=top.get("score", 0),
+                   verdict=v, evidence=str(frame))
         if _alert_gate_allows(alert_gate, tid or label, _sig, ev.ts):
             if _abnormal and _sig in round_alert_sigs:
                 ev.actions = []
@@ -389,6 +428,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             ev.actions = []
             ev.suppressed_repeat = True
         _append_quiet(log_path, ev)
+        new_events += 1
     _person_sources: dict[str, int] = {}
     for _v in verdicts:
         _src = _v.get("person_present_source")
@@ -406,10 +446,14 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         _audio_n = len(audio_events)
     else:
         _audio_n = 0
+    frame_unchanged = (all(frame_probes) if frame_probes else None)
     report = {"ts": time.time(), "points": len(targets),
               "abnormal": [v["target_label"] for v in verdicts if not v.get("normal", True)],
               "summary": summarize(verdicts), "detail": verdicts,
               "vlm_calls": vlm_calls,
+              "new_events": new_events,
+              "suppressed_events": suppressed_events,
+              "no_new_events": new_events == 0,
               "model_contrib": {
                   "vision": {"calls": vlm_calls,
                              "prefilter_reused_targets": _pf_reused,
@@ -421,6 +465,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                             "events": _audio_n},
               },
               "risk": "unknown"}          # 无 state 时如实 unknown，不省略键（探针 F 修）
+    if frame_unchanged is not None:
+        report["frame_unchanged"] = frame_unchanged
     if prefilter is not None:
         report["prefilter"] = prefilter.summary()
     # 时序状态机：只在包含 stove/person 的目标集上启用
@@ -484,6 +530,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
             _append_quiet(log_path, ev)
+            new_events += 1
         # 闭环对称性（探针 J5）：只升不降的告警链没有交代——回落 safe 也要上链，
         # 否则用户永远不知道「那件事处理完了没」。
         elif report["risk"] == "safe" and prev_risk != "safe":
@@ -495,6 +542,7 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                        evidence=json.dumps(report["fused"], ensure_ascii=False))
             ev.actions = run(ev, sinks)
             _append_quiet(log_path, ev)
+            new_events += 1
         # 用户可见口径一致性（本轮）：画面三点都 normal，但时序状态机已经判
         # warn/danger（如人站出画框、灶仍热且超过宽限）——不能再对用户说
         # 「今天家里一切正常」。风险结论优先，汇总如实点破风险。
@@ -505,6 +553,13 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
             report["summary"] = (
                 f"巡检目标均无异常，但当前风险为{report['risk']}："
                 f"{where}无人看管、灶台仍热，{tail}")
+    # event_gate 模式下：本轮没有新事件就明确报「无新事件」，不重复制造告警语义。
+    report["new_events"] = new_events
+    report["no_new_events"] = new_events == 0
+    if event_gate is not None and new_events == 0:
+        report["summary"] = (
+            "画面无变化，本轮无新事件。" if frame_unchanged
+            else "本轮无新事件。")
     return report
 
 

@@ -90,7 +90,8 @@ class PrefilterState:
     """
 
     def __init__(self, threshold: float = 6.0, enabled: bool = True, size: int = 16,
-                 max_reuse_sec: float = 60.0, clock=None):
+                 max_reuse_sec: float = 60.0, clock=None,
+                 unknown_retry_sec: float = 0.0):
         try:
             th = float(threshold)
         except (TypeError, ValueError, OverflowError):
@@ -103,6 +104,11 @@ class PrefilterState:
         except (TypeError, ValueError, OverflowError):
             mr = 60.0
         self.max_reuse_sec = mr if math.isfinite(mr) and mr >= 0 else 60.0
+        try:
+            ur = float(unknown_retry_sec)
+        except (TypeError, ValueError, OverflowError):
+            ur = 0.0
+        self.unknown_retry_sec = ur if math.isfinite(ur) and ur >= 0 else 0.0
         self.enabled = bool(enabled)
         self._clock = clock or time.monotonic
         self._sigs: dict[str, bytes] = {}
@@ -112,7 +118,10 @@ class PrefilterState:
         self._analyzed = 0
         self._skipped = 0
         self._forced_max_age = 0
+        self._unknown_reused = 0
         self.last_forced: dict | None = None
+        # 最近一次 lookup 的帧差探针（即使判定 unknown 也提供同帧证据，供静默去重）。
+        self.last_probe: dict | None = None
 
     def _is_unknown(self, v: dict) -> bool:
         if v.get("_error"):
@@ -123,36 +132,73 @@ class PrefilterState:
             ("判定失败", "解析失败", "JSON 损坏", "采集/判定失败"))
 
     def lookup(self, key: str, frame) -> dict | None:
-        """决定本轮是否复用；复用返回带 _prefilter 标注的旧判定副本。"""
+        """决定本轮是否复用；复用返回带 _prefilter 标注的旧判定副本。
+
+        last_probe 记录本轮与上一帧的差异（diff/same_frame/had_prev），即使
+        上一判定 unknown 未复用也会填写，让巡检层区分「同画面重复失败」与
+        「画面真的变了」。unknown_retry_sec>0 时，同画面上的 unknown 判定在
+        冷却窗内复用（避免每轮重复烧 VLM/刷同一错误），到期再探测一次；
+        默认 0 保持旧契约：unknown/error 永不缓存。
+        """
         self.last_forced = None
+        self.last_probe = None
         if not self.enabled:
             return None
         self._total += 1
         try:
             cur = frame_signature(frame, size=self.size)
         except Exception:                 # noqa: BLE001 — 帧读不到一律分析（fail-open）
+            self.last_probe = {
+                "key": key, "frame_ok": False, "had_prev": False,
+                "same_frame": None, "diff": None, "threshold": self.threshold,
+            }
             self._analyzed += 1
             return None
         prev = self._sigs.get(key)
         prev_v = self._verdicts.get(key)
+        had_prev = prev is not None and isinstance(prev_v, dict)
+        diff = signature_diff(prev, cur) if had_prev else None
+        same_frame = bool(
+            had_prev and diff is not None and math.isfinite(diff)
+            and diff < self.threshold)
         self._sigs[key] = cur
-        if (prev is not None and isinstance(prev_v, dict)
-                and not self._is_unknown(prev_v)):
-            diff = signature_diff(prev, cur)
-            if math.isfinite(diff) and diff < self.threshold:
-                now = float(self._clock())
-                saved = float(self._saved_at.get(key, now))
-                age = max(0.0, now - saved)
-                if age >= self.max_reuse_sec:
-                    # 静止画面也不能无限复用旧判定：到期强制重新看一次。
-                    self._forced_max_age += 1
-                    self.last_forced = {
-                        "forced_reason": "max_age",
+        self.last_probe = {
+            "key": key, "frame_ok": True, "had_prev": bool(had_prev),
+            "same_frame": same_frame if had_prev else None,
+            "diff": (round(float(diff), 3)
+                     if diff is not None and math.isfinite(diff) else None),
+            "threshold": self.threshold,
+            "prev_unknown": bool(had_prev and self._is_unknown(prev_v)),
+        }
+        if same_frame:
+            now = float(self._clock())
+            saved = float(self._saved_at.get(key, now))
+            age = max(0.0, now - saved)
+            if self._is_unknown(prev_v):
+                if self.unknown_retry_sec > 0 and age < self.unknown_retry_sec:
+                    self._unknown_reused += 1
+                    self._skipped += 1
+                    v = dict(prev_v)
+                    v["_prefilter"] = {
+                        "reused": True,
+                        "reused_unknown": True,
+                        "diff": round(float(diff), 3),
+                        "threshold": self.threshold,
                         "age_s": round(age, 3),
-                        "max_reuse_sec": self.max_reuse_sec,
+                        "unknown_retry_sec": self.unknown_retry_sec,
                     }
-                    self._analyzed += 1
-                    return None
+                    return v
+            elif age >= self.max_reuse_sec:
+                # 静止画面也不能无限复用旧判定：到期强制重新看一次。
+                self._forced_max_age += 1
+                self.last_forced = {
+                    "forced_reason": "max_age",
+                    "age_s": round(age, 3),
+                    "max_reuse_sec": self.max_reuse_sec,
+                }
+                self._analyzed += 1
+                return None
+            else:
                 self._skipped += 1
                 v = dict(prev_v)
                 v["_prefilter"] = {
@@ -177,6 +223,8 @@ class PrefilterState:
             "enabled": self.enabled,
             "threshold": self.threshold,
             "max_reuse_sec": self.max_reuse_sec,
+            "unknown_retry_sec": self.unknown_retry_sec,
+            "unknown_reused": self._unknown_reused,
             **call_budget(self._total, self._analyzed),
             "skipped_dynamic": self._skipped,
             "forced_max_age": self._forced_max_age,
