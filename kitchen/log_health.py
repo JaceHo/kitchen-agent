@@ -490,35 +490,134 @@ def compact_ui_events(rows: list[dict]) -> tuple[list[dict], dict]:
     return kept, stats
 
 
-def _rows_from_bytes(raw: bytes) -> tuple[list[dict], int]:
-    rows: list[dict] = []
+def _scan_compact_rows(path: Path, kind: str) -> dict:
+    """逐行扫描并计算保留行（流式低内存：不把 9k+ 条 JSON 同时装进 64MB 板端）。"""
+    groups: dict[tuple, list] = {}
+    keep: dict[int, dict] = {}
+    rows_count = 0
     bad = 0
-    for bline in raw.splitlines():
-        if not bline.strip():
-            continue
-        obj, _had_nul, valid = _clean_line(bline)
-        if obj is None:
-            if valid:
+    normal_drop = 0
+    with path.open("rb") as fh:
+        for idx, bline in enumerate(fh):
+            if not bline.strip():
                 continue
-            bad += 1
-            continue
-        rows.append(obj)
-    return rows, bad
+            obj, _had_nul, valid = _clean_line(bline.rstrip(b"\r\n"))
+            if obj is None:
+                # 纯空行 (valid=True) 跳过；NUL/坏 JSON 计入 bad 并删除
+                if not valid:
+                    bad += 1
+                continue
+            rows_count += 1
+            if kind == "events":
+                if obj.get("source") != "patrol":
+                    keep[idx] = obj
+                    continue
+                if not _is_meaningful_patrol_event(obj):
+                    normal_drop += 1
+                    continue
+                v = obj.get("verdict") if isinstance(obj.get("verdict"), dict) else {}
+                target = (v.get("target_id") or v.get("target_label")
+                          or obj.get("hazard") or "global")
+                key = (_day_key(obj.get("ts")), str(target),
+                       _patrol_event_sig(obj))
+            elif kind == "audit":
+                key = _audit_round_group(obj)
+                if key is None:
+                    keep[idx] = obj
+                    continue
+            else:  # ui_events
+                body = {k: v for k, v in obj.items() if k != "ts"}
+                sig = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                 default=str)
+                key = (_day_key(obj.get("ts")), sig)
+            st = groups.get(key)
+            if st is None:
+                groups[key] = [idx, obj, None]
+            else:
+                if st[2] is not None:
+                    keep.pop(st[2][0], None)
+                st[2] = (idx, obj)
+    for idx0, first, last in groups.values():
+        keep[idx0] = first
+        if last is not None:
+            keep[last[0]] = last[1]
+    ordered = [(idx, keep[idx]) for idx in sorted(keep)]
+    dropped_dup = rows_count - normal_drop - len(ordered)
+    return {
+        "rows_count": rows_count, "kept": ordered, "bad": bad,
+        "dropped_normal": normal_drop, "dropped_duplicate": dropped_dup,
+    }
+
+
+def _copy_file_fsync(src: Path, dst: Path, mode: int | None) -> None:
+    import shutil
+    with src.open("rb") as fi, dst.open("wb") as fo:
+        shutil.copyfileobj(fi, fo, 65536)
+        fo.flush()
+        os.fsync(fo.fileno())
+    if mode is not None:
+        try:
+            os.chmod(dst, mode)
+        except OSError:
+            pass
+
+
+def _write_compact_file(path: Path, ordered: list[tuple[int, dict]], *,
+                        chain: bool, mode: int | None) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
+                                    dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            prev = ""
+            for _idx, row in ordered:
+                if chain:
+                    rec = dict(row)
+                    rec.pop("prev_hash", None)
+                    rec.pop("hash", None)
+                    rec["prev_hash"] = prev
+                    rec["hash"] = chain_hash(prev, rec)
+                    prev = rec["hash"]
+                    out = rec
+                else:
+                    out = row
+                f.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        try:
+            dfd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def compact_data_logs(data_dir: str | Path, *, apply: bool = True,
                       backup: bool = True, include_ui: bool = True) -> dict:
-    """清理历史 events/audit/ui_events 重复记录；默认只预演，apply=True 才写盘。"""
+    """清理历史 events/audit/ui_events 重复记录；默认只预演，apply=True 才写盘。
+
+    流式逐行扫描，内存只保留「首末条 + 非巡检行」，避免 64MB 板端 OOM。
+    """
     d = Path(data_dir)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     specs = [
-        ("events.jsonl", True, compact_events),
-        ("audit.jsonl", True, compact_audit),
+        ("events.jsonl", "events", True),
+        ("audit.jsonl", "audit", True),
     ]
     if include_ui:
-        specs.append(("ui_events.jsonl", False, compact_ui_events))
+        specs.append(("ui_events.jsonl", "ui", False))
     files: list[dict] = []
-    for name, chain, compactor in specs:
+    for name, kind, chain in specs:
         p = d / name
         info = {"file": str(p), "exists": p.is_file(), "applied": False,
                 "before": 0, "after": 0, "dropped": 0,
@@ -534,46 +633,29 @@ def compact_data_logs(data_dir: str | Path, *, apply: bool = True,
                     continue
                 st = p.stat()
                 mode = stat.S_IMODE(st.st_mode)
-                raw = p.read_bytes()
-                rows, bad = _rows_from_bytes(raw)
-                kept, stats = compactor(rows)
+                scan = _scan_compact_rows(p, kind)
+                ordered = scan["kept"]
                 info.update({
-                    "before": len(rows), "after": len(kept),
-                    "dropped": len(rows) - len(kept), "bad_lines": bad,
-                    "dropped_normal": stats.get("dropped_normal", 0),
-                    "dropped_duplicate": stats.get("dropped_duplicate", 0),
+                    "before": scan["rows_count"], "after": len(ordered),
+                    "dropped": scan["rows_count"] - len(ordered),
+                    "bad_lines": scan["bad"],
+                    "dropped_normal": scan["dropped_normal"],
+                    "dropped_duplicate": scan["dropped_duplicate"],
                 })
-                needs = bool(bad or len(kept) != len(rows))
+                needs = bool(scan["bad"] or len(ordered) != scan["rows_count"])
                 if not apply or not needs:
                     files.append(info)
                     continue
-                out_rows = kept
-                if chain:
-                    prev = ""
-                    rechained: list[dict] = []
-                    for row in kept:
-                        rec = dict(row)
-                        rec.pop("prev_hash", None)
-                        rec.pop("hash", None)
-                        rec["prev_hash"] = prev
-                        rec["hash"] = chain_hash(prev, rec)
-                        prev = rec["hash"]
-                        rechained.append(rec)
-                    out_rows = rechained
-                data = "".join(
-                    json.dumps(r, ensure_ascii=False) + "\n" for r in out_rows
-                ).encode("utf-8")
                 bak_path = ""
                 if backup:
-                    bak_path = str(p.with_name(
-                        f"{p.name}.clean-{stamp}.bak"))
+                    bp = p.with_name(f"{p.name}.clean-{stamp}.bak")
                     n = 1
-                    while Path(bak_path).exists():
-                        bak_path = str(p.with_name(
-                            f"{p.name}.clean-{stamp}-{n}.bak"))
+                    while bp.exists():
+                        bp = p.with_name(f"{p.name}.clean-{stamp}-{n}.bak")
                         n += 1
-                    _atomic_write_bytes(Path(bak_path), raw, mode=mode)
-                _atomic_write_bytes(p, data, mode=mode)
+                    _copy_file_fsync(p, bp, mode)
+                    bak_path = str(bp)
+                _write_compact_file(p, ordered, chain=chain, mode=mode)
                 info.update({"applied": True, "backup": bak_path})
                 files.append(info)
         except Exception as e:  # noqa: BLE001 — 清理失败不能破坏原日志
