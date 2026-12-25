@@ -150,11 +150,12 @@ python3 scripts/board_preflight.py                    # 板到当天 preflight �
 # 手机/电脑统一服务：http://192.168.31.186:8770/（管理台） · 独立手机补拍页：http://192.168.31.186:8770/capture
 ```
 
-清理历史 events/audit/ui_events 里重复、无意义的巡检轮次（默认 dry-run；`--apply` 先备份 `*.clean-<ts>.bak` 再原子重写并重算哈希链）：
+清理历史 events/audit/ui_events 里重复、无意义的巡检轮次（**在 Mac 上拉回清理再回传**，不要在 64MB 板端解析 8MB JSON；脚本默认 dry-run，`--apply` 先备份 `*.clean-<ts>.bak` 再原子替换并校验哈希链）：
 
 ```bash
-python3 scripts/clean_logs.py --data-dir /maixapp/zaoling/data          # 只预览
-python3 scripts/clean_logs.py --data-dir /maixapp/zaoling/data --apply  # 真机清理
+python3 scripts/clean_board_logs.py           # 只预览将清理多少行
+python3 scripts/clean_board_logs.py --apply   # 暂停 App→拉回清理→回传→恢复并校验
+# 已有本地副本时可直接清：python3 scripts/clean_logs.py --data-dir <dir> --apply
 ```
 
 板端（真机 qa 冒烟）：
