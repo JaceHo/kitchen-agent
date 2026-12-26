@@ -80,7 +80,8 @@ BANNED = [
      "GitHub 仓库已于 2026-12-23 设为 public：更新为公开发布口径"),
     (r"麦克风声纹旁证|声纹旁证（滋滋",
      "板端音频分类器尚未接入生产巡检：声纹只能写「接口/单测已备，roadmap」"),
-    (r"全双工可打断|真声学全双工", "真机声学打断未通过：只能写 QA USB 输入路径通过 + 内置麦待复测", True),
+    (r"全双工可打断|真声学全双工", "真机声学打断未通过：只能写近端输入路径支持随时打断；内置麦声学路径复测中", True),
+    (r"可随时打断", "内置麦声学路径复测中：统一写「近端输入路径支持随时打断；内置麦声学路径复测中」，不写无条件「可随时打断」", False),
     (r"当前 App 未接入|生成中打断当前未接入",
      "barge-in 已接入产品代码（QA USB 路径通过）：更新为当前实现/边界口径"),
 ]
@@ -98,10 +99,11 @@ RECIPE_TOTAL_PATTERNS = [
 
 # 必含句子：隐私精确口径的骨架（措辞可变，但关键词必须在）
 REQUIRED = {
-    "docs/PITCH.md": ["出网内容仅限", "非连续录像", "MAP", "结构化事件"],
+    "docs/PITCH.md": ["出网内容仅限", "非连续录像", "MAP", "结构化事件", "近端输入路径支持随时打断", "内置麦声学路径复测中"],
+    "docs/EVAL.md": ["近端输入路径支持随时打断", "内置麦声学路径复测中"],
     "docs/SUBMISSION-CHEATSHEET.md": ["非连续录像", "MAP", "结构化事件"],
     "docs/PROJECT.md": ["MAP", "结构化事件"],
-    "README.md": ["PITCH.md", "隐私"],
+    "README.md": ["PITCH.md", "隐私", "近端输入路径支持随时打断", "内置麦声学路径复测中"],
     "docs/LOCAL-MODEL.md": ["MiniCPM-V", "8.48s", "局域网"],
     "docs/JUDGE-QUICKSTART.md": ["claims_lint", "LOCAL-MODEL.md"],
     "docs/MODEL-CONTRIBUTION.md": ["本地模型", "MAP"],
