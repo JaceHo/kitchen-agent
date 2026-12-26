@@ -2366,10 +2366,10 @@ def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
     return sinks
 
 
-def _append_ui_event(path: str | None, event: str, **props) -> None:
+def _append_ui_event(path: str | None, event: str, /, **props) -> None:
     """CRO 埋点：本地 JSONL（跨进程锁 + 整行 fsync，坏日志自愈见 log_health）。"""
     if path:
-        rec = {"ts": round(time.time(), 3), "event": event, **props}
+        rec = {"ts": round(time.time(), 3), **props, "event": event}
         try:
             log_health.append_jsonl(path, rec, chain=False, fsync=True)
         except Exception:  # noqa: BLE001 — 埋点失败不阻断 UI
