@@ -2096,7 +2096,8 @@ class RealtimeEngine:
                         # 重放用 post-AEC/pre-duck：post 在播放期被 duck 到 0.2，
                         # 重放给 MAP 会小 14dB，ASR 容易听错/听不到。
                         _ring.append(now, pre)
-                        playing = _player.playing()
+                        _speaking = _player.playing()
+                        playing = _speaking
                         _aec_ok = _aec_ready(now)
                         if playing and not _aec_ok:
                             # AEC 未锁定/未收敛时板端回声就是原始满幅麦克风信号，
@@ -2162,10 +2163,13 @@ class RealtimeEngine:
                                     "thr": round(_pr["max_thr"], 3),
                                     "above": _pr["above"], "n": _pr["n"],
                                     "play": bool(playing),
+                                    "speak": bool(_speaking),
                                     "ready": bool(_aec_ok),
                                     "locked": _st2.get("locked"),
                                     "adapted": _st2.get("adapted"),
                                     "sup": round(float(_st2.get("suppress_db", 0.0)), 1),
+                                    "far_s": round(float(_st2.get("far_s", 0.0)), 1),
+                                    "near_s": round(float(_st2.get("near_s", 0.0)), 1),
                                     "probe": "aec" if raw is not None else "duck",
                                 })
                                 _pr.update({"n": 0, "max_rms": 0.0,
