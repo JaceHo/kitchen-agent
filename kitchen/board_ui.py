@@ -3395,8 +3395,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # 也不重复屏显或播报，仅更新状态机并报告「本轮无新事件」。
     patrol_event_gate: dict = {}
 
-    def _start_omni_session(reason: str = "voice", text: str = "") -> bool:
-        """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵」唤醒共用入口。"""
+    def _start_omni_session(reason: str = "voice", text: str = "",
+                            wake_label: str = "小灵") -> bool:
+        """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵/语音模式」唤醒共用入口。"""
         voice_triggered = reason in ("voice", "voice_auto", "voice_wake")
         patrol_alive = (patrol_job["thread"] is not None
                         and patrol_job["thread"].is_alive())
@@ -3449,7 +3450,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         q_text = str(text or "").strip()
         if reason == "voice_wake":
             ctx["trigger"] = "wake"
-            ctx["wake_word"] = "小灵"
+            ctx["wake_word"] = str(wake_label or "").strip() or "小灵"
         elif reason == "voice_auto":
             ctx["trigger"] = "auto"
         elif reason == "voice":
@@ -3475,7 +3476,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _flush_voice_queue()
             _append_ui_event(ui_log, "omni_start", mode=ui.omni_mode,
                              trigger=reason, text=str(text or "")[:60],
-                             has_initial_question=bool(ctx.get("initial_question")))
+                             has_initial_question=bool(ctx.get("initial_question")),
+                             wake=str(wake_label or "") if reason == "voice_wake" else "")
             has_iq = bool(ctx.get("initial_question"))
             if reason == "voice_auto":
                 ui.recipe_status = (
@@ -3486,9 +3488,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     "进入问AI：正在回答你的问题，不用重复；点结束退出" if has_iq
                     else "进入问AI：直接说话，可问这一步怎么做/火候；点结束退出")
             elif reason == "voice_wake":
-                ui.recipe_status = (
-                    "小灵已唤醒：正在回答你的问题，不用重复；点结束退出" if has_iq
-                    else "小灵已唤醒：我在听，直接说问题；点结束退出")
+                _wake_name = str(wake_label or "").strip() or "小灵"
+                if _wake_name == "小灵":
+                    ui.recipe_status = (
+                        "小灵已唤醒：正在回答你的问题，不用重复；点结束退出" if has_iq
+                        else "小灵已唤醒：我在听，直接说问题；点结束退出")
+                else:
+                    ui.recipe_status = (
+                        f"{_wake_name}已开启：正在回答你的问题，不用重复；点结束退出" if has_iq
+                        else f"{_wake_name}已开启：我在听，直接说问题；点结束退出")
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
@@ -3539,11 +3547,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         未命中/「灶灵」唤醒不走此函数，仍由原有本地确定性路由处理。
         """
         woke, rest = voice_attention.strip_omni_wake_word(text)
+        wake_label = "小灵"
+        if not woke:
+            woke, rest = voice_attention.strip_voice_mode_wake(text)
+            wake_label = "语音模式"
         if not woke:
             return False
         rest = str(rest or "").strip()
         _append_ui_event(ui_log, "voice_wake", text=str(text or ""),
-                         source=source, ok=True, wake="小灵",
+                         source=source, ok=True, wake=wake_label,
                          has_followup=bool(rest))
         _user_activity("voice")
         if ui.omni_state:
@@ -3559,9 +3571,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         q = rest
         if q and recipe_qa.is_explicit_ai_request(q) and len(q) <= 12:
             q = ""
-        _ok = _start_omni_session("voice_wake", q)
+        _ok = _start_omni_session("voice_wake", q, wake_label=wake_label)
         _append_ui_event(ui_log, "voice_ai_request", text=str(text or ""),
-                         source=source, trigger="wake", wake="小灵",
+                         source=source, trigger="wake", wake=wake_label,
                          has_followup=bool(q), ok=bool(_ok))
         return True
 
@@ -5449,6 +5461,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if voice_attention.is_omni_wake_word(text):
                 _q_ok = _handle_omni_wake(text, "ambient")
                 qa_trace.emit("flow.branch", branch="omni_wake", text=text,
+                              ok=bool(_q_ok), page=ui.page)
+                continue
+            # 「语音模式/打开语音模式/语音模式，<问题>」与「小灵」同级：任意页面、
+            # 巡检/烹饪/休眠降亮下都直接唤醒并进入 Omni，不得被模式分类或休眠门控拦下。
+            if voice_attention.is_voice_mode_wake(text):
+                _q_ok = _handle_omni_wake(text, "ambient")
+                qa_trace.emit("flow.branch", branch="voice_mode_wake", text=text,
                               ok=bool(_q_ok), page=ui.page)
                 continue
             _woke_ai, _wake_ai_rest = voice_attention.strip_wake_word(text)

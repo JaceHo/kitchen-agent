@@ -453,6 +453,9 @@ def _classify_mode_raw(text: str) -> str | None:
     if t in ("退出", "退出模式", "结束", "结束模式", "关闭", "关闭模式",
              "停止", "停止模式", "退出当前模式", "关闭当前模式", "结束当前模式"):
         return "patrol"
+    # 「语音模式/语音问答/语音对话」是 Omni 实时对话口令，不是烹饪/菜谱模式切换。
+    if re.search(r"语[音因英阴](?:模[式试事是型]|问答|对话|助手)", t):
+        return None
 
     # 显式「切到/返回 X」给出目的地，优先于其它子串。
     m = _MODE_SWITCH_RE.search(t)

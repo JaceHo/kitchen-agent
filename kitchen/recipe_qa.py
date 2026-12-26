@@ -55,6 +55,13 @@ _AI_CORE_RE = (
     r"(?:用|找)ai(?:问问|问问看|问问题|问|聊)"
     r")")
 _AI_REQUEST_RE = re.compile(r"^" + _AI_LEAD_RE + _AI_CORE_RE + r"$")
+# 显式「语音模式」口令（任意页面/模式可唤醒 Omni，且不得被「模式」后缀误判为菜谱模式）。
+_VOICE_MODE_RE = re.compile(
+    r"^(?:(?:请|麻烦你?|帮我|我想|我要|想|现在|那就|咱们?|你))?"
+    r"(?:(?:打开|进入|开启|切换到?|切换|启动|回到|来|用)(?:一下)?)?"
+    r"语[音因英阴](?:模[式试事是型]|问答|对话|助手)(?:模式)?(?:一下)?"
+    r"(?:吧|啊|呀|哦|呢|嘛)?$"
+)
 
 # 手动/唤醒后的开放式问题：交给问AI（携带当前菜谱上下文）。
 # 只匹配明确的疑问表达，避免把「还有西红柿吗」这类口述食材误判成开放问题。
@@ -99,7 +106,7 @@ def is_explicit_ai_request(text: str) -> bool:
     t = _norm(text).lower()
     if not t:
         return False
-    return bool(_AI_REQUEST_RE.search(t))
+    return bool(_AI_REQUEST_RE.search(t) or _VOICE_MODE_RE.match(t.replace(" ", "")))
 
 
 def is_open_question(text: str) -> bool:
