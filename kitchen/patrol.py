@@ -16,7 +16,8 @@ import time
 
 from .actions import run
 from .events import Event
-from .perception import fuse, is_placeholder_hazard, repair_hazard_item, to_state_inputs
+from .perception import (fuse, hazard_is_actionable, is_placeholder_hazard,
+                         repair_hazard_item, to_state_inputs)
 from .state import KitchenState, risk_level, update_state
 
 
@@ -362,7 +363,8 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 hc["score"] = _safe_score(hc.get("score", 0))
                 clean_hazards.append(hc)
             elif isinstance(h, str):
-                clean_hazards.append({"item": h, "confidence": "低", "score": 0})
+                clean_hazards.append({"item": h, "confidence": "低", "score": 0,
+                                      "_from_string": True})
         # 兜底（即使分析层来自别的 provider/旧缓存）：占位隐患词不得进入事件与播报
         for hc in clean_hazards:
             if is_placeholder_hazard(hc.get("item", "")):
@@ -374,7 +376,28 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 if not new_item:
                     hc["confidence"] = "低"
                     hc["score"] = 0.0
-        v["hazards"] = clean_hazards
+        # 误报边界（真实板端 2026-12-26）：低置信且无画面依据的脑补、以及
+        # 药瓶/瓶罐等与厨房安全无关的居家杂物，只留内部审计，不进 abnormal/
+        # summary/屏显/语音。全是被过滤项时把该点位恢复为正常并改写用户摘要。
+        actionable = [h for h in clean_hazards if hazard_is_actionable(h)]
+        filtered = [h for h in clean_hazards if not hazard_is_actionable(h)]
+        if filtered:
+            v["_filtered_low_hazards"] = filtered
+            raw_summary = str(v.get("summary", "") or "")
+            fail_like = (bool(v.get("_error")) or v.get("confidence") == "未知"
+                         or raw_summary.startswith(("判定失败", "解析失败", "JSON 损坏")))
+            if not actionable and v.get("normal", True) is False and not fail_like:
+                v["_raw_summary"] = raw_summary
+                v["normal"] = True
+                v["summary"] = "画面未见明确的厨房安全隐患。"
+            elif actionable:
+                items_txt = "、".join(
+                    str(h.get("item") or "").strip() for h in actionable[:2]
+                    if str(h.get("item") or "").strip())
+                if items_txt:
+                    v["_raw_summary"] = raw_summary
+                    v["summary"] = f"巡检发现：{items_txt}。"
+        v["hazards"] = actionable
         if prefilter is not None and prefilter_reuse is None:
             prefilter.save(tid or label, v)
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),

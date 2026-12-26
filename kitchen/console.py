@@ -47,6 +47,7 @@ from kitchen import feedback as feedback_mod  # noqa: E402
 from kitchen import household_presets as presets_mod  # noqa: E402
 from kitchen import pantry_store  # noqa: E402
 from kitchen import state as state_mod  # noqa: E402
+from kitchen.user_text import friendly_patrol_summary  # noqa: E402
 
 DEFAULT_PORT = 8770
 DEFAULT_HOST = "127.0.0.1"
@@ -1164,7 +1165,8 @@ class ConsoleApp:
             "kind_label": KIND_LABELS.get(kind, kind or "事件"),
             "action": action,
             "title": str(entry.get("title") or action or "事件"),
-            "summary": str(entry.get("summary") or ""),
+            "summary": friendly_patrol_summary(
+                entry.get("summary") or ""),
             "risk": risk,
             "risk_label": RISK_LABELS.get(risk, ""),
             "dish": str(meta.get("dish") or ""),
@@ -1423,8 +1425,9 @@ class ConsoleApp:
                 risk = str(meta.get("risk") or e.get("risk") or "")
                 risk_txt = f" · {RISK_LABELS.get(risk, risk)}" if risk else ""
                 photo_txt = "有截图" if st == "ok" else ("截图缺失" if st == "missing" else ("截图校验不一致" if st == "mismatch" else "无截图"))
+                _sum = friendly_patrol_summary(e.get("summary") or "")
                 lines.append(f"- {hm} [{KIND_LABELS.get(kind, kind)}{risk_txt}] {e.get('title') or e.get('action') or '事件'}"
-                             f" —— {e.get('summary') or ''}（证据：{photo_txt}）")
+                             f" —— {_sum}（证据：{photo_txt}）")
         else:
             lines.append("- 今日暂无事件记录。")
         lines += ["", "## 说明", "",
@@ -1519,7 +1522,8 @@ class ConsoleApp:
                 "kind_label": KIND_LABELS.get(str(e.get("kind") or ""), e.get("kind") or "事件"),
                 "action": e.get("action") or "",
                 "title": e.get("title") or e.get("action") or "事件",
-                "summary": e.get("summary") or "",
+                "summary": friendly_patrol_summary(
+                    e.get("summary") or ""),
                 "risk": meta.get("risk") or e.get("risk") or "",
                 "hash": str(e.get("hash") or "")[:12],
                 "cue": (meta.get("feedback") or {}).get("cue") if isinstance(meta.get("feedback"), dict) else "",
@@ -1637,7 +1641,8 @@ class ConsoleApp:
                 "time": _fmt_time(e.get("ts")),
                 "action": str(e.get("action") or ""),
                 "title": str(e.get("title") or ""),
-                "summary": str(e.get("summary") or ""),
+                "summary": friendly_patrol_summary(
+                    e.get("summary") or ""),
                 "step": meta.get("idx") if meta.get("idx") is not None else meta.get("step"),
                 "steps_total": meta.get("total") or meta.get("steps_total") or meta.get("total_steps"),
                 "via": str(meta.get("via") or ""),

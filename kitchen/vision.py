@@ -66,21 +66,30 @@ def _json_objects(text: str) -> list[dict]:
     return out
 
 PROMPT = (
-    "你是「灶台哨兵」的感知模块。审视这帧画面，只输出 JSON："
+    "你是「灶台哨兵」的感知模块，只负责厨房安全巡检。审视这帧画面，只输出一个合法 JSON 对象："
     '{"scene":"场景", "person_present":true/false,'
     '"appliances":[{"name":"燃气灶|电炉盘|电磁炉|微波炉|空气炸锅|none",'
     '"state":"running|warm|off|unknown","evidence":"可见依据",'
     '"confidence":"高/中/低"}],'
-    '"hazards":[{"item":"具体隐患（如：药品瓶罐/明火离人/电线杂乱）",'
-    '"evidence":"画面依据","action":"处置建议"}], "normal":true/false,'
+    '"hazards":[{"item":"具体可见的厨房安全隐患",'
+    '"evidence":"画面依据（必须写出直接看到什么）","action":"处置建议",'
+    '"confidence":"高/中/低"}], "normal":true/false,'
     '"summary":"一句话结论"}。'
     "【判定纪律】① state 只看可见证据，**禁止由器具名称推断状态**"
     "（实测教训：先分类再判状态会把电磁炉误报成燃气灶）；"
     "② 电磁炉/电陶炉没有火焰，正在加热的证据 = 锅内沸腾 / 大量蒸汽 / "
     "面板灯或数码管亮起；"
     "③ 器具名只是辅助提示，拿不准 name 就填 none，不要为填名而编造；"
+    "没有器具时 appliances 必须是空数组 []，不要写字符串 \"none\"；"
+    "appliances 数组里每个元素都必须是完整对象；"
     "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空；"
-    "⑤ hazards 的 item 必须写画面里真实看到的具体隐患，禁止把字段名、"
+    "⑤ hazards 只报直接威胁厨房安全的问题（明火离人、锅具干烧、燃气泄漏、"
+    "水槽溢水、电器进水/冒烟、漏电、烫伤等）。桌面上的个人物品、瓶罐、"
+    "收纳杂物、线材摆放等与厨房安全无关的居家杂物不属于安全隐患，"
+    "不要写入 hazards 或 summary；"
+    "⑥ 每条 hazard 必须有非空 evidence，写出画面中直接看到的依据；"
+    "没有依据就不要报；"
+    "⑦ hazards 的 item 必须写画面里真实看到的具体隐患，禁止把字段名、"
     "示例文字或空泛占位词当作 item。"
 )
 
@@ -264,6 +273,328 @@ def _normalize_verdict(d: dict) -> dict:
     return d
 
 
+def _strip_json_decorations(text: str) -> str:
+    """去掉代码围栏/中文引号，便于后续解析或修复。"""
+    t = str(text or "").strip()
+    t = re.sub(r"^```(?:json)?\s*", "", t, flags=re.I)
+    t = re.sub(r"\s*```$", "", t)
+    return (t.replace("“", '"').replace("”", '"')
+             .replace("‘", "'").replace("’", "'"))
+
+
+def _find_matching_bracket(s: str, start: int, open_ch: str, close_ch: str) -> int:
+    """找与 s[start] 匹配的闭合括号；尊重字符串转义。找不到返回 -1。"""
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _split_top_level_commas(s: str) -> list[str]:
+    """按括号/字符串之外的逗号切分数组内部片段。"""
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            cur.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            cur.append(ch)
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip() or parts:
+        parts.append("".join(cur))
+    return parts
+
+
+def _repair_appliances_arrays(s: str) -> str:
+    """修复弱模型常见畸形：appliances 数组里把 "none" 与 state/evidence 键值混排。
+
+    例：`"appliances": ["none", "state": "unknown", "evidence": "...", "confidence": "低"]`
+    → `"appliances": [{"name": "none", "state": "unknown", ...}]`。
+    其它字段/结构保持原样；只改括号内容本身非法的数组。
+    """
+    key_re = re.compile(r'"appliances"\s*:\s*\[')
+    out = s
+    pos = 0
+    while True:
+        m = key_re.search(out, pos)
+        if not m:
+            break
+        start = m.end() - 1
+        end = _find_matching_bracket(out, start, "[", "]")
+        if end < 0:
+            pos = m.end()
+            continue
+        inner = out[start + 1:end]
+        parts = _split_top_level_commas(inner)
+        objs: list[str] = []
+        fields: list[tuple[str, str]] = []
+        pending_name: str | None = None
+        malformed = False
+
+        def _flush() -> None:
+            nonlocal pending_name, fields
+            if fields:
+                name_lit = pending_name or '"none"'
+                body = ", ".join(f'"{k}": {v}' for k, v in fields)
+                objs.append("{" + f'"name": {name_lit}, ' + body + "}")
+                pending_name = None
+                fields = []
+
+        for raw_part in parts:
+            p = raw_part.strip()
+            if not p:
+                continue
+            if p.startswith("{"):
+                _flush()
+                if pending_name is not None:
+                    nm = pending_name.strip('"').lower()
+                    if nm != "none":
+                        objs.append("{" + f'"name": {pending_name}' + "}")
+                    pending_name = None
+                objs.append(p)
+                continue
+            kv = re.match(
+                r'^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*:\s*(.*?)\s*$',
+                p, re.S)
+            if kv:
+                malformed = True
+                key = kv.group(1) or kv.group(2)
+                val = (kv.group(3) or "").strip().rstrip(",").strip()
+                if not val:
+                    val = '""'
+                try:
+                    json.loads(val)
+                except Exception:
+                    val = json.dumps(val, ensure_ascii=False)
+                fields.append((key, val))
+                continue
+            # 裸字符串条目：前一个对象已结束则入列；否则记作当前器具名
+            _flush()
+            if pending_name is not None:
+                if pending_name.strip('"').lower() != "none":
+                    objs.append("{" + f'"name": {pending_name}' + "}")
+                pending_name = None
+            pending_name = p if p.startswith('"') else json.dumps(p, ensure_ascii=False)
+        _flush()
+        if pending_name is not None:
+            if pending_name.strip('"').lower() != "none":
+                objs.append("{" + f'"name": {pending_name}' + "}")
+        if not malformed:
+            pos = end + 1
+            continue
+        new_inner = "[" + ", ".join(objs) + "]"
+        out = out[:start] + new_inner + out[end + 1:]
+        pos = start + len(new_inner)
+    return out
+
+
+def _close_truncated_json(s: str) -> str:
+    """尽量补全被 max_tokens 截断的 JSON（闭合字符串与括号）。"""
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack and stack[-1] == ch:
+                stack.pop()
+    if not stack and not in_str:
+        return s
+    out = s
+    if in_str:
+        out += '"'
+    out = out.rstrip().rstrip(",")
+    # 尾随冒号缺值：不补 null（否则该字段变 None 跳过默认语义），让严格解析
+    # 失败后走 _salvage_verdict_fields 的字段级抢救。
+    if out.rstrip().endswith(":"):
+        return out.rstrip()
+    return out + "".join(reversed(stack))
+
+
+def _repair_verdict_json(text: str) -> str:
+    """针对 VLM 判定输出的结构化修复（不改动完全无判定字段的垃圾输入）。"""
+    s = _strip_json_decorations(text)
+    s = _repair_appliances_arrays(s)
+    # 常见尾逗号
+    s = re.sub(r",\s*([}\]])", r"\1", s)
+    # 未加引号的键（仅对象起始/逗号后）
+    s = re.sub(r'([{,]\s*)([A-Za-z_][\w-]*)\s*:', r'\1"\2":', s)
+    return _close_truncated_json(s)
+
+
+def _extract_json_string_field(s: str, key: str) -> str | None:
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*"((?:[^"\\]|\\.)*)"', s, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads('"' + m.group(1) + '"')
+    except Exception:
+        return m.group(1)
+
+
+def _extract_json_bool_field(s: str, key: str) -> bool | None:
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*(true|false)\b', s, re.I)
+    if not m:
+        return None
+    return m.group(1).lower() == "true"
+
+
+def _extract_array_text(s: str, key: str) -> str | None:
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*\[', s)
+    if not m:
+        return None
+    start = m.end() - 1
+    end = _find_matching_bracket(s, start, "[", "]")
+    if end < 0:
+        return s[start:]
+    return s[start:end + 1]
+
+
+def _salvage_verdict_fields(text: str) -> dict | None:
+    """严格解析与结构修复都失败时，按判定 schema 做字段级抢救。
+
+    仅当至少识别出两个判定字段才返回（垃圾输入仍走原有「JSON 损坏/解析失败」，
+    保持既有测试与日志口径）；救回的字段经过 _normalize_verdict 规整。
+    """
+    s = _strip_json_decorations(text)
+    found: dict = {}
+    scene = _extract_json_string_field(s, "scene")
+    if scene is not None:
+        found["scene"] = scene
+    summary = _extract_json_string_field(s, "summary")
+    if summary is not None:
+        found["summary"] = summary
+    for key in ("person_present", "normal"):
+        val = _extract_json_bool_field(s, key)
+        if val is not None:
+            found[key] = val
+
+    app_txt = _extract_array_text(s, "appliances")
+    if app_txt is not None:
+        wrapped = _repair_appliances_arrays(
+            '"appliances": ' + _close_truncated_json(app_txt))
+        app_fixed = wrapped.split(":", 1)[1].strip() if ":" in wrapped else app_txt
+        repaired = _close_truncated_json(app_fixed)
+        try:
+            obj = json.loads(repaired)
+            if isinstance(obj, list):
+                found["appliances"] = obj
+        except Exception:
+            # 逐个对象抢救
+            items = []
+            idx = 0
+            while True:
+                j = repaired.find("{", idx)
+                if j < 0:
+                    break
+                k = _find_matching_bracket(repaired, j, "{", "}")
+                if k < 0:
+                    break
+                try:
+                    it = json.loads(repaired[j:k + 1])
+                    if isinstance(it, dict):
+                        items.append(it)
+                except Exception:
+                    pass
+                idx = k + 1
+            if items:
+                found["appliances"] = items
+
+    haz_txt = _extract_array_text(s, "hazards")
+    if haz_txt is not None:
+        hazards: list[dict] = []
+        idx = 0
+        while True:
+            j = haz_txt.find("{", idx)
+            if j < 0:
+                break
+            k = _find_matching_bracket(haz_txt, j, "{", "}")
+            block = haz_txt[j:k + 1] if k >= 0 else haz_txt[j:]
+            if k >= 0:
+                idx = k + 1
+            else:
+                idx = len(haz_txt)
+            item = _extract_json_string_field(block, "item")
+            ev = _extract_json_string_field(block, "evidence")
+            act = _extract_json_string_field(block, "action")
+            conf = _extract_json_string_field(block, "confidence")
+            if item is not None or ev is not None:
+                hazards.append({
+                    "item": item or "",
+                    "evidence": ev or "",
+                    "action": act or "",
+                    "confidence": conf or "低",
+                })
+        # 字符串数组条目
+        if not hazards:
+            inner = haz_txt.strip()[1:-1].strip()
+            if inner:
+                for m in re.finditer(r'"((?:[^"\\]|\\.)*)"', haz_txt):
+                    try:
+                        hazards.append({"item": json.loads('"' + m.group(1) + '"')})
+                    except Exception:
+                        pass
+        found["hazards"] = hazards
+
+    if len(found) < 2:
+        return None
+    if "normal" not in found:
+        found["normal"] = not bool(found.get("hazards"))
+    if "summary" not in found and found.get("normal"):
+        found["summary"] = "画面未见明确异常。"
+    return found
+
+
 def parse_verdict(text: str) -> dict:
     """容错解析模型输出为结构化事件。"""
     text = "" if text is None else str(text)
@@ -293,19 +624,50 @@ def parse_verdict(text: str) -> dict:
         except Exception:
             pass
     if d is None:
+        # 结构修复：弱模型常见 appliances 数组把 "none" 与 state/evidence 混排
+        #（真实板端 2026-12-26：_raw 见 data/events.jsonl），严格 JSON 与
+        # parse_json_loose 都失败，但语义完整可救——修括号/键引号/尾逗号/截断。
+        starts = []
+        if m:
+            starts.append(m.group(0))
+        first_brace = text.find("{")
+        if first_brace >= 0:
+            starts.append(text[first_brace:])
+        for cand in starts:
+            repaired = _repair_verdict_json(cand)
+            obj = None
+            try:
+                obj = json.loads(repaired)
+            except Exception:
+                try:
+                    from .cooking import parse_json_loose
+                    obj = parse_json_loose(repaired)
+                except Exception:
+                    obj = None
+            if isinstance(obj, dict) and (verdict_keys & set(obj)):
+                d = obj
+                break
+    if d is None:
         # 贪婪匹配失败（两段 JSON 夹解释文字等）：扫描所有严格 JSON 对象，
         # 取含判定字段的最后一个（答案通常在复述之后）（探针 M2）
         cands = _json_objects(text)
-        if not cands:
-            if m:
-                return {"scene": "", "hazards": [], "normal": False,
-                        "summary": "JSON 损坏", "confidence": "未知",
-                        "_raw": text[:200]}
+        if cands:
+            picked = [o for o in cands if verdict_keys & set(o)]
+            d = picked[-1] if picked else cands[-1]
+    if d is None:
+        # 字段级抢救：保留可识别的判定字段，不让结构性畸形变成 unknown 告警；
+        # 完全无判定字段的垃圾输入仍走原失败口径（JSON 损坏/解析失败）。
+        salvaged = _salvage_verdict_fields(text)
+        if salvaged is not None:
+            return _normalize_verdict(salvaged)
+        has_obj = bool(m) or ("{" in text)
+        if has_obj:
             return {"scene": "", "hazards": [], "normal": False,
-                    "summary": "解析失败", "confidence": "未知",
+                    "summary": "JSON 损坏", "confidence": "未知",
                     "_raw": text[:200]}
-        picked = [o for o in cands if verdict_keys & set(o)]
-        d = picked[-1] if picked else cands[-1]
+        return {"scene": "", "hazards": [], "normal": False,
+                "summary": "解析失败", "confidence": "未知",
+                "_raw": text[:200]}
     return _normalize_verdict(d)
 
 

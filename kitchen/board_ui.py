@@ -56,6 +56,8 @@ from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
 from .patrol import KITCHEN_TARGETS, patrol
 from .power import IdlePowerPolicy
 from .state import KitchenState, acknowledge
+from .user_text import (friendly_patrol_alert, friendly_patrol_detail,
+                        friendly_patrol_summary, looks_technical)
 from .voice_flow import (classify_intent, classify_mode_command,
                          classify_recipe_choice, format_substitute_reply,
                          is_change_dish_command, is_food_tendency,
@@ -545,8 +547,17 @@ class KitchenUI:
         self.risk = str(report.get("risk", "unknown") or "unknown")
         if self.risk not in RISK_TEXT:
             self.risk = "unknown"
-        self.summary = str(report.get("summary", "") or "")
-        self.detail = list(report.get("detail") or [])
+        self.summary = friendly_patrol_summary(report.get("summary", ""))
+        detail_safe = []
+        for _d in (report.get("detail") or []):
+            if isinstance(_d, dict):
+                _dd = dict(_d)
+                if "summary" in _dd:
+                    _dd["summary"] = friendly_patrol_detail(_dd.get("summary"))
+                detail_safe.append(_dd)
+            else:
+                detail_safe.append(_d)
+        self.detail = detail_safe
         self.last_ts = float(report.get("ts") or time.time())
         # 完全相同的持续报告（同一风险、同一摘要）不重置「我在这里」确认；
         # 风险或摘要变化（新巡检结论）仍按旧语义复位，要求用户重新确认。
@@ -585,7 +596,17 @@ class KitchenUI:
         return True
 
     def alert_sink(self, msg: str) -> bool:
-        self.alert = str(msg)
+        text = str(msg)
+        # UI 永不直接暴露 JSON/解析错误：技术串先脱敏；保留既有「判定失败
+        # 转人工」内部状态文案供确认逻辑与回归断言，渲染时再转自然中文。
+        low = text.lower()
+        explicit_parse_error = any(
+            k in low for k in ("json", "解析", "损坏", "格式错误", "traceback",
+                               "exception", "runtimeerror", "typeerror",
+                               "keyerror", "valueerror", "urlerror", "timeout"))
+        if looks_technical(text) and not ("转人工" in text and not explicit_parse_error):
+            text = friendly_patrol_alert(text)
+        self.alert = text
         self.acknowledged = False
         self.render()
         return True
@@ -1462,7 +1483,8 @@ class KitchenUI:
         # 选中事件摘要条（底部按钮上方）
         if sel:
             title = str(sel.get("title") or "").strip()
-            summary = str(sel.get("summary") or "").strip()
+            summary = friendly_patrol_summary(
+                sel.get("summary") or "").strip()
             line = f"{title} · {summary}" if summary else title
             chars = max(20, int((w - 32) / (21 * 0.58)))
             self._draw_text(c, image, 16, band_y + 2, line, FG,
@@ -1516,7 +1538,7 @@ class KitchenUI:
     def _draw_global_alert(self, c, image, w: int, h: int) -> None:
         band_y = h - 138
         c.draw_rect(16, band_y, w - 32, 34, self._color(image, DANGER), thickness=-1)
-        c.draw_string(24, band_y + 5, str(self.alert)[:36],
+        c.draw_string(24, band_y + 5, friendly_patrol_alert(self.alert)[:36],
                       self._color(image, FG), scale=0.66)
 
 
@@ -1633,7 +1655,8 @@ class KitchenUI:
 
         if self.alert:
             c.draw_rect(16, band_y, w - 32, 34, self._color(image, DANGER), thickness=-1)
-            c.draw_string(24, band_y + 5, str(self.alert)[:36], self._color(image, FG), scale=0.66)
+            c.draw_string(24, band_y + 5, friendly_patrol_alert(self.alert)[:36],
+                          self._color(image, FG), scale=0.66)
         elif not self._draw_notice(c, image, 16, band_y, w - 32):
             ts = time.strftime("%H:%M:%S", time.localtime(self.last_ts)) if self.last_ts else "--:--:--"
             c.draw_string(16, band_y + 5, f"{self.status} · 上次巡检 {ts}",
@@ -5901,7 +5924,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _risk_fb_meta = None
                     if risk in ("warn", "danger", "unknown") and risk != _prev_reported_risk:
                         _cue = feedback_mod.cue_for_risk(risk)
-                        _fb_voice = str(report.get("summary") or "")[:80]
+                        _fb_voice = friendly_patrol_summary(
+                            report.get("summary") or "")[:80]
                         ui.emit_feedback(_cue, source="patrol", voice=_fb_voice)
                         _risk_fb_meta = ui.feedback_meta(
                             _cue, source="patrol", voice=_fb_voice)

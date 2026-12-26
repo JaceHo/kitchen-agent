@@ -13,6 +13,7 @@ import sys
 from typing import Callable
 
 from .perception import is_placeholder_hazard, repair_hazard_item
+from .user_text import friendly_spoken_alert
 
 HIGH, MID, LOW = 0.75, 0.40, 0.0
 
@@ -57,9 +58,8 @@ def spoken_alert_text(event) -> str:
         hazard, _ = repair_hazard_item(hazard, summary=summary)
     hazard = hazard or "发现异常"
     conf = str(getattr(event, "confidence", "") or "").strip()
-    if conf in ("未知", "unknown") or "判定失败" in hazard or "转人工" in hazard:
-        return f"巡检异常：{hazard}，请人工确认。"
-    return f"巡检提醒：{hazard}。"
+    # 用户态语音脱敏：未知/判定失败/解析错误不念内部技术串（JSON 损坏/转人工等）
+    return friendly_spoken_alert(hazard, conf)
 
 
 def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:

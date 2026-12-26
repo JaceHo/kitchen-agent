@@ -102,6 +102,39 @@ def repair_hazard_item(item, evidence="", action="", summary=""):
     return "", True
 
 
+_CLUTTER_HAZARD_RE = re.compile(
+    r"(?:药品|药瓶|药盒|药罐|保健品|瓶罐杂乱|瓶瓶罐罐|桌面杂物|杂物堆)")
+_KITCHEN_DANGER_RE = re.compile(
+    r"(?:明火|火焰|起火|冒烟|干烧|烧焦|燃气|煤气|泄漏|漏气|溢水|漏水|"
+    r"积水|漏电|触电|烫伤|无人看管|离人|易燃|进水)")
+
+
+def hazard_is_actionable(h) -> bool:
+    """隐患是否值得上屏/告警：低置信且无依据、或纯居家杂物的误报只留日志。
+
+    真实板端 2026-12-26：MiniCPM-V 把桌上的药瓶/瓶罐当 hazards（confidence=低、
+    evidence=""），旧逻辑仍进 abnormal/summary，UI 显示「需要留意：药品瓶罐」。
+    契约：有证据才升级；低置信无依据的模型脑补与厨房安全无关的居家杂物
+    不进入用户可见告警（调用方另存 _filtered_low_hazards 供审计排障）。
+    """
+    if not isinstance(h, dict):
+        return False
+    item = str(h.get("item") or "").strip()
+    if not item:
+        return False
+    if h.get("_from_string"):
+        return True
+    evidence = str(h.get("evidence") or "").strip()
+    conf = normalize_confidence(h.get("confidence", ""))
+    if conf not in ("高", "中") and not evidence:
+        return False
+    if _CLUTTER_HAZARD_RE.search(item):
+        blob = item + " " + evidence
+        if not _KITCHEN_DANGER_RE.search(blob):
+            return False
+    return True
+
+
 def normalize_confidence(conf):
     """英文/混合大小写置信度 → 高/中/低；不认识的原样返回（保守 0 分）。
 
