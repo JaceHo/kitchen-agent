@@ -186,6 +186,31 @@ def send_wechat(channel: str | None = None, title: str = "", content: str = "") 
         return False
 
 
+def cook_reminder_content(dish: str, due_timers: list[dict]) -> str:
+    """做菜提醒（步骤计时 / 独立提醒）的飞书正文：菜品 + 到点说明。"""
+    rows = [t for t in (due_timers or []) if isinstance(t, dict)]
+    if not rows:
+        return ""
+    name = str(dish or "").strip()
+    if name == "这道菜":
+        name = ""
+    lines: list[str] = []
+    if name:
+        lines.append(f"菜品：{name}")
+    prefix = f"「{name}」" if name else ""
+    for t in rows:
+        msg = str(t.get("voice") or "").strip()
+        if not msg:
+            continue
+        if prefix and msg.startswith(prefix):
+            msg = msg[len(prefix):].strip()
+        if msg:
+            lines.append(msg)
+    if not lines or (len(lines) == 1 and lines[0].startswith("菜品：")):
+        return ""
+    return "\n".join(lines)
+
+
 def push_sink(channel: str | None = None):
     """actions.run 的 push sink（签名 fn(str)，与 screen/voice 同构）。
 

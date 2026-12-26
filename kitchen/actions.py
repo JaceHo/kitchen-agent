@@ -13,7 +13,7 @@ import sys
 from typing import Callable
 
 from .perception import is_placeholder_hazard, repair_hazard_item
-from .user_text import friendly_spoken_alert
+from .user_text import friendly_spoken_alert, looks_technical
 
 HIGH, MID, LOW = 0.75, 0.40, 0.0
 
@@ -62,6 +62,33 @@ def spoken_alert_text(event) -> str:
     return friendly_spoken_alert(hazard, conf)
 
 
+_POSITION_LABELS = {"kitchen": "厨房", "living": "客厅", "door": "门口"}
+
+
+def push_alert_text(event) -> str:
+    """移动端（飞书）巡检告警正文：分行给人看，不暴露内部诊断串。
+
+    与屏幕/语音文案分离：屏幕保留 `[厨房] … (高)` 兼容旧确认逻辑，语音只念
+    自然中文，飞书推送则给出「位置 / 隐患 / 置信度 / 建议」结构。
+    """
+    hazard = str(getattr(event, "hazard", "") or "").strip()
+    if is_placeholder_hazard(hazard):
+        v = getattr(event, "verdict", None)
+        summary = v.get("summary", "") if isinstance(v, dict) else ""
+        hazard, _ = repair_hazard_item(hazard, summary=summary)
+    conf = str(getattr(event, "confidence", "") or "").strip()
+    pos_raw = str(getattr(event, "position", "") or "").strip()
+    pos = _POSITION_LABELS.get(pos_raw.lower(), pos_raw or "厨房")
+    if not hazard or looks_technical(hazard) or conf.lower() in ("未知", "unknown"):
+        body = friendly_spoken_alert(hazard, conf)
+        return f"位置：{pos}\n情况：{body}"
+    lines = [f"位置：{pos}", f"隐患：{hazard}"]
+    if conf:
+        lines.append(f"置信度：{conf}")
+    lines.append("请留意现场。" if conf == "中" else "请及时查看。")
+    return "\n".join(lines)
+
+
 def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
     """按事件分数选择动作并执行；返回实际执行的动作列表。"""
     conf = str(getattr(event, "confidence", "") or "").strip().lower()
@@ -75,10 +102,14 @@ def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
         if fn is None:
             continue
         # 单个外设挂掉（TTS/推送服务抽风）不能中断处置链：跳过并留痕（探针 V1 修）
-        message = (spoken_alert_text(event) if name == "voice_callout"
-                   else f"[{getattr(event,'position','?')}] "
-                        f"{getattr(event,'hazard','')} "
-                        f"({getattr(event,'confidence','')})")
+        if name == "voice_callout":
+            message = spoken_alert_text(event)
+        elif name == "push":
+            message = push_alert_text(event)
+        else:
+            message = (f"[{getattr(event,'position','?')}] "
+                       f"{getattr(event,'hazard','')} "
+                       f"({getattr(event,'confidence','')})")
         try:
             res = fn(message)
         except Exception as e:

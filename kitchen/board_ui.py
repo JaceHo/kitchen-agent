@@ -43,6 +43,7 @@ from . import camera as camera_mod
 from . import continuity, context_router, cooking, diet_dialogue, diet_memory, interaction, nutrition, recipe_qa, relation_index, social, voice_attention
 from . import experience_memory
 from . import log_health
+from . import notifier
 from . import feedback as feedback_mod
 from . import hw_key as hw_key_mod
 from . import pantry_store
@@ -2151,7 +2152,8 @@ def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
         "voice_callout": voice_callout,
     }
     if push:
-        sinks["push"] = board.make_push_sink()
+        sinks["push"] = board.make_push_sink(kind="patrol")
+        sinks["cook_push"] = board.make_push_sink(kind="cook")
     return sinks
 
 
@@ -2168,6 +2170,50 @@ def _append_ui_event(path: str | None, event: str, **props) -> None:
         qa_trace.mirror_ui_event(event, props)
     except Exception:  # noqa: BLE001 — 追踪失败不阻断 UI
         pass
+
+
+def notify_cook_reminders(cook, due_timers, push_fn, *, ui_log: str | None = None,
+                           async_send: bool = True) -> bool:
+    """把做菜步骤计时/独立提醒到点经飞书等推送通道发出（不阻塞 UI 主循环）。
+
+    - 只负责推送：语音/屏幕/审计仍由主循环既有路径处理；
+    - 推送内容含菜品与到点说明；成功/失败都写 ui_events.cook_notify 留证；
+    - async_send=True 时在 daemon 线程发送（HTTP 超时 5s 不能卡屏幕触摸）；
+      测试或脚本可传 False 同步取结果。
+    """
+    if not callable(push_fn):
+        return False
+    rows = [t for t in (due_timers or []) if isinstance(t, dict)]
+    if not rows:
+        return False
+    try:
+        dish = cooking.dish_name(getattr(cook, "dish", None) or {})
+    except Exception:  # noqa: BLE001 — 提醒推送不能因菜谱脏数据失败
+        dish = ""
+    content = notifier.cook_reminder_content(dish, rows)
+    if not content:
+        return False
+    meta = {
+        "count": len(rows),
+        "fired": [t.get("at") for t in rows if t.get("kind") != "alarm"],
+        "alarms": [t.get("id") for t in rows if t.get("kind") == "alarm"],
+    }
+
+    def _send() -> bool:
+        ok = False
+        try:
+            ok = bool(push_fn(content))
+        except Exception as e:  # noqa: BLE001 — 推送失败不影响已发生的语音/屏幕提醒
+            print(f"[kitchen] 做菜提醒推送失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
+            ok = False
+        _append_ui_event(ui_log, "cook_notify", ok=ok, **meta)
+        return ok
+
+    if not async_send:
+        return _send()
+    threading.Thread(target=_send, name="cook-notify", daemon=True).start()
+    return True
 
 
 def _qa_screen_snapshot(ui: "KitchenUI") -> dict:
@@ -5899,6 +5945,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                       meta={"fired": fired,
                                             "feedback": ui.feedback_meta(
                                                 "timer_due", source="cook_timer")})
+                    _cook_push = (sinks or {}).get("cook_push") if isinstance(sinks, dict) else None
+                    notify_cook_reminders(ui.cook, due_timers, _cook_push,
+                                          ui_log=ui_log)
             except Exception as e:  # noqa: BLE001 — 脏计时/异常不能打崩 UI 主循环
                 _append_ui_event(ui_log, "cook_timer_error",
                                  error=f"{type(e).__name__}: {e}"[:120])

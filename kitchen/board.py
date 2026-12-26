@@ -645,9 +645,19 @@ def make_voice_sink(*, tmp_dir: str | None = None, cache_dir: str | None = None,
 
 
 # ---------------------------------------------------------------- 推送 / sinks
-def make_push_sink():
-    """多通道推送 sink（默认飞书机器人）；当前通道凭据缺失返回 False（不伪装成已执行）。"""
+def make_push_sink(kind: str = "generic"):
+    """多通道推送 sink（默认飞书机器人）；当前通道凭据缺失返回 False（不伪装成已执行）。
+
+    kind: "patrol" → 标题「灶灵 · 巡检告警」；"cook" → 标题「灶灵 · 做菜提醒」；
+    其它（补图请求等）→ 标题「灶灵」。正文始终先过用户态脱敏。
+    """
     from . import notifier
+
+    titles = {
+        "patrol": f"{brand.BRAND_NAME} · 巡检告警",
+        "cook": f"{brand.BRAND_NAME} · 做菜提醒",
+    }
+    title = titles.get(str(kind or "").strip().lower(), brand.BRAND_NAME)
 
     def push(msg: str) -> bool:
         if not notifier.channel_ready():
@@ -657,7 +667,7 @@ def make_push_sink():
         safe_msg = friendly_patrol_alert(msg)
         try:
             # 修掉旧调用把正文当 channel 位置参数传的缺陷；标题/正文与 notifier.push_sink 对齐。
-            return bool(notifier.send_wechat(title=brand.BRAND_NAME, content=safe_msg))
+            return bool(notifier.send_wechat(title=title, content=safe_msg))
         except Exception as e:  # noqa: BLE001
             print(f"[kitchen] 推送失败：{type(e).__name__}: {e}", file=sys.stderr)
             return False
