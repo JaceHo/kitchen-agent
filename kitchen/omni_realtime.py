@@ -134,7 +134,7 @@ class OmniConfig:
     barge_listen_wait_s: float = 0.45
     barge_replay_gap_s: float = 0.95
     barge_require_aec: bool = True
-    barge_min_aec_suppress_db: float = 3.0  # AEC 锁定后仍需有效抑制，防错锁假打断
+    barge_min_aec_suppress_db: float = 10.0  # AEC 抑制不足时禁止近端打断，防饱和回声反复假打断
     barge_false_timeout_s: float = 1.6     # 1.5–2s 假打断恢复窗（LiveKit false_interruption_timeout）
     barge_resume_false: bool = True        # 超时无用户续说时恢复被停播的剩余回答
     barge_followup_min_speech_s: float = 0.20  # 停播后确认用户真的在说（短句也能确认）
@@ -238,7 +238,7 @@ class OmniConfig:
                 _num("aec_fixed_delay_ms", 160.0, float))),
             barge_in=_bool_env("KITCHEN_OMNI_BARGE", bool(_get("barge_in", True))),
             barge_threshold=max(0.02, _float_env("KITCHEN_OMNI_BARGE_THRESHOLD",
-                                                 _num("barge_threshold", 0.06, float))),
+                                                 _num("barge_threshold", 0.12, float))),
             barge_max_threshold=max(0.02, _float_env("KITCHEN_OMNI_BARGE_MAX",
                                                       _num("barge_max_threshold", 0.25, float))),
             barge_echo_ratio=max(1.0, _float_env("KITCHEN_OMNI_BARGE_RATIO",
@@ -261,7 +261,7 @@ class OmniConfig:
                                         bool(_get("barge_require_aec", True))),
             barge_min_aec_suppress_db=max(0.0, _float_env(
                 "KITCHEN_OMNI_BARGE_MIN_AEC_SUPPRESS_DB",
-                _num("barge_min_aec_suppress_db", 3.0, float))),
+                _num("barge_min_aec_suppress_db", 10.0, float))),
             barge_false_timeout_s=max(0.0, _float_env(
                 "KITCHEN_OMNI_BARGE_FALSE_TIMEOUT",
                 _num("barge_false_timeout_s", 1.6, float))),
@@ -2130,7 +2130,7 @@ class RealtimeEngine:
                 ring = None
                 if bool(getattr(self.config, "barge_in", True)):
                     vad = omni_barge.BargeVad(
-                        threshold=float(getattr(self.config, "barge_threshold", 0.06)),
+                        threshold=float(getattr(self.config, "barge_threshold", 0.12)),
                         max_threshold=float(getattr(self.config, "barge_max_threshold", 0.25)),
                         echo_ratio=float(getattr(self.config, "barge_echo_ratio", 1.6)),
                         far_ratio=float(getattr(self.config, "barge_far_ratio", 4.0)),
@@ -2157,7 +2157,7 @@ class RealtimeEngine:
                             st = _aec_obj.stats()
                             _aec_cache[2] = st
                             min_sup = float(getattr(
-                                self.config, "barge_min_aec_suppress_db", 3.0))
+                                self.config, "barge_min_aec_suppress_db", 10.0))
                             sup = float(st.get("suppress_db", 999.0))
                             _aec_cache[1] = (bool(st.get("locked"))
                                              and bool(st.get("adapted"))

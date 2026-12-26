@@ -18,6 +18,7 @@ def _pcm(amp: float, n: int = 320) -> bytes:
 def test_default_barge_threshold_ignores_echo_residual_but_allows_real_speech():
     cfg = omni_realtime.OmniConfig()
     assert cfg.barge_threshold >= 0.12
+    assert cfg.barge_min_aec_suppress_db >= 10.0
     v = omni_barge.BargeVad(
         threshold=cfg.barge_threshold,
         max_threshold=cfg.barge_max_threshold,
@@ -41,3 +42,14 @@ def test_default_barge_threshold_ignores_echo_residual_but_allows_real_speech():
         if onset is not None:
             break
     assert onset is not None
+
+
+def test_from_settings_uses_guarded_barge_defaults(monkeypatch):
+    """真板走 from_settings；默认下限必须同为 0.12 且 AEC 抑制门限 10dB。"""
+    monkeypatch.setenv("KITCHEN_ENV", "qa")
+    for k in ("KITCHEN_OMNI_BARGE_THRESHOLD",
+              "KITCHEN_OMNI_BARGE_MIN_AEC_SUPPRESS_DB"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = omni_realtime.OmniConfig.from_settings("qa")
+    assert cfg.barge_threshold >= 0.12
+    assert cfg.barge_min_aec_suppress_db >= 10.0
