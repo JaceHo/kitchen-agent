@@ -1933,8 +1933,6 @@ class RealtimeEngine:
             self._await_false_check = False
             if vad is not None:
                 vad.reset_followup()
-            # 在停播前取快照：停播后 AudioIO 的 duck 窗口关闭，近端探针不再收到小块。
-            snapshot = ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5) if ring is not None else b""
             payload = {"reason": "voice"}
             payload.update(getattr(self, "_barge_debug", {}) or {})
             self._emit("interrupted", payload)
@@ -1952,10 +1950,10 @@ class RealtimeEngine:
             if jpeg is not None:
                 lock = self._send_lock
                 if lock is None:
-                    await self._send_barge_frames(session, units, snapshot, jpeg)
+                    await self._send_barge_frames(session, units, ring, onset, jpeg)
                 else:
                     async with lock:
-                        await self._send_barge_frames(session, units, snapshot, jpeg)
+                        await self._send_barge_frames(session, units, ring, onset, jpeg)
             self._emit("status", {"text": "已打断，正在听你说…"})
             # 服务端若迟迟不发 listen，2.5s 后自动恢复接收，避免永久丢弃新回答。
             gen = self._barge_gen
@@ -2006,7 +2004,7 @@ class RealtimeEngine:
         finally:
             self._barge_pending = False
 
-    async def _send_barge_frames(self, session, units, snapshot: bytes, jpeg: bytes) -> None:
+    async def _send_barge_frames(self, session, units, ring, onset, jpeg: bytes) -> None:
         self._barge_gen += 1
         while True:
             try:
@@ -2026,6 +2024,14 @@ class RealtimeEngine:
                 await asyncio.wait_for(evt.wait(), timeout=wait_s)
             except asyncio.TimeoutError:
                 pass
+        pause_s = 0.35
+        # 打断确认后再取完整话头：onset 只覆盖 0.4s 持续语音的中间点，
+        # FL/listen 等待期间用户还在说；等一小段把尾音收进快照再重放，
+        # 否则重放只有半句，服务端听不出新问题（真板 12-26 实测）。
+        if pause_s > 0:
+            await asyncio.sleep(pause_s)
+        snapshot = (ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5)
+                    if ring is not None else b"")
         replay_units = pcm16_16k_units(snapshot)
         gap = max(0.0, float(getattr(self.config, "barge_replay_gap_s", 0.95)))
         for i, unit in enumerate(replay_units):
