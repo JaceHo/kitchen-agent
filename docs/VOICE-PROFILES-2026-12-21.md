@@ -113,8 +113,11 @@ Voice Design 每次生成都会重新采样音色，短告警+「声音低沉」
 修复（SOTA：参考音频锁定音色，官方 VoxCPM2 `reference_wav_path` / MAP `ref_audio`）：
 - `assets/voice_refs/patrol_male_steady_16k.wav`：用正常男声（F0≈122 Hz）应答句做
   16k 单声道参考音频；qa/prod 的 `voice.profiles.patrol.reference_audio` 指向它；
-  `VoiceSink` 合成时附 MAP `ref_audio` data URI，缓存 key 升 v3 纳入参考音频签名；
+  `VoiceSink` 合成时附 MAP `ref_audio` data URI，缓存 key 升 v4 纳入参考音频签名；
 - 巡检指令去掉「声音低沉」改为 `(自然清晰的成年男声，语气沉稳可靠，语速适中)`；
+- 真机复验发现 MAP VoxCPM2 **同时**给 `ref_audio` + 括号 Voice Design 风格前缀
+  会产出无浊音气声/耳语（pyin voiced=0、ZCR≈1–2kHz）；因此有参考音频时只送
+  `ref_audio` + 纯文本（实测 F0≈111Hz、voiced 正常），v4 缓存避免复用坏音色；
 - 所有 TTS（菜谱队列 + 后台巡检告警）统一串行播放护栏：播放前 pause 常驻监听、
   播完留 0.35s 尾音再 resume；播放窗内常驻队列只丢弃「像 TTS 回声」的文本
   （`voice_echo_dropped`），不吞「下一步 / 重复」等真实短命令；

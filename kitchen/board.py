@@ -436,11 +436,13 @@ class VoiceSink:
                     or os.environ.get("KITCHEN_TTS_MODEL")
                     or settings.get("voice.model", "") or "voxcpm2").strip()
         if profile is not None:
-            # 音色属于缓存身份（v3 起纳入参考音频签名）：同一文本巡检男声/烹饪女声
-            # 不能互相复用，换了参考音频/指令后旧缓存（可能已漂成极低沉男声）也失效。
+            # 音色属于缓存身份（v4 起纳入参考音频签名 + ref/design 合成方式）：
+            # 同一文本巡检男声/烹饪女声不能互相复用，换参考音频/指令或修复克隆
+            # 合成方式后旧缓存（可能漂成极低沉/气声男声）也必须失效。
             ref_sig = _reference_audio_signature(
                 getattr(profile, "reference_audio", ""))
-            material = (f"v3\0{model}\0{profile.id}\0"
+            synth_kind = "ref" if ref_sig != "-" else "design"
+            material = (f"v4\0{model}\0{profile.id}\0{synth_kind}\0"
                         f"{profile.instruction}\0{ref_sig}\0{str(msg)}")
         else:
             material = f"v1\0{model}\0{str(msg)}"
@@ -519,8 +521,15 @@ class VoiceSink:
         if mode is not None:
             from . import voice_profiles
             profile = voice_profiles.voice_profile(mode)
-            synth_text = voice_profiles.apply_voice_instruction(msg, profile.mode)
             ref_audio = str(getattr(profile, "reference_audio", "") or "").strip()
+            if ref_audio and self._synth_accepts_ref:
+                # 真机实测（2026-12-26）：MAP VoxCPM2 同时带 `ref_audio` 和括号
+                # Voice Design 风格前缀时，会输出无浊音的气声/耳语（pyin voiced=0，
+                # ZCR≈1–2kHz），听起来像怪异男声；只送参考音频 + 纯文本时稳定为
+                # 参考音色（F0≈111Hz，voiced 正常）。克隆模式只用参考音频定音色。
+                synth_text = str(msg)
+            else:
+                synth_text = voice_profiles.apply_voice_instruction(msg, profile.mode)
         seq = self._next_seq()
         cache_path: Path | None = None
         raw_cache = self._cache_path(msg, profile=profile)

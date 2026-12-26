@@ -239,6 +239,7 @@ def test_voice_sink_passes_reference_audio_for_qa(tmp_path, monkeypatch):
         tmp_dir=str(tmp_path / "tmp"), cache_dir=str(tmp_path / "cache"),
     )
     assert sink("巡检提醒：药品瓶。", mode="patrol") is True
-    assert seen and seen[0][0].startswith("(自然清晰的成年男声")
+    # 有参考音频锁音色时不能再叠括号 Voice Design 前缀（MAP 实测会变气声/耳语）
+    assert seen and seen[0][0] == "巡检提醒：药品瓶。"
     assert seen[0][1].endswith("assets/voice_refs/patrol_male_steady_16k.wav")
     assert Path(seen[0][1]).is_file()
