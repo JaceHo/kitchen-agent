@@ -3734,7 +3734,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.omni_status = "已打断，请说新的问题…"
                     ui.recipe_status = "已打断，请说新的问题"
                     _ev = {"reason": str(payload.get("reason") or "voice")[:40]}
-                    for _k in ("rms", "far", "base", "thr", "deep"):
+                    for _k in ("rms", "raw", "far", "base", "thr", "deep",
+                               "path", "aec_delay", "far_s", "near_s",
+                               "locked", "adapted", "sup"):
                         if _k in payload:
                             _ev[_k] = payload.get(_k)
                     _append_ui_event(ui_log, "omni_interrupted", **_ev)
