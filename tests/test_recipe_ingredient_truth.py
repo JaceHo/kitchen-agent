@@ -185,3 +185,21 @@ def test_recommend_uses_strict_ordered_groups_then_equal_weight_unordered_matche
     assert a["清炒胡萝卜丝"]["recognized_matches"] == b["清炒胡萝卜丝"]["recognized_matches"] == 1
     assert a["清炒胡萝卜丝"]["relevance"] == b["清炒胡萝卜丝"]["relevance"] == 0.5
     assert a["清炒胡萝卜丝"]["priority_group"] == 0 and b["清炒胡萝卜丝"]["priority_group"] == 1
+
+
+def test_audited_recipe_ingredient_and_step_gaps_stay_fixed():
+    """2026-12-26 菜谱审计：步骤用到的主料/裹粉必须进 needs/extra_needs，
+    重复别名统一，元步骤不得回流（完整审计见 docs/RECIPE-DATA-AUDIT-2026-12-26.md）。"""
+    by = {r["name"]: r for r in cooking.load_recipes()}
+    assert "鸡蛋" in by["丝瓜蛋花汤"]["needs"]
+    assert "鸡蛋" in by["青椒塞肉"]["needs"]
+    for name in ("煎鱼", "香煎巴沙鱼", "炸藕夹"):
+        assert "面粉" in cooking.recipe_needs(by[name]), name
+    assert "腐乳" in cooking.recipe_needs(by["腐乳空心菜"])
+    assert "粉条" in by["羊肉炖萝卜"].get("extra_needs", [])
+    assert "粉丝" not in by["羊肉炖萝卜"].get("extra_needs", [])
+    assert "虾仁" in by["炖蛋"]["needs"] and "虾" not in by["炖蛋"]["needs"]
+    for name in ("荷兰豆炒木耳", "香干炒肉", "酸辣鸡爪", "干煸鸡"):
+        steps = by[name]["steps"]
+        assert all("备好食材" not in s and "首先准备好所有的食材" not in s for s in steps), (name, steps)
+        assert all(not s[:1].isdigit() for s in steps), (name, steps)

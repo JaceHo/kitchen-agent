@@ -100,6 +100,8 @@ def _good():
     ({"steps": ["太短", "b"]}, "bad_steps"),
     ({"steps": ["合格", "", "合格"]}, "bad_steps"),
     ({"steps": ["合格", "合格"]}, "bad_steps"),         # 少于 3 步
+    ({"steps": ["备好食材", "下锅翻炒", "出锅装盘"]}, "bad_steps_meta"),
+    ({"steps": ["所有食材备好（西红柿、鸡蛋）", "下锅翻炒", "出锅装盘"]}, "bad_steps_meta"),
     ({"mins": 2}, "bad_mins"),
     ({"mins": "abc"}, "bad_mins"),
     ({"tags": ["神奇标签"]}, "bad_tags"),

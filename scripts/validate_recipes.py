@@ -24,7 +24,10 @@ from kitchen.cooking import (COMMON_INGREDIENTS, EXTRA_RECIPE_INGREDIENTS,  # no
 from kitchen.cooking import RECIPE_TAGS, TAG_ALIASES  # 单一真源（P1）
 
 
-_META_STEP_RE = re.compile(r"购买|食材集合|准备好所有材料|今天做图中|^使用[^，。]*粉$")
+_META_STEP_RE = re.compile(
+    r"购买|食材集合|准备好所有材料|今天做图中|^使用[^，。]*粉$"
+    r"|^备好食材$|^所有食材备好|首先准备好所有的食材$|^准备所有食材$"
+)
 _COOK_ACTION_RE = re.compile(r"炒|煮|炖|蒸|烤|煎|炸|烧|拌|焖|熬|焯|腌|烹|卤|烩|淋|煸|爆香|收汁|颠勺|调汁|打散|煮开|下锅|出锅|回锅|过油")
 _DANGLING_LAST_RE = re.compile(r"(随|和|或|与|至|到|再|先|后|；|，|、|（|\()$")
 
