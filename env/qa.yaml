@@ -59,7 +59,10 @@ voice:
       id: patrol_male_steady
       label: 沉稳男声
       gender: male
-      instruction: "(沉稳可靠的成年男声，声音低沉清晰，语速适中)"
+      instruction: "(自然清晰的成年男声，语气沉稳可靠，语速适中)"
+      # 参考音频锁定音色：VoxCPM2 Voice Design 每次重采样，短告警可能漂成极低沉男声；
+      # MAP `ref_audio` 用同一段参考音频保证所有巡检播报是同一个正常男声。
+      reference_audio: assets/voice_refs/patrol_male_steady_16k.wav
     recipe:
       id: recipe_female_warm
       label: 亲切女声

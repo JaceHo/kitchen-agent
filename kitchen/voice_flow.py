@@ -426,7 +426,7 @@ _MODE_SWITCH_RE = re.compile(
 _MODE_NEG_RE = re.compile(r"^(?:先?别|不要|不用|不想|不)(?:再|接着)?(?:切换?|进入?|打开?|开始|去|做|吃)?")
 
 
-def classify_mode_command(text: str) -> str | None:
+def _classify_mode_raw(text: str) -> str | None:
     """把一句 ASR 文本判成页面切换口令：``patrol`` / ``recipe`` / ``None``。
 
     正式模式名：巡检模式 / 烹饪模式；同时保留旧别名「菜谱 / 菜谱模式 / 今天吃什么」
@@ -492,6 +492,55 @@ def classify_mode_command(text: str) -> str | None:
             return "recipe"
         return None
     return None
+
+
+# 常驻监听（ambient）比手动点「语音」更容易听到环境噪声 / 板子自己的 TTS 尾音。
+# 这里只做一道严格收口：模式口令必须像一条明确指令，不能是「巡检提醒药品瓶罐」
+# 「巡检醒」这类长句/回声碎片；手动语音入口保持原有宽松识别（兼容 ASR 变体）。
+_AMBIENT_ECHO_HINTS = ("提醒", "告警", "检测到", "发现", "我就在", "灶台", "水槽",
+                       "好嘞", "已切到", "已回到", "有情况", "正在", "盯着")
+_AMBIENT_PATROL_RE = re.compile(
+    r"^(?:(?:开始|进入|回到|切到|切换到|换到|换成|转到|改成|转为|打开|回|去)(?:到)?)?"
+    r"(?:厨房)?(?:巡检|寻检|训检|巡护|巡视|看护|检查厨房|看厨房|看下厨房|看看厨房|"
+    r"监控厨房|监控下厨房|盯着厨房|厨房巡检|巡一下)"
+    r"(?:模式)?(?:一下)?(?:吧|呀|啊|哦|呢|嘛)?$"
+)
+
+
+def _ambient_mode_command_allowed(t: str, target: str) -> bool:
+    explicit = bool(_MODE_SWITCH_RE.search(t))
+    if explicit:
+        return True
+    has_exit = any(w in t for w in _MODE_EXIT_WORDS)
+    if target == "patrol":
+        if has_exit and ("模式" in t or "烹饪" in t or "菜谱" in t) and len(t) <= 12:
+            return True
+        core = _TAIL.sub("", t)
+        core = re.sub(r"(?:一下)$", "", core)
+        return bool(_AMBIENT_PATROL_RE.match(t) or _AMBIENT_PATROL_RE.match(core))
+    if any(h in t for h in _AMBIENT_ECHO_HINTS):
+        return False
+    if len(t) > 16:
+        return False
+    return True
+
+
+def classify_mode_command(text: str, *, ambient: bool = False) -> str | None:
+    """把一句 ASR 文本判成页面切换口令：``patrol`` / ``recipe`` / ``None``。
+
+    ambient=True 用于常驻监听队列：拒绝环境声/TTS 回声片段（如「巡检提醒药品瓶罐」
+    「巡检醒」「我就在巡检模式呢」）误触发切页播报；手动语音按钮仍走宽松模式。
+    """
+    target = _classify_mode_raw(text)
+    if not target or not ambient:
+        return target
+    raw = str(text or "")
+    t = _normalize(raw) or re.sub(r"[\s，。！？!?、,.]", "", raw)
+    if not t:
+        return None
+    if not _ambient_mode_command_allowed(t, target):
+        return None
+    return target
 
 
 # ---------------------------------------------------------------- 推荐/确认页语音决策

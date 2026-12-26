@@ -18,6 +18,7 @@ from __future__ import annotations
 import array
 import base64
 import hashlib
+import inspect
 import json
 import math
 
@@ -246,19 +247,87 @@ def _parse_sse_audio(raw: bytes) -> bytes:
     return b"".join(chunks)
 
 
+_REF_AUDIO_CACHE: dict[tuple[str, int, int], str] = {}
+_REF_AUDIO_LOCK = threading.Lock()
+
+
+def reference_audio_data_uri(path: str | Path | None) -> str | None:
+    """把参考音频文件编码成 MAP `ref_audio` 可用的 data URI（进程内按 mtime/size 缓存）。
+
+    VoxCPM2 官方用法指南明确：Voice Design 每次生成都会重新采样音色，只有参考音频
+    （reference_wav_path / `ref_audio`）能稳定说话人音色。文件缺失时返回 None 并打印
+    警告，调用方退回纯文本前缀（不阻断播报）。
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    try:
+        st = p.stat()
+    except OSError as e:
+        print(f"[kitchen] 音色参考音频不可读，退回文本音色描述：{p} ({e})",
+              file=sys.stderr)
+        return None
+    if not p.is_file() or st.st_size <= 0:
+        return None
+    key = (str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    with _REF_AUDIO_LOCK:
+        cached = _REF_AUDIO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    mime = "audio/mpeg" if p.suffix.lower() == ".mp3" else "audio/wav"
+    uri = f"data:{mime};base64,{base64.b64encode(p.read_bytes()).decode('ascii')}"
+    with _REF_AUDIO_LOCK:
+        # 只缓存最近用到的少量参考音频，避免长期驻留大量 base64
+        if len(_REF_AUDIO_CACHE) > 8:
+            _REF_AUDIO_CACHE.clear()
+        _REF_AUDIO_CACHE[key] = uri
+    return uri
+
+
+def _reference_audio_signature(path: str | Path | None) -> str:
+    raw = str(path or "").strip()
+    if not raw:
+        return "-"
+    p = Path(raw).expanduser()
+    try:
+        st = p.stat()
+        return f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return f"{p}:missing"
+
+
+def _callable_accepts_kwarg(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def synthesize_speech(text: str, out_wav: str | Path, *, opener=None,
                       api_base: str | None = None, api_key: str | None = None,
-                      model: str | None = None, timeout: float = 30) -> str:
-    """MAP VoxCPM2 合成语音写入 out_wav；返回 WAV 路径。失败抛异常。"""
+                      model: str | None = None, timeout: float = 30,
+                      reference_audio: str | Path | None = None) -> str:
+    """MAP VoxCPM2 合成语音写入 out_wav；返回 WAV 路径。失败抛异常。
+
+    reference_audio 非空时附带 MAP `ref_audio` data URI，锁定说话人音色（官方
+    VoxCPM2 可控克隆接口；括号前缀只作为风格控制）。
+    """
     base = (api_base or os.environ.get("MAP_API_BASE") or "").strip().rstrip("/")
     key = (api_key or settings.model_api_key() or "").strip()
     mdl = model or os.environ.get("VOXCPM_MODEL") or "VoxCPM2"
     if not base or not key or not str(text or "").strip():
         raise RuntimeError("TTS 配置不全（MAP_API_BASE / MAP_API_KEY / text）")
+    payload: dict[str, object] = {"model": mdl, "input": str(text),
+                                  "response_format": "wav"}
+    ref_uri = reference_audio_data_uri(reference_audio)
+    if ref_uri:
+        payload["ref_audio"] = ref_uri
     req = urllib.request.Request(
         base + "/audio/speech",
-        data=json.dumps({"model": mdl, "input": str(text),
-                         "response_format": "wav"}).encode(),
+        data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {key}"},
     )
@@ -342,6 +411,7 @@ class VoiceSink:
                  fallback_beep: bool = False, max_cache_files: int = 64,
                  beep_writer=write_beep_wav):
         self._synth = synth
+        self._synth_accepts_ref = _callable_accepts_kwarg(synth, "reference_audio")
         self._player = player
         self._tmp_dir = tmp_dir
         self.cache_dir = str(cache_dir) if cache_dir else None
@@ -366,9 +436,12 @@ class VoiceSink:
                     or os.environ.get("KITCHEN_TTS_MODEL")
                     or settings.get("voice.model", "") or "voxcpm2").strip()
         if profile is not None:
-            # 音色属于缓存身份：同一文本巡检男声/烹饪女声不能互相复用
-            material = (f"v2\0{model}\0{profile.id}\0"
-                        f"{profile.instruction}\0{str(msg)}")
+            # 音色属于缓存身份（v3 起纳入参考音频签名）：同一文本巡检男声/烹饪女声
+            # 不能互相复用，换了参考音频/指令后旧缓存（可能已漂成极低沉男声）也失效。
+            ref_sig = _reference_audio_signature(
+                getattr(profile, "reference_audio", ""))
+            material = (f"v3\0{model}\0{profile.id}\0"
+                        f"{profile.instruction}\0{ref_sig}\0{str(msg)}")
         else:
             material = f"v1\0{model}\0{str(msg)}"
         key = hashlib.sha256(material.encode("utf-8", "ignore")).hexdigest()[:32]
@@ -442,10 +515,12 @@ class VoiceSink:
         """
         profile = None
         synth_text = str(msg)
+        ref_audio = ""
         if mode is not None:
             from . import voice_profiles
             profile = voice_profiles.voice_profile(mode)
             synth_text = voice_profiles.apply_voice_instruction(msg, profile.mode)
+            ref_audio = str(getattr(profile, "reference_audio", "") or "").strip()
         seq = self._next_seq()
         cache_path: Path | None = None
         raw_cache = self._cache_path(msg, profile=profile)
@@ -472,7 +547,10 @@ class VoiceSink:
         out = d / f"kitchen_tts_{os.getpid()}_{seq}.wav"
         src: Path = out
         try:
-            wav = self._synth(synth_text, out)
+            if ref_audio and self._synth_accepts_ref:
+                wav = self._synth(synth_text, out, reference_audio=ref_audio)
+            else:
+                wav = self._synth(synth_text, out)
             if wav:
                 src = Path(wav)
         except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链

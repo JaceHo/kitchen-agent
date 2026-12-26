@@ -29,6 +29,10 @@ def test_all_envs_configure_male_patrol_and_female_recipe_profiles():
         assert recipe and "女声" in recipe
         assert settings.get("voice.profiles.patrol.gender", profile_name=profile) == "male"
         assert settings.get("voice.profiles.recipe.gender", profile_name=profile) == "female"
+    # qa/prod 巡检音色用固定参考音频锁定说话人，避免 Voice Design 在短告警上漂成极低沉男声
+    for profile in ("qa", "prod"):
+        ref = settings.get("voice.profiles.patrol.reference_audio", profile_name=profile)
+        assert ref and ref.endswith("assets/voice_refs/patrol_male_steady_16k.wav"), profile
 
 
 def test_voice_profile_env_override_and_prefixing(monkeypatch):
@@ -64,7 +68,7 @@ def test_voice_sink_uses_mode_profile_and_isolates_cache(tmp_path):
 
     assert sink("同一句话", mode="patrol") is True
     assert sink("同一句话", mode="recipe") is True
-    assert made[1].startswith("(沉稳可靠的成年男声")
+    assert made[1].startswith("(自然清晰的成年男声")
     assert made[2].startswith("(温柔亲切的成年女声")
     assert len(list((tmp_path / "cache").glob("tts_*.wav"))) == 3
 
@@ -221,3 +225,20 @@ def test_pin_voice_mode_pins_patrol_even_on_recipe_page():
     # 旧测试桩（单参）原样返回，不允许 TypeError
     plain = lambda m: got.append(("plain", m))  # noqa: E731
     assert board_ui._pin_voice_mode(plain, "patrol") is plain
+
+def test_voice_sink_passes_reference_audio_for_qa(tmp_path, monkeypatch):
+    monkeypatch.setenv("KITCHEN_ENV", "qa")
+    seen: list[tuple[str, str]] = []
+
+    def synth(text, out, *, reference_audio=None):
+        seen.append((text, str(reference_audio or "")))
+        return _wav(Path(out))
+
+    sink = board.VoiceSink(
+        synth=synth, player=lambda p: True,
+        tmp_dir=str(tmp_path / "tmp"), cache_dir=str(tmp_path / "cache"),
+    )
+    assert sink("巡检提醒：药品瓶。", mode="patrol") is True
+    assert seen and seen[0][0].startswith("(自然清晰的成年男声")
+    assert seen[0][1].endswith("assets/voice_refs/patrol_male_steady_16k.wav")
+    assert Path(seen[0][1]).is_file()

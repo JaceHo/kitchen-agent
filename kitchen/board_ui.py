@@ -2368,6 +2368,83 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     voice_out_q: queue.Queue = queue.Queue()
     voice_out_thread: threading.Thread | None = None
     voice_playing = {"active": False}
+    voice_play_lock = threading.Lock()
+    recent_tts_items: list[tuple[float, str]] = []
+
+    def _norm_echo_text(text: str) -> str:
+        return "".join(ch for ch in str(text or "").lower()
+                       if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+
+    def _record_tts_text(text: str) -> None:
+        """记下刚要念的文本，供常驻队列在播放窗内识别板子自己的回声。"""
+        t = _norm_echo_text(text)
+        if not t:
+            return
+        now = time.time()
+        recent_tts_items.append((now, t))
+        while recent_tts_items and now - recent_tts_items[0][0] > 8.0:
+            recent_tts_items.pop(0)
+
+    def _is_tts_echo(text: str) -> bool:
+        """常驻 ASR 文本是否像最近 6s 内 TTS 的回声/截断碎片。
+
+        只用于播放期间/尾音窗的丢弃判断，不拦「下一步 / 重复」这类真实短命令。
+        """
+        t = _norm_echo_text(text)
+        if len(t) < 2:
+            return False
+        now = time.time()
+        recent = [r for ts, r in recent_tts_items if now - ts <= 6.0]
+        if not recent:
+            return False
+        if any(h in t for h in ("提醒", "告警", "我就在", "灶台", "水槽", "好嘞",
+                                "已切到", "已回到", "有情况", "盯着")):
+            return True
+        for r in recent:
+            if not r:
+                continue
+            if t in r or r in t:
+                return True
+            if len(t) >= 4 and any(t[i:i + 4] in r for i in range(len(t) - 3)):
+                return True
+        # 「巡检醒」这类 2~4 字碎片：仅当刚念过含「巡检」的应答时才算回声；
+        # 明确口令（巡检 / 巡检模式 / 开始巡检）放行，避免误吞用户命令。
+        if (len(t) <= 4 and "巡检" in t
+                and t not in ("巡检", "巡检模式", "开始巡检", "回到巡检", "回到巡检模式")
+                and any("巡检" in r for r in recent)):
+            return True
+        return False
+
+    def _run_guarded_voice_play(fn, *args):
+        """串行化所有 TTS 播放（菜谱队列 + 后台巡检告警）并在播放前暂停常驻监听。
+
+        之前只有菜谱语音队列会 pause/resume，巡检后台告警直接调语音 sink：板子念
+        「巡检提醒：药品瓶」会被自己的常驻麦听到 → 常驻 ASR 把「巡检提醒…」当成
+        模式口令 → 又念一遍「我就在巡检模式呢…」，现场听起来就是两个不同的男声。
+        统一收口：播放前 pause、播放期间/尾音窗丢弃常驻队列里的回声文本、播完留
+        0.35s 尾音再 resume。
+        """
+        with voice_play_lock:
+            if callable(watch_pause_fn):
+                try:
+                    watch_pause_fn()
+                except Exception:
+                    pass
+            voice_playing["active"] = True
+            try:
+                return fn(*args)
+            finally:
+                # 实际播放一结束就放开 active；随后 0.35s 只是等扬声器尾音衰减，
+                # 期间常驻监听仍处于 pause，不会把尾音录进来，也不应误吞用户在
+                # 播报尾声紧接着说的真实短命令（如下一步/菜名）。
+                voice_playing["active"] = False
+                time.sleep(0.35)
+                if callable(watch_resume_fn):
+                    try:
+                        watch_resume_fn()
+                    except Exception:
+                        pass
+
     if voice_callout is not None:
         def _voice_out_loop() -> None:
             while True:
@@ -2375,27 +2452,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if item is None:
                     return
                 msg, mode = item if isinstance(item, tuple) else (item, None)
-                # 播报期间暂停常驻监听：否则麦克风会把板子自己的 TTS 当成用户语音
-                # （实测会转出「请还有哪些食材？」并盖住用户下一句口令）。
-                if callable(watch_pause_fn):
-                    try:
-                        watch_pause_fn()
-                    except Exception:
-                        pass
-                voice_playing["active"] = True
+                _record_tts_text(msg)
                 try:
-                    _voice_callout_for_mode(voice_callout, msg, mode)
+                    _run_guarded_voice_play(
+                        _voice_callout_for_mode, voice_callout, msg, mode)
                 except Exception as e:  # noqa: BLE001 — 播报失败不中断 UI/对讲
                     print(f"[kitchen] 语音播报失败：{type(e).__name__}: {e}",
                           file=__import__("sys").stderr)
-                finally:
-                    voice_playing["active"] = False
-                    time.sleep(0.35)   # 留出扬声器尾音/混响衰减，再恢复监听
-                    if callable(watch_resume_fn):
-                        try:
-                            watch_resume_fn()
-                        except Exception:
-                            pass
         voice_out_thread = threading.Thread(target=_voice_out_loop,
                                             name="kitchen-voice-out", daemon=True)
         voice_out_thread.start()
@@ -5012,6 +5075,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 confidence = None
             if not text or not text.strip("。.，,！!？? "):
                 continue
+            # TTS 实际播放期间，常驻队列里只丢弃像板子自己回声的文本
+            # （实测「巡检提醒药品瓶罐」满屏触发切页播报）；真实短命令「下一步 /
+            # 重复 / 菜名」一律放行，播完的尾音由 watch pause 隔开。
+            if voice_playing["active"] and _is_tts_echo(text):
+                _append_ui_event(ui_log, "voice_echo_dropped", text=text[:60],
+                                 source="ambient")
+                continue
             if voice_attention.is_omni_wake_word(text):
                 _handle_omni_wake(text, "ambient")
                 continue
@@ -5025,7 +5095,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                  source="ambient", ok=bool(_ok))
                 continue
             target = (None if _should_diet_preempt_mode(text)
-                      else classify_mode_command(text))
+                      else classify_mode_command(text, ambient=True))
             if target:
                 _user_activity("voice")
                 _apply_voice_mode(text, target, "ambient")
@@ -5716,14 +5786,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 def _defer_patrol_voice_if_busy(msg, _fn=_patrol_voice):
                     # 正在念菜谱步骤/Omni 对话时，后台巡检告警先排队，别插进半句里。
                     if (ui.omni_state or ui.voice_state
-                            or voice_playing["active"] or not voice_out_q.empty()):
+                            or voice_playing["active"] or voice_play_lock.locked()
+                            or not voice_out_q.empty()):
                         if len(deferred_patrol_voice) >= 8:
                             deferred_patrol_voice.pop(0)
                         deferred_patrol_voice.append(str(msg))
                         _append_ui_event(ui_log, "patrol_voice_deferred",
                                          text=str(msg)[:80])
                         return True
-                    return _fn(msg)
+                    # 后台巡检告警也走统一播放护栏：暂停常驻监听、播放后留尾音，
+                    # 否则板子会把自己念的「巡检提醒…」听成模式口令再回一句。
+                    _record_tts_text(msg)
+                    return _run_guarded_voice_play(_fn, msg)
 
                 wsinks["voice_callout"] = _defer_patrol_voice_if_busy
 

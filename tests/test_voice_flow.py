@@ -236,3 +236,16 @@ def test_classify_mode_command_user_examples_and_variants():
     for text in ("不要切菜谱", "别巡检", "今天天气不错", "我出门了", "",
                  "   ", "模式", "模式。", "的模式。", "个模式", "切换模式"):
         assert classify_mode_command(text) is None, (text, classify_mode_command(text))
+
+
+def test_classify_mode_command_ambient_rejects_tts_echo_and_noise():
+    # 常驻监听里实测出现过的 TTS 回声/噪声碎片：绝不能当切页口令再念一遍
+    for text in ("巡检提醒药品瓶罐。", "巡检醒。", "巡检提醒。",
+                 "我就在巡检模式呢，灶台和水槽都盯着。", "全接提醒出听面"):
+        assert classify_mode_command(text, ambient=True) is None, text
+    # 明确口令仍照常识别
+    for text, want in (("巡检", "patrol"), ("开始巡检", "patrol"),
+                       ("巡检模式", "patrol"), ("回到巡检模式", "patrol"),
+                       ("烹饪模式", "recipe"), ("今天吃什么", "recipe"),
+                       ("结束烹饪模式", "patrol")):
+        assert classify_mode_command(text, ambient=True) == want, text

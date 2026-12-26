@@ -213,6 +213,30 @@ def test_synthesize_speech_uses_map_and_writes_wav(tmp_path):
     assert seen["body"]["input"] == "灶台冒烟"
 
 
+def test_synthesize_speech_attaches_reference_audio_data_uri(tmp_path):
+    seen = {}
+
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return _sse(b"RIFF" + b"\x00" * 40 + b"WAVE")
+
+    def opener(req, timeout=0):
+        seen["body"] = json.loads(req.data)
+        return Resp()
+
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF" + b"\x00" * 20 + b"WAVE")
+    out = tmp_path / "t.wav"
+    board.synthesize_speech("巡检提醒", out, opener=opener,
+                            api_base="https://api.modelbest.cn/v1",
+                            api_key="k-test", reference_audio=ref)
+    uri = seen["body"].get("ref_audio", "")
+    assert uri.startswith("data:audio/wav;base64,")
+    import base64
+    assert base64.b64decode(uri.split(",", 1)[1]).startswith(b"RIFF")
+
+
 def test_synthesize_speech_requires_config():
     with pytest.raises(RuntimeError):
         board.synthesize_speech("x", "/tmp/never.wav", opener=lambda *a, **k: None,
