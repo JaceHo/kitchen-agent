@@ -17,7 +17,8 @@ import time
 from .actions import run
 from .events import Event
 from .perception import (fuse, hazard_is_actionable, is_clutter_only_summary,
-                         is_placeholder_hazard, repair_hazard_item, to_state_inputs)
+                         is_placeholder_hazard, is_safe_summary,
+                         repair_hazard_item, to_state_inputs)
 from .state import KitchenState, risk_level, update_state
 
 
@@ -402,6 +403,13 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
         # 「桌面摆放个人药瓶与杂物，无厨房安全隐患」）；用户屏显统一中性化，
         # 原始摘要留档以便审计排障。
         cur_summary = str(v.get("summary", "") or "")
+        # 模型偶发「normal:false + hazards:[] + summary:未见厨房安全隐患」自相矛盾
+        #（2026-12-26 部署后真板实测）：缺任何隐患条目且文字明确判安全时，
+        # 纠正 normal=true，否则 patrol 会落到「判定存疑」并告警。
+        if (v.get("normal") is False and not actionable
+                and not v.get("_error") and v.get("confidence") != "未知"
+                and is_safe_summary(cur_summary)):
+            v["normal"] = True
         if (v.get("normal") is True and not actionable
                 and is_clutter_only_summary(cur_summary)):
             v["_raw_summary"] = cur_summary

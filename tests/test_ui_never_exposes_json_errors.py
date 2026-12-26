@@ -109,6 +109,21 @@ def test_normal_clutter_summary_is_neutralized(tmp_path):
     assert "一切正常" in rep["summary"] or "未见" in rep["summary"]
 
 
+def test_contradictory_normal_false_with_safe_summary_is_coerced(tmp_path):
+    """真板部署后实测：normal:false + hazards:[] + summary:未见厨房安全隐患。"""
+    def analyze(_frame):
+        return {"scene": "桌面杂物", "person_present": True, "appliances": [],
+                "hazards": [], "normal": False,
+                "summary": "未见厨房安全隐患"}
+
+    rep = patrol(lambda t: "f.jpg", analyze, {},
+                 log_path=str(tmp_path / "e.jsonl"), targets=[KITCHEN_TARGETS[0]])
+    assert rep["abnormal"] == []
+    assert rep["detail"][0]["normal"] is True
+    assert "一切正常" in rep["summary"]
+    assert "需要留意" not in rep["summary"]
+
+
 def test_grounded_real_hazard_still_alerts(tmp_path):
     def analyze(_frame):
         return {"scene": "灶台", "person_present": True, "appliances": [],

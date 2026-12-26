@@ -135,6 +135,16 @@ def hazard_is_actionable(h) -> bool:
     return True
 
 
+_SAFE_SUMMARY_RE = re.compile(
+    r"(?:未见|无|没有|未发现)(?:明确|明显|任何)?(?:厨房)?(?:安全)?(?:隐患|异常)|"
+    r"一切正常|未见异常|无危险")
+
+
+def is_safe_summary(text) -> bool:
+    """模型摘要是否明确表示没有厨房安全隐患（用于纠正 normal 布尔抖动）。"""
+    return bool(_SAFE_SUMMARY_RE.search(str(text or "")))
+
+
 def is_clutter_only_summary(text) -> bool:
     """正常判定的一句话摘要是否只在描述居家杂物（药瓶/瓶罐/杂物）而无厨房危险。"""
     t = str(text or "")
