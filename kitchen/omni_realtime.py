@@ -57,6 +57,10 @@ MAP_FORCE_LISTEN_WARMUP_UNITS = 3
 # 返回 input_rate_exceeded 并断开会话（观感就是只闪文字、没声音、退回主页）。
 # 多留 5% 余量，防止网络抖动/时钟误差仍被判超速；可用环境变量覆盖（测试设 0）。
 INITIAL_INPUT_PACE_S = 1.05
+# 实时流式 input.append 同样受 MAP 1s 单元限速：打断重放（force_listen + 前缀）
+# 与麦克风队列恢复若紧挨着发，会被判 input_rate_exceeded 并断开会话。所有实时
+# 发送统一按 >=1s 间隔排队；留 2% 余量覆盖回调抖动（测试用 OmniConfig 默认 0 关闭）。
+LIVE_INPUT_PACE_S = 1.02
 
 
 def _env_raw(key: str) -> str | None:
@@ -130,6 +134,7 @@ class OmniConfig:
     barge_min_aec_suppress_db: float = 3.0  # AEC 锁定后仍需有效抑制，防错锁假打断
     ready_timeout_s: float = 60.0
     poll_s: float = 0.2
+    input_pace_s: float = 0.0       # 实时 input.append 最小间隔；from_settings 默认 1.02
     audio_settle_s: float = 0.25
     initial_audio: bool = True     # 首问 TTS 合成后作为首轮 audio 注入
     initial_tts_timeout_s: float = 45.0
@@ -247,6 +252,8 @@ class OmniConfig:
                 _num("barge_min_aec_suppress_db", 3.0, float))),
             ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
+            input_pace_s=max(0.0, min(5.0, _float_env(
+                "KITCHEN_OMNI_INPUT_PACE_S", LIVE_INPUT_PACE_S))),
             audio_settle_s=max(0.0, _num("audio_settle_s", 0.25, float)),
             initial_audio=initial_audio,
             initial_tts_timeout_s=initial_tts_timeout_s,
@@ -1137,6 +1144,7 @@ class RealtimeEngine:
         self._initial_audio_fn = initial_audio_fn
         # barge-in 共享状态（发送锁在 run() 里绑定当前事件循环创建）
         self._send_lock: asyncio.Lock | None = None
+        self._last_input_ts = 0.0
         self._drop_until_listen = False
         self._barge_pending = False
         self._barge_task: asyncio.Task | None = None
@@ -1250,6 +1258,28 @@ class RealtimeEngine:
                 if not self._stop.is_set():
                     raise RuntimeError(f"{self._backend} 会话已断开")
 
+    def _input_pace_s(self) -> float:
+        try:
+            return max(0.0, float(getattr(self.config, "input_pace_s", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    async def _send_input_locked(self, session: RealtimeSession, pcm: bytes,
+                                 jpeg: bytes, *, force_listen: bool = False) -> None:
+        """调用方必须持有 _send_lock；所有 MAP input.append 在此按 1s 单元限速。
+
+        打断（force_listen）与前缀重放、重放与恢复麦克风流之间若短于 1s 连发，
+        MAP 会回 input_rate_exceeded 并断开会话（前屏只闪文字/直接退回巡检）。
+        """
+        pace = self._input_pace_s()
+        last = float(self._last_input_ts or 0.0)
+        if pace > 0 and last > 0:
+            wait = last + pace - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+        await session.send_input(pcm, jpeg, force_listen=force_listen)
+        self._last_input_ts = time.monotonic()
+
     async def _send_loop(self, session: RealtimeSession, audio, units: asyncio.Queue,
                          recv_task: asyncio.Task) -> None:
         poll = max(0.01, float(self.config.poll_s))
@@ -1280,12 +1310,13 @@ class RealtimeEngine:
             lock = self._send_lock
             if lock is None:
                 await session.send_input(pcm, jpeg)
+                self._last_input_ts = time.monotonic()
             else:
                 async with lock:
                     if gen != self._barge_gen:
                         # 等待发送锁期间发生了打断：这条旧单元已由前缀重放覆盖。
                         continue
-                    await session.send_input(pcm, jpeg)
+                    await self._send_input_locked(session, pcm, jpeg)
         if not self._stop.is_set() and recv_task.done():
             await recv_task  # 传播接收线程的异常（网络断开/服务端 error）
 
@@ -1411,7 +1442,8 @@ class RealtimeEngine:
                         await recv_task
                         return
                     jpeg = self._latest_jpeg() or jpeg
-                    await session.send_input(silence, jpeg)
+                    async with self._send_lock:
+                        await self._send_input_locked(session, silence, jpeg)
                     if pace > 0 and idx < warmup - 1:
                         await asyncio.sleep(pace)
                 if pace > 0:
@@ -1423,7 +1455,8 @@ class RealtimeEngine:
                     await recv_task
                     return
                 jpeg = self._latest_jpeg() or jpeg
-                await session.send_input(unit, jpeg)
+                async with self._send_lock:
+                    await self._send_input_locked(session, unit, jpeg)
                 sent += 1
                 if pace > 0 and idx < len(units) - 1:
                     await asyncio.sleep(pace)
@@ -1500,7 +1533,8 @@ class RealtimeEngine:
         if evt is not None:
             evt.clear()
         # 独立的静音 FL 控制帧：不能把用户话头只放在这一帧里（服务端会跳过解码）。
-        await session.send_input(b"\x00" * MAX_AUDIO, jpeg, force_listen=True)
+        await self._send_input_locked(session, b"\x00" * MAX_AUDIO, jpeg,
+                                      force_listen=True)
         # 等 MAP 真正回到 listen（或短超时，兼容部分不立即回 listen 的实现）。
         if evt is not None and not evt.is_set():
             wait_s = max(0.05, float(getattr(self.config, "barge_listen_wait_s", 0.45)))
@@ -1514,7 +1548,7 @@ class RealtimeEngine:
             if self._stop.is_set():
                 return
             jpeg = self._latest_jpeg() or jpeg
-            await session.send_input(unit, jpeg)
+            await self._send_input_locked(session, unit, jpeg)
             if i + 1 < len(replay_units) and gap > 0:
                 # 实时流式节奏：1s 单元按 ~1s 间隔送，太快会被服务端当旧帧合并/丢弃。
                 await asyncio.sleep(gap)
