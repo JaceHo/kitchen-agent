@@ -33,6 +33,12 @@ QUESTION = "为什么先炒鸡蛋"
 SYNTH_VAL = 0.25
 
 
+@pytest.fixture(autouse=True)
+def _fast_initial_pace(monkeypatch):
+    """单测默认不等待真实 1s 限速；限速本身由专门用例验证。"""
+    monkeypatch.setenv("KITCHEN_OMNI_INITIAL_PACE_S", "0")
+
+
 def _f32_pcm(seconds: int = 1, val: float = SYNTH_VAL) -> bytes:
     return struct.pack(f"<{16000 * seconds}f", *([val] * (16000 * seconds)))
 
@@ -639,3 +645,36 @@ def test_engine_local_with_initial_question_sends_force_listen_zero():
                 initial_audio_fn=lambda q: _f32_pcm(2))
     init = [m for m in ws.sent if m["type"] == "session.init"][0]
     assert init["payload"]["config"] == {"force_listen_count": 0}
+
+
+def test_default_initial_input_pace_is_realtime():
+    monkeypatch_env = "KITCHEN_OMNI_INITIAL_PACE_S"
+    import os
+    old = os.environ.pop(monkeypatch_env, None)
+    try:
+        assert omni_realtime.INITIAL_INPUT_PACE_S >= 1.0
+        assert omni_realtime._initial_input_pace_s() >= 1.0
+    finally:
+        if old is not None:
+            os.environ[monkeypatch_env] = old
+
+
+def test_engine_paces_map_warmup_and_initial_units(monkeypatch):
+    """MAP input.append 按 1s 单元实时节奏发送，避免 input_rate_exceeded。"""
+    monkeypatch.setenv("KITCHEN_OMNI_INITIAL_PACE_S", "0.05")
+    cfg = omni_realtime.OmniConfig(
+        protocol="map", api_key="k", ws_url="wss://example.invalid/v1/realtime",
+        ready_timeout_s=1.0, poll_s=0.01, audio_settle_s=0.0,
+        initial_tts_timeout_s=3.0)
+    warmup = omni_realtime.MAP_FORCE_LISTEN_WARMUP_UNITS
+    reply_at = warmup + 3
+    ws = RecWS(reply_at=reply_at, queue_done=True)
+    t0 = time.monotonic()
+    audio, ws, events, order = _run_engine(
+        cfg, ws, initial_audio_fn=lambda q: _f32_pcm(1), reply_at=reply_at)
+    elapsed = time.monotonic() - t0
+    # 3 个热身静音 + 2 个首问单元：热身间 2 次 + 热身后 1 次 + 首问间 1 次 = 4 个间隔
+    assert elapsed >= 0.18, elapsed
+    iq = [p for k, p in events if k == "initial_question"]
+    assert iq and iq[0]["ok"] is True and iq[0]["units"] == 2
+    assert audio.speaker.puts

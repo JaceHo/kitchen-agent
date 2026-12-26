@@ -53,6 +53,10 @@ INITIAL_TRAILING_SILENCE_SEC = 1.0  # 首问后补 1s 静音，让双工模型�
 # MAP 云端与本地同源 llama-omni-server，但会忽略 session.init.config.force_listen_count，
 # 默认前 3 个 input 仍强制吞成 listen。首问注入前先送 3 个静音单元消耗这段热身。
 MAP_FORCE_LISTEN_WARMUP_UNITS = 3
+# 首问音频注入必须按 1s 单元 / 真实时间 1:1 限速：MAP 2026-12-26 对突发 input.append
+# 返回 input_rate_exceeded 并断开会话（观感就是只闪文字、没声音、退回主页）。
+# 多留 5% 余量，防止网络抖动/时钟误差仍被判超速；可用环境变量覆盖（测试设 0）。
+INITIAL_INPUT_PACE_S = 1.05
 
 
 def _env_raw(key: str) -> str | None:
@@ -85,6 +89,15 @@ def _float_env(key: str, default: float) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return float(default)
+
+
+def _initial_input_pace_s() -> float:
+    """首问静音/语音单元之间的发送间隔（协议按 1s 单元实时限速）。"""
+    try:
+        return max(0.0, min(5.0, float(_float_env(
+            "KITCHEN_OMNI_INITIAL_PACE_S", INITIAL_INPUT_PACE_S))))
+    except Exception:  # noqa: BLE001
+        return INITIAL_INPUT_PACE_S
 
 
 # ---------------------------------------------------------------- 配置 / URL
@@ -1384,11 +1397,14 @@ class RealtimeEngine:
         sent = 0
         warmup = 0 if session.is_local else MAP_FORCE_LISTEN_WARMUP_UNITS
         silence = b"\x00" * MAX_AUDIO
+        pace = _initial_input_pace_s()
         try:
             if warmup:
                 # MAP 忽略 force_listen_count：先喂 3 个静音单元让服务端消耗完
                 # 强制 listen 热身，再送首问（否则首问 2-3 单元会被整段吞掉）。
-                for _ in range(warmup):
+                # 每个 1s 单元之间按真实时间限速，不能 0.12s 连发（会触发
+                # input_rate_exceeded 断线）。
+                for idx in range(warmup):
                     if self._stop.is_set():
                         return
                     if recv_task.done():
@@ -1396,8 +1412,11 @@ class RealtimeEngine:
                         return
                     jpeg = self._latest_jpeg() or jpeg
                     await session.send_input(silence, jpeg)
-                    await asyncio.sleep(0.12)
-            for unit in units:
+                    if pace > 0 and idx < warmup - 1:
+                        await asyncio.sleep(pace)
+                if pace > 0:
+                    await asyncio.sleep(pace)  # 最后一个热身静音到首问音频之间
+            for idx, unit in enumerate(units):
                 if self._stop.is_set():
                     return
                 if recv_task.done():
@@ -1406,7 +1425,8 @@ class RealtimeEngine:
                 jpeg = self._latest_jpeg() or jpeg
                 await session.send_input(unit, jpeg)
                 sent += 1
-                await asyncio.sleep(0.02)  # 让接收协程及时处理回答音频/文本
+                if pace > 0 and idx < len(units) - 1:
+                    await asyncio.sleep(pace)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
