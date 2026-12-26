@@ -1753,7 +1753,7 @@ class RealtimeEngine:
 
         2026-12-26 真板实测：MAP 在 session.created 后立即输出一小段欢迎/回应，
         此时直接发首问会被服务端当成“回答中的普通 input”吞掉（无任何回答）。
-        先等首个输出出现（最多 1.2s）并静默 0.7s（且扬声器已排空），再注入首问。
+        先等首个输出出现（最多 8s）并静默 0.7s（且扬声器已排空），再注入首问。
         """
         start = time.monotonic()
         seen = False
@@ -1771,7 +1771,7 @@ class RealtimeEngine:
                     return
                 if now - start > 12.0:
                     return
-            elif now - start > 1.2:
+            elif now - start > 8.0:
                 return
             await asyncio.sleep(0.05)
 
