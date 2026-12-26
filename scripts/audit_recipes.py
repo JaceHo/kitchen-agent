@@ -2,7 +2,7 @@
 """菜谱数据质量审计（只读；不修改 recipes.json）。
 
 输出：
-  - 覆盖/来源：URL、cookery1.csv、curated、无来源
+  - 覆盖/来源：HowToCook、URL、cookery1.csv、curated、legacy-unknown
   - 步骤丰富度：步数、字数、量化分量、时间/火候、模糊词、短步骤/元步骤
   - 与 HowToCook（Unlicense，社区精确量化菜谱库）的菜名重合度（可选 --howtocook-tree）
   - 步骤提及但 needs/extra_needs 未列的食材候选（启发式，需人工消歧）
@@ -41,6 +41,11 @@ _DOMAIN_RE = re.compile(r"https?://([^/]+)/?")
 def _provenance(r: dict) -> tuple[str, str]:
     src = r.get("source")
     legacy = r.get("_src")
+    if r.get("_src") == "howtocook" or (
+            isinstance(src, str) and "Anduin2017/HowToCook" in src):
+        return "howtocook", "github.com/Anduin2017/HowToCook"
+    if legacy == "legacy-unknown":
+        return "legacy_unknown", "legacy-unknown"
     if isinstance(src, str) and src.startswith("http"):
         m = _DOMAIN_RE.match(src)
         return "url", m.group(1) if m else src
@@ -53,8 +58,13 @@ def _provenance(r: dict) -> tuple[str, str]:
 
 def _howtocook_overlap(recipes: list[dict], tree_path: str) -> dict:
     tree = json.loads(Path(tree_path).read_text(encoding="utf-8"))
-    files = [x["name"] for x in tree.get("files", [])
-             if "/dishes/" in x["name"] and x["name"].endswith(".md")]
+    # 兼容 jsDelivr 扁平树（files[].name）与 GitHub live tree（tree[].path）
+    raw = tree.get("files") or tree.get("tree") or []
+    files = []
+    for x in raw:
+        f = x.get("path") or x.get("name") or ""
+        if ("/dishes/" in f or f.startswith("dishes/")) and f.endswith(".md"):
+            files.append(f)
     names: dict[str, list[str]] = {}
     for f in files:
         names.setdefault(PurePosixPath(f).stem, []).append(f)
@@ -65,8 +75,11 @@ def _howtocook_overlap(recipes: list[dict], tree_path: str) -> dict:
         cand = [n for n in names if o in n or n in o]
         if cand:
             fuzzy.append({"ours": o, "howtocook": cand[:3]})
+    upgraded = [r["name"] for r in recipes if _provenance(r)[0] == "howtocook"]
     return {
         "dish_md_files": len(files),
+        "already_upgraded_count": len(upgraded),
+        "already_upgraded": upgraded,
         "unique_names": len(names),
         "exact": exact,
         "exact_count": len(exact),
@@ -83,14 +96,14 @@ def audit(recipes: list[dict], howtocook_tree: str | None = None) -> dict:
     step_lens = sorted(len(s) for s in step_texts)
     prov = Counter()
     domains = Counter()
-    prov_examples = {"none": []}
+    prov_examples = {"none": [], "legacy_unknown": []}
     for r in recipes:
         kind, detail = _provenance(r)
         prov[kind] += 1
         if kind == "url":
             domains[detail] += 1
-        if kind == "none":
-            prov_examples["none"].append(r["name"])
+        if kind in prov_examples:
+            prov_examples[kind].append(r["name"])
 
     qty_steps = [s for s in step_texts if _QTY_RE.search(s)]
     time_steps = [s for s in step_texts if _TIME_RE.search(s)]
@@ -158,10 +171,11 @@ def audit(recipes: list[dict], howtocook_tree: str | None = None) -> dict:
         "provenance": {
             "counts": dict(prov),
             "url_pct": round(100 * prov["url"] / max(1, len(recipes)), 1),
-            "no_source": prov["none"],
-            "no_source_pct": round(100 * prov["none"] / max(1, len(recipes)), 1),
+            "howtocook_pct": round(100 * prov["howtocook"] / max(1, len(recipes)), 1),
+            "no_source": prov["none"] + prov["legacy_unknown"],
+            "no_source_pct": round(100 * (prov["none"] + prov["legacy_unknown"]) / max(1, len(recipes)), 1),
             "domains": dict(domains),
-            "no_source_names": prov_examples["none"],
+            "no_source_names": prov_examples["none"] + prov_examples["legacy_unknown"],
         },
         "issues": {
             "validator_reject": bad,
@@ -196,9 +210,12 @@ def main() -> int:
             f"菜谱数={out['recipes']} 步骤数={out['steps']} "
             f"(每道 {out['steps_per_recipe']['min']}-{out['steps_per_recipe']['max']} 步, "
             f"均值 {out['steps_per_recipe']['avg']})",
-            f"来源: URL={p['counts'].get('url', 0)} ({p['url_pct']}%) · "
+            f"来源: HowToCook={p['counts'].get('howtocook', 0)} · "
+            f"URL={p['counts'].get('url', 0)} ({p['url_pct']}%) · "
             f"cookery1.csv={p['counts'].get('cookery', 0)} · "
-            f"curated={p['counts'].get('curated', 0)} · 无来源={p['no_source']} ({p['no_source_pct']}%)",
+            f"curated={p['counts'].get('curated', 0)} · "
+            f"legacy-unknown={p['counts'].get('legacy_unknown', 0)} · "
+            f"无来源合计={p['no_source']} ({p['no_source_pct']}%)",
             f"量化分量: {r['steps_with_qty']}/{out['steps']} 步 ({r['steps_with_qty_pct']}%), "
             f"{r['recipes_with_qty']}/{out['recipes']} 道 ({r['recipes_with_qty_pct']}%)",
             f"时间/火候: {r['steps_with_time_or_heat']}/{out['steps']} 步 "
