@@ -84,7 +84,7 @@ if [ "$APPLY" = 0 ]; then
   echo "[dry-run] 路径迁移：${LEGACY_APP_DIR} → ${APP_DIR}；${LEGACY_CONFIG_DIR} → ${CONFIG_DIR}；停用旧 kitchen-* systemd 单元"
   echo "[dry-run] 后端同步：${RSYNC_BASE[*]}"
   echo "[dry-run] 前屏 App 同步：${RSYNC_APP[*]}"
-  echo "[dry-run] 安装并重启统一站服务：${CONSOLE_SERVICE} (:$CONSOLE_PORT，管理台 / + 手机补拍 /capture)"
+  echo "[dry-run] 安装并重启统一站服务：${CONSOLE_SERVICE} (:${CONSOLE_PORT}，管理台 / + 手机补拍 /capture)"
   echo "[dry-run] 退役旧独立补拍服务：${PHOTO_SERVICE} (:$LEGACY_PHOTO_PORT) 与 kitchen-photo-inbox.service"
   echo "[dry-run] 重启 launcher + 拉起 ${APP_ID}，安装并启动 ${WATCHDOG_SERVICE}（可用 --no-restart-app 跳过）"
   echo "== dry-run 结束；加 --apply 执行（每次执行都会替换为新版，可反复跑）"

@@ -482,7 +482,23 @@ def _run(args) -> int:
             if voice_input is not None:
                 upload_kwargs["listen_fn"] = voice_input.listen
                 if voice_input.ready and not exit_event.is_set():
-                    started = voice_input.start_watch(voice_queue.put, seconds=3.5)
+                    # QA 追踪：给 ambient ASR 入队文本带上识别时间，便于与 Mac 扬声器
+                    # 语音起止日志做实时对账；未开启 QA 追踪时保持旧的纯文本入队。
+                    try:
+                        from kitchen import qa_trace as _qa_trace_mod
+                        _trace_ambient = _qa_trace_mod.enabled()
+                    except Exception:  # noqa: BLE001
+                        _trace_ambient = False
+
+                    def _on_watch_text(txt, _q=voice_queue):
+                        if _trace_ambient:
+                            _now = time.time()
+                            _q.put({"text": txt, "asr_ts": _now, "queued_ts": _now,
+                                    "source": "ambient"})
+                        else:
+                            _q.put(txt)
+
+                    started = voice_input.start_watch(_on_watch_text, seconds=3.5)
                     print(f"[kitchen] 常驻模式语音监听 {'已启动' if started else '未启动'}",
                           flush=True)
                 upload_kwargs["voice_queue"] = voice_queue

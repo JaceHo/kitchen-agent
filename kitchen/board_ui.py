@@ -45,6 +45,7 @@ from . import experience_memory
 from . import log_health
 from . import feedback as feedback_mod
 from . import pantry_store
+from . import qa_trace
 from . import patrol_cadence
 from . import state as state_mod
 from . import visual_verify as visual_verify_mod
@@ -2110,13 +2111,67 @@ def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
 
 def _append_ui_event(path: str | None, event: str, **props) -> None:
     """CRO 埋点：本地 JSONL（跨进程锁 + 整行 fsync，坏日志自愈见 log_health）。"""
-    if not path:
-        return
-    rec = {"ts": round(time.time(), 3), "event": event, **props}
+    if path:
+        rec = {"ts": round(time.time(), 3), "event": event, **props}
+        try:
+            log_health.append_jsonl(path, rec, chain=False, fsync=True)
+        except Exception:  # noqa: BLE001 — 埋点失败不阻断 UI
+            pass
+    # QA 全链路时间线：把语义事件（分支流/模式切换/页面事件）镜像进 qa_trace.jsonl
     try:
-        log_health.append_jsonl(path, rec, chain=False, fsync=True)
-    except Exception:  # noqa: BLE001 — 埋点失败不阻断 UI
+        qa_trace.mirror_ui_event(event, props)
+    except Exception:  # noqa: BLE001 — 追踪失败不阻断 UI
         pass
+
+
+def _qa_screen_snapshot(ui: "KitchenUI") -> dict:
+    """提取一帧可复核的 UI 语义屏态（qa_trace ui.screen 用，不依赖 maix 画布）。"""
+    now = time.time()
+    try:
+        buttons = sorted(ui.button_rects().keys())
+    except Exception:  # noqa: BLE001
+        buttons = []
+    try:
+        pool = list(ui.pool.active_names())
+    except Exception:  # noqa: BLE001
+        pool = []
+    try:
+        dishes = [str(d.get("name", "")) for d in (ui.dishes or [])
+                  if isinstance(d, dict)]
+    except Exception:  # noqa: BLE001
+        dishes = []
+    cook = getattr(ui, "cook", None)
+    notice = ""
+    try:
+        if ui.notice and now <= float(getattr(ui, "notice_until", 0) or 0):
+            notice = str(ui.notice)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "page": str(getattr(ui, "page", "") or ""),
+        "mode": str(getattr(ui, "mode", "") or ""),
+        "power": str(getattr(ui, "power_state", "") or ""),
+        "status": str(getattr(ui, "status", "") or ""),
+        "recipe_status": str(getattr(ui, "recipe_status", "") or ""),
+        "voice_state": str(getattr(ui, "voice_state", "") or ""),
+        "voice_prompt": str(getattr(ui, "voice_prompt", "") or ""),
+        "omni_state": str(getattr(ui, "omni_state", "") or ""),
+        "omni_status": str(getattr(ui, "omni_status", "") or ""),
+        "omni_reply": str(getattr(ui, "omni_reply", "") or "")[:300],
+        "pool_confirm": bool(getattr(ui, "pool_confirm", False)),
+        "pool": pool,
+        "dishes": dishes[:8],
+        "dish_idx": int(getattr(ui, "dish_idx", 0) or 0),
+        "cook_name": str((getattr(cook, "dish", {}) or {}).get("name", "")
+                         if isinstance(getattr(cook, "dish", None), dict)
+                         else getattr(cook, "name", "") or "") if cook else "",
+        "cook_idx": int(getattr(ui, "cook_idx", 0) or 0),
+        "cook_step": str(getattr(ui, "cook_step", "") or "")[:200],
+        "cook_total": int(getattr(ui, "cook_total", 0) or 0),
+        "alert": str(getattr(ui, "alert", "") or "")[:200],
+        "notice": notice,
+        "buttons": buttons,
+    }
 
 
 def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
@@ -2208,6 +2263,30 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     next_live = 0.0
     next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
+    # QA 全链路追踪：只在 qa/prod（或显式 KITCHEN_QA_TRACE=1）写 qa_trace.jsonl。
+    _qa_trace = qa_trace.for_log(log_path)
+    qa_trace.set_current(_qa_trace)
+    if _qa_trace is not None:
+        _qa_orig_render = ui.render
+        _qa_last_screen = {"fp": None}
+
+        def _qa_traced_render():
+            _qa_orig_render()
+            try:
+                snap = _qa_screen_snapshot(ui)
+                fp = json.dumps(snap, ensure_ascii=False, sort_keys=True)
+                if fp != _qa_last_screen["fp"]:
+                    _qa_last_screen["fp"] = fp
+                    _qa_trace.emit("ui.screen", **snap)
+            except Exception:  # noqa: BLE001 — 追踪不能阻断渲染
+                pass
+
+        ui.render = _qa_traced_render
+        try:
+            _qa_trace.emit("run.start", profile=settings.profile(),
+                           log_path=str(log_path), pid=os.getpid())
+        except Exception:  # noqa: BLE001
+            pass
     # 闲时省电：active -> dim -> sleep；默认 0 关闭（板端入口显式传 30/90s）。
     power_policy = IdlePowerPolicy(dim_after=idle_dim_sec, sleep_after=idle_sleep_sec)
     power_state = "active"
@@ -2451,14 +2530,40 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 item = voice_out_q.get()
                 if item is None:
                     return
-                msg, mode = item if isinstance(item, tuple) else (item, None)
+                if isinstance(item, tuple):
+                    if len(item) >= 3:
+                        msg, mode, _enq_ts = item[0], item[1], item[2]
+                    else:
+                        msg, mode = item[0], (item[1] if len(item) > 1 else None)
+                        _enq_ts = None
+                else:
+                    msg, mode, _enq_ts = item, None, None
                 _record_tts_text(msg)
+                _v_start = time.time()
+                _v_emit = getattr(_qa_trace, "emit", None)
+                if callable(_v_emit):
+                    try:
+                        _v_emit("voice.out.start", text=str(msg), mode=mode,
+                                queue_wait=round(max(0.0, _v_start - _enq_ts), 3)
+                                if _enq_ts else None,
+                                page=str(getattr(ui, "page", "") or ""))
+                    except Exception:  # noqa: BLE001
+                        pass
+                _v_ok = None
                 try:
-                    _run_guarded_voice_play(
+                    _v_ok = _run_guarded_voice_play(
                         _voice_callout_for_mode, voice_callout, msg, mode)
                 except Exception as e:  # noqa: BLE001 — 播报失败不中断 UI/对讲
                     print(f"[kitchen] 语音播报失败：{type(e).__name__}: {e}",
                           file=__import__("sys").stderr)
+                finally:
+                    if callable(_v_emit):
+                        try:
+                            _v_emit("voice.out.end", text=str(msg), mode=mode,
+                                    ok=bool(_v_ok), duration=round(time.time() - _v_start, 3),
+                                    page=str(getattr(ui, "page", "") or ""))
+                        except Exception:  # noqa: BLE001
+                            pass
         voice_out_thread = threading.Thread(target=_voice_out_loop,
                                             name="kitchen-voice-out", daemon=True)
         voice_out_thread.start()
@@ -2486,7 +2591,15 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if record:
             ledger.remember(text, source="tts", mode=resolved)
         if callable(voice_callout):
-            voice_out_q.put((text, resolved))
+            _enq = time.time()
+            if _qa_trace is not None:
+                try:
+                    _qa_trace.emit("voice.out.enqueue", text=text, mode=resolved,
+                                   page=str(getattr(ui, "page", "") or ""),
+                                   queue_size=voice_out_q.qsize() + 1)
+                except Exception:  # noqa: BLE001
+                    pass
+            voice_out_q.put((text, resolved, _enq))
 
     ui.voice_out = _speak
     deferred_patrol_voice: list[str] = []
@@ -4132,6 +4245,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              confidence=None) -> str:
         """烹饪页语音输入（双向）：做菜/选菜口令 > 增删食材；输出由 _speak 播报。"""
         event_source = source if source == "ambient" else "voice"
+        qa_trace.emit("flow.recipe.enter", text=str(text or ""), source=source,
+                      manual=bool(manual), page=ui.page,
+                      cook=bool(ui.cook is not None), cook_idx=ui.cook_idx,
+                      window=bool(time.time() < float(getattr(ui, "cook_voice_until", 0.0) or 0.0)))
         if _handle_omni_wake(text, source):
             return "ai"
         # SOTA 注意力门控：常驻监听只对「显式唤醒」或正在进行的烹饪对话接力窗
@@ -5015,6 +5132,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         text = raw.get("text", "") if isinstance(raw, dict) else str(raw or "")
         text = str(text or "").strip()
         confidence = raw.get("confidence") if isinstance(raw, dict) else None
+        _res = _handle_manual_text_inner(text, source, confidence)
+        qa_trace.emit("flow.branch", branch="manual_voice", text=text,
+                      source=source, outcome=str(_res), page=ui.page,
+                      cook_idx=ui.cook_idx, pool=list(ui.pool.active_names()))
+        return _res
+
+    def _handle_manual_text_inner(text: str, source: str, confidence) -> str:
         if _handle_omni_wake(text, source):
             return "ai"
         # 显式问AI口令优先于模式口令：否则「教学模式」会被「模式」后缀误判成切菜谱页。
@@ -5067,23 +5191,42 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 break
             except Exception:  # noqa: BLE001 — 队列异常不崩 UI
                 break
+            _asr_ts = None
+            _queued_ts = None
             if isinstance(raw, dict):
                 text = str(raw.get("text") or "").strip()
                 confidence = raw.get("confidence")
+                _asr_ts = raw.get("asr_ts")
+                _queued_ts = raw.get("queued_ts")
             else:
                 text = str(raw or "").strip()
                 confidence = None
             if not text or not text.strip("。.，,！!？? "):
                 continue
+            if _qa_trace is not None:
+                try:
+                    _qa_trace.emit(
+                        "voice.input", source="ambient", text=text,
+                        confidence=confidence, asr_ts=_asr_ts,
+                        queued_ts=_queued_ts,
+                        queue_delay=(round(time.time() - float(_queued_ts), 3)
+                                     if _queued_ts else None),
+                        page=str(getattr(ui, "page", "") or ""),
+                        power=power_state, tts_active=bool(voice_playing["active"]))
+                except Exception:  # noqa: BLE001
+                    pass
             # TTS 实际播放期间，常驻队列里只丢弃像板子自己回声的文本
             # （实测「巡检提醒药品瓶罐」满屏触发切页播报）；真实短命令「下一步 /
             # 重复 / 菜名」一律放行，播完的尾音由 watch pause 隔开。
             if voice_playing["active"] and _is_tts_echo(text):
                 _append_ui_event(ui_log, "voice_echo_dropped", text=text[:60],
                                  source="ambient")
+                qa_trace.emit("flow.echo_dropped", text=text[:60], page=ui.page)
                 continue
             if voice_attention.is_omni_wake_word(text):
-                _handle_omni_wake(text, "ambient")
+                _q_ok = _handle_omni_wake(text, "ambient")
+                qa_trace.emit("flow.branch", branch="omni_wake", text=text,
+                              ok=bool(_q_ok), page=ui.page)
                 continue
             _woke_ai, _wake_ai_rest = voice_attention.strip_wake_word(text)
             _ai_text = _wake_ai_rest if _woke_ai and _wake_ai_rest else text
@@ -5093,25 +5236,39 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _ok = _start_omni_session("voice", _ai_text)
                 _append_ui_event(ui_log, "voice_ai_request", text=text,
                                  source="ambient", ok=bool(_ok))
+                qa_trace.emit("flow.branch", branch="ai_explicit", text=text,
+                              ok=bool(_ok), page=ui.page)
                 continue
             target = (None if _should_diet_preempt_mode(text)
                       else classify_mode_command(text, ambient=True))
             if target:
                 _user_activity("voice")
+                _page_before = ui.page
                 _apply_voice_mode(text, target, "ambient")
+                qa_trace.emit("flow.branch", branch="mode_switch", text=text,
+                              target=target, page_before=_page_before,
+                              page_after=ui.page, cook_idx=ui.cook_idx)
                 continue
             # 饮食口令（查询/记账/缺口/清空/档案）是窄意图命令，任何页面都明确响应；
             # 其它闲聊仍遵守巡检页 only-output，只记 voice_heard 不执行/不播报。
             _diet_intent = _handle_diet_voice(text, "ambient", manual=False)
             if _diet_intent is not None:
                 _user_activity("voice")
+                qa_trace.emit("flow.branch", branch="diet", text=text,
+                              outcome=str(_diet_intent), page=ui.page)
                 continue
             if ui.page == "recipe" and not ui.voice_state:
                 # 烹饪页：常驻监听可继续口述食材/做菜口令（输入输出双向）；
                 # 任一次被理解的口语/唤醒都会续上 30s 对话接力窗，后续开放追问
                 # 不用再点「问AI」/「语音」；窗口外未知噪声仍严格沉默。
+                _page_before = ui.page
                 _outcome = _handle_recipe_voice(text, "ambient", manual=False,
                                                 confidence=confidence)
+                qa_trace.emit("flow.branch", branch="recipe_voice", text=text,
+                              outcome=str(_outcome), page_before=_page_before,
+                              page_after=ui.page, cook_idx=ui.cook_idx,
+                              cook_step=ui.cook_step, dish_idx=ui.dish_idx,
+                              pool=list(ui.pool.active_names()))
                 if _outcome not in ("ignored", "empty", "unknown"):
                     _user_activity("voice")
                 if _outcome not in ("ignored", "empty", "ai", "unknown"):
@@ -5119,6 +5276,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             else:
                 # 巡检页 only-output：常驻监听里的非模式口令只记日志，不执行、不播报
                 _append_ui_event(ui_log, "voice_heard", text=text, source="ambient")
+                qa_trace.emit("flow.branch", branch="patrol_ignored", text=text,
+                              page=ui.page)
 
     def _voice_capture(source: str) -> None:
         if listen_fn is None:
@@ -5135,6 +5294,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     voice_queue.get_nowait()
                 except Exception:  # noqa: BLE001
                     break
+        _cap_t0 = time.time()
+        qa_trace.emit("voice.capture_start", source=source, page=ui.page)
         ui.voice_state = "listening"
         ui.recipe_busy = True
         if ui.page == "patrol":
@@ -5159,8 +5320,12 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 ui.set_status(str(msg)[:44])
             ui.render()
 
+        _cap_text = ""
+        _cap_err = ""
         try:
             raw = listen_fn(on_tick=_tick)
+            _cap_text = str(raw.get("text", "") if isinstance(raw, dict)
+                            else (raw or ""))
             # 手动录音已结束：先退出语音态，再交给路由/Omni 启动；
             # 否则「语音」入口说「问AI」或开放问题会被 voice_busy 门禁拒绝。
             ui.voice_state = ""
@@ -5170,12 +5335,16 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.render()
             _handle_manual_text(raw, source)
         except Exception as e:  # noqa: BLE001 — 语音失败不崩 UI
+            _cap_err = type(e).__name__
             ui.voice_state = ""
             if ui.page == "recipe":
                 ui.recipe_status = social.voice_error_message("recipe")
             else:
                 ui.set_status(social.voice_error_message("patrol"))
             _append_ui_event(ui_log, "voice_failed", error=type(e).__name__)
+        qa_trace.emit("voice.capture_end", source=source, text=_cap_text,
+                      duration=round(time.time() - _cap_t0, 3),
+                      error=_cap_err, page=ui.page)
         ui.voice_state = ""
         ui.recipe_busy = False
         _append_ui_event(ui_log, "voice_input", ms=int((time.time() - t0) * 1000),
