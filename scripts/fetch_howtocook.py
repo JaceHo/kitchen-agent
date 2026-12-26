@@ -129,7 +129,7 @@ INGREDIENT_PATCHES: dict[str, dict[str, list[str]]] = {
 }
 
 # HowToCook 描述用中文数字写总耗时（如“三十分钟”），_parse_mins 读不到时手工锁定。
-MINS_OVERRIDE: dict[str, int] = {"肉末四季豆": 30}
+MINS_OVERRIDE: dict[str, int] = {"肉末四季豆": 30, "凉拌木耳": 55}
 
 # 旧菜谱里已有的计时点，按新步骤重新落位（不沿用旧 at，避免播报错步）。
 # 板端 2.4" 实时窄栏在 0.68 档最多约 13 字/行 × 7 行（≈91 字）；对上游合并后仍超过
@@ -432,6 +432,19 @@ def _parse_mins(description: str, fallback: int) -> int:
     return fallback
 
 
+_TRAILING_META_RE = re.compile(r"^(浇汁|起锅|出锅|装盘|盛盘)[。！!]*$")
+
+
+def _merge_trailing_meta(steps: list[str]) -> list[str]:
+    """把末尾孤立的「浇汁/起锅/出锅/装盘/盛盘」并回上一步，避免板端出现 2 字一步。"""
+    steps = list(steps)
+    if len(steps) >= 4 and _TRAILING_META_RE.match(steps[-1].strip()):
+        tail = steps[-1].strip().rstrip("。！!")
+        prev = steps[-2].rstrip("。；;，,、 ")
+        steps[-2:] = [f"{prev}；{tail}"]
+    return steps
+
+
 def build_timers(steps: list[str], overrides: list[dict] | None = None) -> list[dict]:
     if overrides is not None:
         return [dict(t) for t in overrides]
@@ -492,6 +505,7 @@ def _optimize_recipe(recipe: dict, md_text: str, src_title: str, path: str) -> d
     for idx, text in STEP_REWRITES.get(recipe["name"], {}).items():
         if 1 <= idx <= len(steps):
             steps[idx - 1] = text
+    steps = _merge_trailing_meta(steps)
     header = "\n".join(md_text.replace("\ufeff", "").split("## 必备原料和工具")[0].splitlines())
     description = "\n".join(l for l in header.splitlines() if l.strip() and not l.startswith("#"))
     out = dict(recipe)
