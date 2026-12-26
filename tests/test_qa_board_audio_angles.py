@@ -281,6 +281,7 @@ class Case:
             raise HarnessError("test_side_mac_speaker",
                                f"Mac 扬声器播放失败（{SPEAKER}）：{exc}") from exc
         t1 = time.time()
+        self.h.voice_windows.append((t0, t1))
         utt = {
             "case": self.case_id, "utt_id": uid, "role": role,
             "text": text, "attempt": attempt, "note": note,
@@ -337,6 +338,51 @@ class Case:
             return False
         return (time.time() - self._last_activity_ts()) < 8.0
 
+    def _extraneous_asr_near(self, start_ts: float, end_ts: float,
+                             exclude_seq=None) -> list[dict]:
+        """找出测试人声窗口附近、不是本次播放产生的板端 ASR（背景音频/他人说话）。"""
+        out = []
+        for r in self.h.tail.snapshot():
+            if r.get("kind") != "voice.input":
+                continue
+            if exclude_seq is not None and r.get("seq") == exclude_seq:
+                continue
+            ts = float(r.get("ts") or 0)
+            if start_ts - 3.0 <= ts <= end_ts + 5.0:
+                out.append(r)
+        return out
+
+    def wait_for_quiet(self, quiet_sec: float = 2.0, max_wait: float = 12.0) -> None:
+        """播放前确认环境音已静音：背景视频/人声会污染 ASR，不能算成 ZaoLing 缺陷。"""
+        deadline = time.time() + max_wait
+        while True:
+            now = time.time()
+            noise = []
+            for r in self.h.tail.snapshot():
+                if r.get("kind") != "voice.input":
+                    continue
+                ts = float(r.get("ts") or 0)
+                if ts < now - 12.0:
+                    continue
+                if any(a - 1.8 <= ts <= b + 1.8
+                       for a, b in self.h.voice_windows):
+                    continue
+                noise.append(r)
+            if not noise:
+                return
+            last = max(float(r.get("ts") or 0) for r in noise)
+            if now - last >= quiet_sec:
+                return
+            if now >= deadline:
+                samples = [str(r.get("text") or "") for r in noise[-6:]]
+                self.classify("test_ambient_audio_interference",
+                              reason="等待环境静音超时", samples=samples)
+                raise HarnessError(
+                    "test_ambient_audio_interference",
+                    f"检测到持续背景音频/环境人声，等待 {max_wait}s 未静音",
+                    {"samples": samples})
+            time.sleep(0.15)
+
     def ensure_awake(self) -> None:
         """空闲久了板端会 dim/sleep，常驻监听只认模式口令；先发当前页模式口令刷新活跃态。"""
         if self._in_preflight:
@@ -353,7 +399,7 @@ class Case:
                          expect_any=["巡检"] if page == "patrol" else ["烹饪", "菜谱"],
                          expect_branch=("flow.branch", {"branch": "mode_switch",
                                                         "target": page}),
-                         expect_tts=True, allow_retry=1, role="wake")
+                         expect_tts=True, allow_retry=2, role="wake")
         finally:
             self._in_preflight = False
 
@@ -369,6 +415,7 @@ class Case:
         self.wait_idle()
         last_error: HarnessError | None = None
         for attempt in range(1, allow_retry + 2):
+            self.wait_for_quiet()
             cursor = self.h.tail.cursor()
             u = self._play_say(text, role=role, attempt=attempt)
             # 1) 等 ASR 文本（可能因 3.5s 重叠窗先出一段残句，等满窗口找匹配）
@@ -449,10 +496,31 @@ class Case:
                     asleep = any(r.get("kind") == "flow.branch"
                                  and r.get("branch") == "ignored_asleep" for r in after)
                     if asleep:
-                        self.classify("test_protocol_asleep", text=text)
-                        raise HarnessError(
-                            "test_protocol_asleep",
-                            f"“{text}”在板端息屏/睡眠态被忽略（测试未先唤醒）", summary)
+                        heard = str(matched_in.get("text") or "")
+                        nearby = self._extraneous_asr_near(
+                            u["start_ts"], u["end_ts"],
+                            exclude_seq=matched_in.get("seq"))
+                        polluted = bool(nearby) or (_norm(heard) != _norm(text))
+                        if polluted:
+                            extra = [str(r.get("text") or "") for r in nearby[-5:]]
+                            self.classify("test_ambient_audio_interference",
+                                          text=text, heard=heard, nearby_asr=extra,
+                                          reason="板端 ASR 混入环境音/背景人声，"
+                                                 "口令被带噪句子包裹而落入睡眠门控")
+                            last_error = HarnessError(
+                                "test_ambient_audio_interference",
+                                f"“{text}”被环境音频污染为“{heard}”，落入 asleep 门控",
+                                {"heard": heard, "nearby_asr": extra})
+                        else:
+                            self.classify("test_protocol_asleep", text=text)
+                            last_error = HarnessError(
+                                "test_protocol_asleep",
+                                f"“{text}”在板端息屏/睡眠态被忽略（测试未先唤醒）", summary)
+                        if attempt <= allow_retry:
+                            self.wait_idle()
+                            self.wait_for_quiet()
+                            continue
+                        raise last_error
                     self.classify("zaoling_wrong_branch", text=text,
                                   heard=matched_in.get("text"), expected=str(specs))
                     raise HarnessError(
@@ -580,7 +648,7 @@ class Case:
         """进入活跃做菜态，并保证剩余步数足够 need_next_steps 次「下一步」。"""
         self.ensure_recipe()
         tried_resume = False
-        for _ in range(4):
+        for _ in range(5):
             st = self._screen_cook()
             if st["active"] and (need_next_steps <= 0
                                  or st["idx"] <= st["total"] - need_next_steps):
@@ -589,14 +657,40 @@ class Case:
                 # 剩余步数不够：显式从头开始
                 self._recipe_restart("remaining steps insufficient")
                 continue
-            # 当前没有活跃做菜：优先续做上次（若有），失败/步数不够再从头开始
+            scr = st["screen"]
+            status = str(scr.get("recipe_status") or "")
+            # 当前没有活跃做菜：仅在板端可能存在续做记录时才试「继续做」
             if not tried_resume and not st["done"]:
                 tried_resume = True
+                no_offer_hint = ("没有" in status
+                                 and any(k in status for k in ("续做", "上次", "没做完")))
+                if not no_offer_hint:
+                    try:
+                        self.perform("继续做", expect_any=["继续做"],
+                                     expect_branch=("flow.branch", {
+                                         "branch": "recipe_voice", "outcome": "resume"}),
+                                     expect_tts=None, allow_retry=1)
+                        end = time.time() + 25
+                        while time.time() < end and self.h.tail.tts_active():
+                            time.sleep(0.1)
+                        self.wait_idle()
+                        continue
+                    except HarnessError:
+                        pass
+            # 已做完 / 无续做：若有菜名则从头开始
+            if st["name"]:
+                self._recipe_restart("restart after done/no offer")
+                continue
+            # 新会话/重启后推荐态：直接选第一道菜开做（与点「开始教学」等价）
+            if scr.get("dishes"):
                 try:
-                    self.perform("继续做", expect_any=["继续做"],
+                    self.perform("第一个", expect_any=["第一个"],
                                  expect_branch=("flow.branch", {
-                                     "branch": "recipe_voice", "outcome": "resume"}),
+                                     "branch": "recipe_voice", "outcome": "cook"}),
                                  expect_tts=None, allow_retry=1)
+                    end = time.time() + 12
+                    while time.time() < end and not self._screen_cook()["active"]:
+                        time.sleep(0.1)
                     end = time.time() + 25
                     while time.time() < end and self.h.tail.tts_active():
                         time.sleep(0.1)
@@ -604,12 +698,19 @@ class Case:
                     continue
                 except HarnessError:
                     pass
-            # 已做完 / 无续做：若有菜名则从头开始
-            if st["name"]:
-                self._recipe_restart("restart after done/no offer")
+            # 没有推荐菜：先让板端推荐一次（今天吃什么）
+            try:
+                self.perform("今天吃什么", expect_any=["今天吃什么", "吃什么"],
+                             expect_tts=None, allow_retry=1)
+                end = time.time() + 25
+                while time.time() < end and self.h.tail.tts_active():
+                    time.sleep(0.1)
+                self.wait_idle()
                 continue
+            except HarnessError:
+                pass
             raise HarnessError(
-                "board_state", "无法进入做菜态（无活跃 cook 且续做口令未命中）",
+                "board_state", "无法进入做菜态（无活跃 cook、无续做且无法选菜开做）",
                 {"screen": st["screen"]})
         raise HarnessError(
             "board_state", f"ensure_cooking 未达到所需步数（need_next_steps={need_next_steps}）",
@@ -691,6 +792,7 @@ class QAHarness:
         self.results: list[dict] = []
         self._lock = threading.Lock()
         self.tail = BoardTail(BOARD_HOST)
+        self.voice_windows: list[tuple[float, float]] = []
 
     def start(self):
         self.tail.start()

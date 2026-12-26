@@ -31,6 +31,11 @@ KITCHEN_ENV=qa KITCHEN_QA_BOARD_TEST=1 \
 - 实时对账：SSH `tail -F` 读板端 `qa_trace.jsonl`；ASR 未收到/串词/与 TTS 重叠→
   测试侧或 ASR 侧归类（可重试）；已识别但分支/播报错误→`zaoling_logic|zaoling_tts`
   立即失败。
+- 环境音隔离：播放前等待板端 ASR 静音（2s 无窗口外人声）；若 Mac 上其它背景音频/
+  人声把口令污染成带噪长句（`test_ambient_audio_interference`），归因测试环境并在
+  静音后自动重试，不误判为 ZaoLing 缺陷；静音等待超时才 fail-fast。
+- 状态准备：`ensure_cooking` 支持无续做记录的新会话——推荐态自动说「第一个」开做，
+  并在续做恢复后校验剩余步数，不足时「从头开始」。
 - 产物：`scratch/qa_board_angles_audit/<run_id>/`
   - `SUMMARY.md/json`、`user_voice_log.jsonl`、`events.jsonl`；
   - `Q1..Q6/{audit.json,timeline.jsonl,board_trace.jsonl,inputs/*.wav}`。
