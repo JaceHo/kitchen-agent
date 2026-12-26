@@ -198,6 +198,21 @@ def test_audited_recipe_ingredient_and_step_gaps_stay_fixed():
     for name in ("煎鱼", "香煎巴沙鱼", "炸藕夹"):
         assert "面粉" in cooking.recipe_needs(by[name]), name
     assert "腐乳" in cooking.recipe_needs(by["腐乳空心菜"])
+    # 2026-12-26 第二轮：步骤真实用到的主/辅料补齐（不能只在步骤里出现）
+    assert {"五花肉", "鸭蛋"} <= set(by["麻婆豆腐"]["needs"])
+    assert {"青椒"} <= set(by["金针菇炒肉丝"]["needs"])
+    assert {"鸡蛋"} <= set(by["香脆炸馒头片"]["needs"])
+    assert "牛奶" in by["香脆炸馒头片"].get("extra_needs", [])
+    assert "牛奶" in by["滑蛋虾仁"].get("extra_needs", [])
+    assert "柠檬" in by["香煎巴沙鱼"].get("extra_needs", [])
+    assert "鸡蛋" in by["炸藕夹"]["needs"]
+    assert "黄瓜" in by["凉拌银耳"]["needs"]
+    assert "青椒" in by["清炒平菇"]["needs"]
+    assert {"香菇", "青菜", "千张"} <= set(by["砂锅米线"]["needs"])
+    assert "鸡蛋" in by["紫菜虾皮汤"]["needs"]
+    assert "青椒" in by["玉米炒虾仁"]["needs"]
+    # 洋葱炒肉不能被额外 needs 拉低到 1/3 满足率而掉出推荐
+    assert by["洋葱炒肉"]["needs"] == ["洋葱", "猪里脊"]
     assert "粉条" in by["羊肉炖萝卜"].get("extra_needs", [])
     assert "粉丝" not in by["羊肉炖萝卜"].get("extra_needs", [])
     assert "虾仁" in by["炖蛋"]["needs"] and "虾" not in by["炖蛋"]["needs"]

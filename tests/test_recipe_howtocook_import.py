@@ -1,9 +1,9 @@
-"""HowToCook 主更新源导入后的数据契约（2026-12-26）。
+"""HowToCook 44 道（Unlicense）+ ZaoLing 119 道 clean-room 原创的数据契约（2026-12-26）。
 
-锁定三件事：
-1. 44 道已升级菜谱带统一、可追溯的 HowToCook 来源字段（Unlicense）；
-2. 其余无来源菜谱诚实标 legacy-unknown，不再有空的来源标签；
-3. 升级后的步骤满足板端 2.4" 窄栏可读上限，并保留至少一处用量与时间/火候。
+锁定：
+1. 44 道 HowToCook 带统一、可追溯的 Unlicense 来源字段；
+2. 119 道原创诚实标 project-original，零 legacy-unknown、零 UGC URL；
+3. 步骤满足板端 2.4" 窄栏可读上限，0 模糊词，needs/extra_needs 能被步骤核对。
 """
 from __future__ import annotations
 
@@ -41,6 +41,32 @@ def test_howtocook_upgrades_have_traceable_unlicense_source():
         assert not check(r), (r["name"], check(r))
         assert any(_QTY_RE.search(s) for s in r["steps"]), f"{r['name']} 无明确用量"
         assert any(_TIME_RE.search(s) for s in r["steps"]), f"{r['name']} 无时间/火候"
+
+
+def test_recipe_quality_second_pass_locks_quantified_steps_and_timers():
+    """2026-12-26 第二轮：HTC 3 处模糊词已量化、关键菜补水 timers、needs 与步骤一致。"""
+    by_name = {r["name"]: r for r in RECIPES}
+    vague = re.compile(r"适量|少许|少量|酌情|若干|随意")
+    hits = [(r["name"], s) for r in RECIPES for s in r["steps"] if vague.search(s)]
+    assert hits == [], hits
+    assert "2 克芥末" in " ".join(by_name["凉拌木耳"]["steps"])
+    assert "20 克水" in " ".join(by_name["红烧茄子"]["steps"])
+    assert "10 毫升油" in " ".join(by_name["蒜蓉空心菜"]["steps"])
+    assert {"五花肉", "鸭蛋"} <= set(by_name["麻婆豆腐"]["needs"])
+    assert by_name["红烧鸡翅"]["timers"] == [
+        {"at": 7, "sec": 420, "say": "鸡翅中火烧了7分钟，准备收汁"}]
+    assert by_name["白灼菜心"]["timers"] == [
+        {"at": 5, "sec": 120, "say": "菜心焯好了"}]
+    assert by_name["玉米排骨汤"]["timers"] == [
+        {"at": 7, "sec": 1200, "say": "20分钟到，可以放胡萝卜了"}]
+    assert by_name["凉拌金针菇"]["timers"] == [
+        {"at": 4, "sec": 120, "say": "金针菇煮好了"}]
+    assert by_name["糖醋排骨"]["timers"] == [
+        {"at": 3, "sec": 240, "say": "排骨炸了4分钟，检查是否金黄"}]
+    assert by_name["葱花摊鸡蛋"]["timers"] == [
+        {"at": 3, "sec": 120, "say": "鸡蛋该翻面了"}]
+    assert by_name["丝瓜炒鸡蛋"]["timers"] == [
+        {"at": 3, "sec": 180, "say": "丝瓜煮软该倒回鸡蛋了"}]
 
 
 def test_howtocook_steps_fit_board_narrow_rail():

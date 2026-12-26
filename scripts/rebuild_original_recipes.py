@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.fetch_howtocook import build_timers  # noqa: E402
-from scripts.original_rewrites import REWRITES  # noqa: E402
+from scripts.original_rewrites import NEEDS_PATCHES, REWRITES, TIMERS_PATCHES  # noqa: E402
 from scripts.validate_recipes import check  # noqa: E402
 
 RECIPES_PATH = ROOT / "kitchen/recipes.json"
@@ -38,7 +38,8 @@ def apply(doc: dict, write: bool = False) -> dict:
     changed = []
     for r in non_htc:
         steps = list(REWRITES[r["name"]])
-        timers = build_timers(steps)
+        timers = ([dict(t) for t in TIMERS_PATCHES[r["name"]]]
+                  if r["name"] in TIMERS_PATCHES else build_timers(steps))
         if r.get("steps") != steps or r.get("timers") != timers:
             changed.append(r["name"])
         r["steps"] = steps
@@ -46,6 +47,17 @@ def apply(doc: dict, write: bool = False) -> dict:
         r.pop("source", None)
         r.pop("source_title", None)
         r.pop("source_adaptation", None)
+        patch = NEEDS_PATCHES.get(r["name"], {})
+        for field in ("needs", "extra_needs"):
+            if field not in patch and f"drop_{field}" not in patch:
+                continue
+            vals = list(r.get(field) or [])
+            drops = set(patch.get(f"drop_{field}", []))
+            vals = [x for x in vals if x not in drops]
+            for ing in patch.get(field, []):
+                if ing not in vals:
+                    vals.append(ing)
+            r[field] = vals
         r["_src"] = "zaoling-original"
         r["source_type"] = "project-original"
         r["license"] = "ZaoLing-Original-1.0"

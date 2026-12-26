@@ -16,7 +16,7 @@ def test_timers_enrichment_is_idempotent():
 
 def test_majority_of_recipes_have_timers_and_examples_are_correct():
     with_timers = [r for r in RECIPES if r.get("timers")]
-    assert len(with_timers) >= 77
+    assert len(with_timers) >= 149
     by_name = {r["name"]: r for r in RECIPES}
     assert by_name["可乐排骨"]["timers"] == [{"at": 4, "sec": 1500}]
     assert by_name["冬瓜排骨汤"]["timers"] == [

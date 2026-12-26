@@ -113,7 +113,7 @@
 | **ZaoLing 原创**（clean-room 重写） | 119 | `license=ZaoLing-Original-1.0`、`_src=zaoling-original`、`source_type=project-original`；步骤由 `scripts/original_rewrites.py` 重新撰写、不复制第三方 UGC 文本、不写外部 `source` |
 
 - 2026-12-26 已清除此前 77 条美食天下/下厨房 UGC URL、23 道 `cookery1.csv`（许可未标注）与 3 道 `curated-gap`，`legacy-unknown` 16 → **0**、无来源 **0**。
-- 原菜名/`needs`/`extra_needs`/`tags`/`mins` 契约保留，常见食材池覆盖 **82/82（ratio=1.0）**；163 道全部通过 `validate_recipes.check()`，质量审计：884 步、均值 5.42、≤6 字薄步骤 0、100% 菜谱含用量与时间/火候、模糊词仅 HowToCook 残留 3 步（0.3%）。
+- 原菜名/`needs`/`extra_needs`/`tags`/`mins` 契约保留，常见食材池覆盖 **82/82（ratio=1.0）**；163 道全部通过 `validate_recipes.check()`，质量审计：884 步、均值 5.42、≤6 字薄步骤 0、100% 菜谱含用量与时间/火候、步骤提到的主/辅料补齐进 needs/extra_needs、模糊词 0 步（0.0%）；timers 149 道 / 241 条（91.4% 菜谱）。
 - 复算：`python3.12 scripts/validate_recipes.py`、`python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`、`python3.12 scripts/rebuild_original_recipes.py`；测试见 `tests/test_recipe_howtocook_import.py`、`test_recipe_step_quality.py`、`test_recipe_data_integrity.py`、`test_recipe_ingredient_truth.py`。
 - 在线源审计结论：HowToCook（Unlicense）是唯一可直接全量落地的中文量化开放源；CookLikeHOC 无 license、recipe-1000 为模板合成、FoodSky/FoodEarth 底层许可混杂（含 CC BY-NC 3.0）、Wikibooks 为 CC BY-SA（ShareAlike），均不采用。
 - 后续如需重新引入外部源，必须先登记许可证并加测试闸；不允许静默混入 UGC。
