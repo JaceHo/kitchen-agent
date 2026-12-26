@@ -597,21 +597,17 @@ def test_ui_single_voice_entry_and_active_layout():
     ui.omni_state = "active"
     ui.omni_reply = "先热锅再倒油。"
     ui.omni_status = "正在回答…"
-    ui.omni_user_text = "为什么先炒鸡蛋？"
     rects2 = ui.button_rects()
-    # 语音模式留在主界面：顶栏结构不变（语音高亮 ON），底部只新增结束实时问答
-    assert {"tab_patrol", "tab_recipe", "voice_btn", "exit", "omni_stop"} <= set(rects2)
+    # 语音模式保留三模式顶栏直切 + 底部一键返回进入前的模式
+    assert {"omni_stop", "tab_patrol", "tab_recipe", "voice_btn"} <= set(rects2)
     assert rects2["omni_stop"][3] >= 74
-    assert ui.hit((rects2["voice_btn"][0] + 2, rects2["voice_btn"][1] + 2)) == "voice_btn"
     ui.render()
     texts = [t[2] for t in ui._disp.last.texts]
-    # 用户语言标题，不暴露内部模型名；右侧上下分栏同时显示用户话语与 AI 回答
-    assert "边做边问" in texts and "结束实时问答" in texts
-    assert "AI 回答" in texts and "你" in texts
-    assert any("为什么先炒鸡蛋" in t for t in texts)
-    assert "语音" in texts and "ON" in texts
+    # 语音模式是临时助手：左画面不变，右栏是「你问 / 灶灵回答 / 记忆」实时助手
+    assert any("语音模式" in t for t in texts)
+    assert any("你问" in t for t in texts) and any("灶灵回答" in t for t in texts)
     assert not any("MiniCPM" in t for t in texts)
-    assert any("直接说话" in t for t in texts)
+    assert any("返回" in t for t in texts)
     assert any("先热锅" in t for t in texts)
 
 

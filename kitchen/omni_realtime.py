@@ -748,8 +748,10 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     base = (
         # OpenBMB 官方双工说明：system prompt 必须以训练首句开头，再追加中文人设。
         "You are a helpful assistant.\n"
-        f"你是{brand.BRAND_NAME}的实时语音伙伴。只回答厨房、食材、菜谱和当前做菜步骤相关的问题；"
-        "回答口语化、简短（1-2 句，最多 60 字）。不确定就直说不知道，不要编造没看到的食材或步骤。"
+        f"你是{brand.BRAND_NAME}的实时语音伙伴。灶灵有三种模式：巡检模式、烹饪模式、语音模式；"
+        "语音模式是临时便捷助手（问完自动回到进入前的巡检或烹饪模式）。"
+        "你可以回答巡检结果与最近记录、当前做菜步骤、食材、菜谱和家庭饮食记忆；"
+        "回答口语化、简短（1-3 句，最多 100 字）。不确定就直说不知道，不要编造没看到的食材、步骤或记录。"
         "你不能直接控制灶台、电器、点火或计时器；如果用户提到明火、燃气、烫伤等安全风险，"
         "立即提醒用户关火或远离，并说明屏幕巡检会处理。"
     )
@@ -757,7 +759,27 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     ctx = context if isinstance(context, dict) else {}
     page = str(ctx.get("page", "") or "").strip()
     if page:
-        parts.append(f"当前页面：{'菜谱' if page == 'recipe' else '巡检'}。")
+        parts.append(f"当前页面：{'烹饪' if page == 'recipe' else '巡检'}。")
+    if ctx.get("voice_mode"):
+        ret = str(ctx.get("return_page") or page or "patrol")
+        ret_lbl = "烹饪模式" if ret == "recipe" else "巡检模式"
+        parts.append(f"当前处于语音模式（临时语音助手），结束后自动回到{ret_lbl}。")
+    patrol_txt = str(ctx.get("patrol", "") or "").strip()[:240]
+    if patrol_txt:
+        parts.append(f"巡检情况：{patrol_txt}。")
+    recent = ctx.get("recent_records")
+    if isinstance(recent, (list, tuple)):
+        rows = [str(x).strip()[:100] for x in recent if str(x).strip()][:6]
+        if rows:
+            parts.append("最近记录（新→旧）：" + "；".join(rows) + "。")
+    diet_txt = str(ctx.get("diet", "") or "").strip()[:120]
+    if diet_txt:
+        parts.append(f"今日饮食记忆：{diet_txt}。")
+    recent_chat = ctx.get("recent_chat")
+    if isinstance(recent_chat, (list, tuple)):
+        rows = [str(x).strip()[:80] for x in recent_chat if str(x).strip()][-6:]
+        if rows:
+            parts.append("最近语音对话：" + "；".join(rows) + "。")
     dish = str(ctx.get("dish", "") or "").strip()[:80]
     if dish:
         parts.append(f"当前菜：{dish}。")
@@ -1140,6 +1162,7 @@ class RealtimeEngine:
                                              config.ws_url)
         self._backend = "本机 Omni" if self._protocol == "local" else "MAP"
         self._text_buf = ""
+        self._speaking = False
         self.initial_question = str(initial_question or "").strip()[:160]
         self._initial_audio_fn = initial_audio_fn
         # barge-in 共享状态（发送锁在 run() 里绑定当前事件循环创建）
@@ -1233,6 +1256,9 @@ class RealtimeEngine:
             elif kind == "listen":
                 self._drop_until_listen = False
                 self._text_buf = ""
+                if self._speaking:
+                    self._speaking = False
+                    self._emit("speaking", {"on": False})
                 if self._barge_listen_evt is not None:
                     self._barge_listen_evt.set()
                 self._emit("listen", {})
@@ -1245,6 +1271,9 @@ class RealtimeEngine:
                 except Exception:  # noqa: BLE001 — 单块坏音频跳过，不打断会话
                     continue
                 if pcm:
+                    if not self._speaking:
+                        self._speaking = True
+                        self._emit("speaking", {"on": True})
                     try:
                         # 与官方一致按 100ms 分片喂 aplay，stop() 可快速生效
                         for off in range(0, len(pcm), 4800):

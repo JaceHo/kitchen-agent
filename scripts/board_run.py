@@ -579,6 +579,10 @@ def _run(args) -> int:
                     omni_available=omni_available,
                     omni_start_fn=omni_start_fn,
                     omni_stop_fn=omni_stop_fn,
+                    omni_auto_return_sec=float(
+                        os.environ.get("KITCHEN_OMNI_AUTO_RETURN_SEC", "25") or 0),
+                    voice_mode_button=True,
+                    first_use_guide=True,
                     **upload_kwargs,
                 )
         finally:

@@ -1,5 +1,7 @@
 # 灶灵 ZaoLing 管理台（Console + 手机补拍）
 
+> 页头与产品口径统一为**三模式**：巡检模式（灶台哨兵）+ 烹饪模式（灶台私厨）+ 语音模式（临时问灶灵，问完自动回原模式）。管理台仍是观测/预设/模拟器 + 食材本管理，不远程控制真实灶台硬件。
+
 > 一个端口、一套鉴权：`/` 是电脑管理台，`/capture` 是独立的手机补拍页（不在管理台页内，但同品牌、同上传界面语言、同源 API、同 `--token`）；手机和电脑打开同一个局域网地址即可。
 > 代码真源：`kitchen/console.py`（后端 + 内嵌页面）、`kitchen/photo_inbox.py`（补拍收件箱逻辑，已嵌入统一站）、`scripts/console.py`（CLI 启动器）。
 > HTML/CSS/JS 全部内嵌、无 CDN/框架/外链资源；HTTP 只用 Python 标准库，补拍验图沿用板端已有的 Pillow（`kitchen/photo_inbox.py` 原有依赖）；板端（Linux/maixcam2）与 Mac dev 同一套代码。
