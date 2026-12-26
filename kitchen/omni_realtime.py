@@ -2048,7 +2048,7 @@ class RealtimeEngine:
                     ring = omni_barge.BargeAudioBuffer()
 
                     _aec_obj = getattr(audio, "_aec", None)
-                    _aec_cache = [0.0, True]
+                    _aec_cache = [0.0, True, {}]
 
                     def _aec_ready(now):
                         if _aec_obj is None or not bool(getattr(
@@ -2059,6 +2059,7 @@ class RealtimeEngine:
                         _aec_cache[0] = now
                         try:
                             st = _aec_obj.stats()
+                            _aec_cache[2] = st
                             min_sup = float(getattr(
                                 self.config, "barge_min_aec_suppress_db", 3.0))
                             sup = float(st.get("suppress_db", 999.0))
@@ -2090,7 +2091,8 @@ class RealtimeEngine:
                         # 重放给 MAP 会小 14dB，ASR 容易听错/听不到。
                         _ring.append(now, pre)
                         playing = _player.playing()
-                        if playing and not _aec_ready(now):
+                        _aec_ok = _aec_ready(now)
+                        if playing and not _aec_ok:
                             # AEC 未锁定/未收敛时板端回声就是原始满幅麦克风信号，
                             # 纯能量 VAD 会把 TTS 回声当真打断；先只缓冲不触发。
                             playing = False
@@ -2137,28 +2139,32 @@ class RealtimeEngine:
                                 "t": 0.0, "n": 0, "max_rms": 0.0, "max_raw": 0.0,
                                 "max_far": 0.0, "max_thr": 0.0, "above": 0,
                             })
-                            if playing or self._await_false_check:
-                                _pr["n"] += 1
-                                _pr["max_rms"] = max(_pr["max_rms"], _rms_now)
-                                _pr["max_raw"] = max(_pr["max_raw"], _raw_now)
-                                _pr["max_far"] = max(_pr["max_far"], float(far_rms))
-                                _pr["max_thr"] = max(_pr["max_thr"], _thr_now)
-                                if _rms_now >= _thr_now:
-                                    _pr["above"] += 1
-                                if now - _pr["t"] >= 0.28:
-                                    _pr["t"] = now
-                                    self._emit("barge_probe", {
-                                        "rms": round(_pr["max_rms"], 3),
-                                        "raw": round(_pr["max_raw"], 3),
-                                        "far": round(_pr["max_far"], 3),
-                                        "thr": round(_pr["max_thr"], 3),
-                                        "above": _pr["above"], "n": _pr["n"],
-                                        "play": bool(playing),
-                                        "path": "aec" if raw is not None else "duck",
-                                    })
-                                    _pr.update({"n": 0, "max_rms": 0.0,
-                                                "max_raw": 0.0, "max_far": 0.0,
-                                                "max_thr": 0.0, "above": 0})
+                            _pr["n"] += 1
+                            _pr["max_rms"] = max(_pr["max_rms"], _rms_now)
+                            _pr["max_raw"] = max(_pr["max_raw"], _raw_now)
+                            _pr["max_far"] = max(_pr["max_far"], float(far_rms))
+                            _pr["max_thr"] = max(_pr["max_thr"], _thr_now)
+                            if _rms_now >= _thr_now:
+                                _pr["above"] += 1
+                            if now - _pr["t"] >= 0.28:
+                                _pr["t"] = now
+                                _st2 = _aec_cache[2] or {}
+                                self._emit("barge_probe", {
+                                    "rms": round(_pr["max_rms"], 3),
+                                    "raw": round(_pr["max_raw"], 3),
+                                    "far": round(_pr["max_far"], 3),
+                                    "thr": round(_pr["max_thr"], 3),
+                                    "above": _pr["above"], "n": _pr["n"],
+                                    "play": bool(playing),
+                                    "ready": bool(_aec_ok),
+                                    "locked": _st2.get("locked"),
+                                    "adapted": _st2.get("adapted"),
+                                    "sup": round(float(_st2.get("suppress_db", 0.0)), 1),
+                                    "path": "aec" if raw is not None else "duck",
+                                })
+                                _pr.update({"n": 0, "max_rms": 0.0,
+                                            "max_raw": 0.0, "max_far": 0.0,
+                                            "max_thr": 0.0, "above": 0})
                         except Exception:
                             pass
                         if onset is not None and not self._barge_pending:
