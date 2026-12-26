@@ -199,7 +199,7 @@ STEP_REWRITES: dict[str, dict[int, str]] = {
 }
 
 TIMERS_OVERRIDE: dict[str, list[dict]] = {
-    "西红柿炒鸡蛋": [{"at": 5, "sec": 60, "say": "鸡蛋该盛出来了"}],
+    "西红柿炒鸡蛋": [{"at": 4, "sec": 60, "say": "鸡蛋该盛出来了"}],
     "可乐鸡翅": [{"at": 6, "sec": 900, "say": "该收汁了"}],
     "蒸水蛋": [{"at": 5, "sec": 240, "say": "蒸蛋该好了"}],
     "凉拌木耳": [{"at": 3, "sec": 120}],
@@ -445,6 +445,30 @@ def _merge_trailing_meta(steps: list[str]) -> list[str]:
     return steps
 
 
+def _fold_short_steps(steps: list[str], max_chars: int = 6, max_len: int = 90) -> list[str]:
+    """把 ≤6 字的薄步骤并进相邻步骤（开头并进下一步，其余并进上一步），避免板端/语音出现碎片步。"""
+    steps = list(steps)
+    if len(steps) <= 3:
+        return steps
+    i = 0
+    while i < len(steps):
+        cur = steps[i].strip()
+        if len(cur) <= max_chars:
+            if i == 0 and len(steps) > 1:
+                merged = f"{cur}；{steps[1]}"
+                if len(merged) <= max_len:
+                    steps[:2] = [merged]
+                    continue
+            elif i > 0:
+                merged = f"{steps[i - 1].rstrip('。；; ')}；{cur}"
+                if len(merged) <= max_len:
+                    steps[i - 1:i + 1] = [merged]
+                    i = max(0, i - 1)
+                    continue
+        i += 1
+    return steps
+
+
 def build_timers(steps: list[str], overrides: list[dict] | None = None) -> list[dict]:
     if overrides is not None:
         return [dict(t) for t in overrides]
@@ -506,6 +530,7 @@ def _optimize_recipe(recipe: dict, md_text: str, src_title: str, path: str) -> d
         if 1 <= idx <= len(steps):
             steps[idx - 1] = text
     steps = _merge_trailing_meta(steps)
+    steps = _fold_short_steps(steps)
     header = "\n".join(md_text.replace("\ufeff", "").split("## 必备原料和工具")[0].splitlines())
     description = "\n".join(l for l in header.splitlines() if l.strip() and not l.startswith("#"))
     out = dict(recipe)

@@ -1,6 +1,6 @@
 # 灶灵菜谱数据审计与 HowToCook 升级落地（2026-12-26）
 
-审计对象：`kitchen/recipes.json`（163 道，947 步）
+审计对象：`kitchen/recipes.json`（163 道，945 步）
 复算命令：
 
 ```bash
@@ -19,9 +19,10 @@ python3.12 -m pytest -q tests/test_recipe_howtocook_import.py tests/test_recipe_
 1. **已升级 44 道菜谱为 HowToCook 精确量化步骤**（分四批）：从 `Anduin2017/HowToCook@master` 的 375 个菜谱 md / 375 个唯一菜名中，采用 33 道精确同名（29 道原样替换 + 4 道按 Unlicense 改编补回本库食材）+ 11 道安全别名。每道写入 `source`（GitHub 原文件 URL）、`_src=howtocook`、`source_type=open-unlicense`、`license=Unlicense`；改编菜另写 `source_adaptation` 说明，不冒充上游原版。
 2. **4 道此前因缺食材跳过的同名菜已按 Unlicense 改编升级**：`凉拌木耳` 补黄瓜、`凉拌金针菇` 补黄瓜丝、`凉拌鸡丝` 补黄瓜丝/胡萝卜丝、`红烧冬瓜` 补香菇。上游 Unlicense 允许修改，保留其量化步骤与火候，只补回本库 `needs` 所需食材；从此不再有“缺食材跳过”的菜。
 3. **全库来源不再有空白**：44 道 `howtocook` · 77 道 URL（47.2%）· 23 道 `cookery1.csv` · 3 道 `curated-*` · 16 道显式标 `legacy-unknown`（只表示来源缺失，不伪造抓取来源）。
-4. **量化分量、时间火候、薄步骤继续改善**：含明确分量的步骤 141→286（17.2%→30.2%），含分量菜谱 91→109（55.8%→66.9%）；含时间/火候步骤 235→321（28.7%→33.9%），含时间/火候菜谱 128→138（78.5%→84.7%）；模糊词 80→75 步、57→54 道；≤6 字薄步骤 115→51；步骤中位字数 12→16。
+4. **量化分量、时间火候、薄步骤继续改善**：含明确分量的步骤 141→286（17.2%→30.3%），含分量菜谱 91→109（55.8%→66.9%）；含时间/火候步骤 235→328（28.7%→34.7%），含时间/火候菜谱 128→142（78.5%→87.1%）；模糊词 80→71 步、57→52 道；≤6 字薄步骤 115→0；步骤中位字数 12→17。
 5. **新增 39 道菜的 timers 自动补齐**（后续随步骤修整重建）：只从步骤里明确的单一确定时长（60–3600 秒）生成，跳过“3-5 分钟”这类区间；带 timers 的菜谱 38→77 道（timers 条目 100，其中 HowToCook 35）。
 8. **第 5 批：清理料理机话术与薄步骤**：`芦笋炒虾仁`/`辣炒鱿鱼`/`酸辣鸡爪` 3 道 `cookery1.csv` 菜谱的“主锅 / Varoma / 反转小勺 / 速度 5 / 5 秒钟”改写为普通锅灶可执行步骤；`羊肉炖萝卜` 定时器指向的步骤补明“煮 3 分钟”；`凉拌木耳` 总时长 10→55 分钟以覆盖干木耳泡发 45 分钟；HowToCook 导入器把末尾孤立的“浇汁/起锅”并回上一步（`油焖大虾`、`红烧鱼`），薄步骤再减 7 条。
+9. **第 6 批：全库清掉 ≤6 字碎片步（51→0）**：15 道 `legacy-unknown` 的 4–6 字碎片步改写为可执行整句（不编造精确克数、不伪造来源）；17 道 URL/cookery 菜谱的个别碎片步按原意扩写；HowToCook 导入器新增自动折叠 ≤6 字步骤（`西红柿炒鸡蛋`、`西红柿鸡蛋汤` 并回相邻步骤，同步修正定时器下标）。
 6. **修掉一个真实错配菜谱**：旧 `肉末四季豆` 步骤全是“五花肉+宜宾芽菜”，根本没有四季豆；已换成 HowToCook `榄菜肉末四季豆` 的 8 步精确步骤（含四季豆必须炒 5 分钟熟透的安全提示）。
 7. **"for all" 不能靠单一免费抓取源一次覆盖**：下厨房/美食天下是用户 UGC（著作权+平台条款限制抓取/再分发）；ModelScope 菜谱集 CC BY-NC 且模板合成；Edamam Web 菜谱无烹饪步骤。现实方案就是本轮落地的混合结构：HowToCook 覆盖重叠菜 + 保留可追溯 UGC 长尾 + 16 道 legacy 诚实标记并等待逐个换源/人工核验，**不用模型随机编克数**。
 
@@ -29,16 +30,16 @@ python3.12 -m pytest -q tests/test_recipe_howtocook_import.py tests/test_recipe_
 
 | 指标 | 升级前 | 升级后 |
 |---|---:|---:|
-| 菜谱数 / 步骤数 | 163 / 819 | 163 / 947 |
-| 每道步数 | 3–8，均值 5.02 | 3–8，均值 5.81 |
-| 步骤中位字数 | 12 | 16 |
-| 步骤 ≤6 字 / ≤4 字 | 115 / 39 | 51 / 17 |
-| 唯一步骤字符串 | 800 / 819 | 942 / 947 |
-| 步骤含明确分量 | 141 / 819（17.2%） | 286 / 947（30.2%） |
+| 菜谱数 / 步骤数 | 163 / 819 | 163 / 945 |
+| 每道步数 | 3–8，均值 5.02 | 3–8，均值 5.80 |
+| 步骤中位字数 | 12 | 17 |
+| 步骤 ≤6 字 / ≤4 字 | 115 / 39 | 0 / 0 |
+| 唯一步骤字符串 | 800 / 819 | 940 / 945 |
+| 步骤含明确分量 | 141 / 819（17.2%） | 286 / 945（30.3%） |
 | 菜谱至少一处明确分量 | 91 / 163（55.8%） | 109 / 163（66.9%） |
-| 步骤含时间/火候 | 235 / 819（28.7%） | 321 / 947（33.9%） |
-| 菜谱含时间/火候 | 128 / 163（78.5%） | 138 / 163（84.7%） |
-| 步骤含模糊词 | 80（9.8%），57 道 | 75（7.9%），54 道 |
+| 步骤含时间/火候 | 235 / 819（28.7%） | 328 / 945（34.7%） |
+| 菜谱含时间/火候 | 128 / 163（78.5%） | 142 / 163（87.1%） |
+| 步骤含模糊词 | 80（9.8%），57 道 | 71（7.5%），52 道 |
 | 来源：HowToCook / URL / cookery1 / curated / legacy-unknown | 0 / 81 / 25 / 4 / 0（另有 53 无标记） | 44 / 77 / 23 / 3 / 16 |
 | 带 timers 的菜谱数 / timers 条目 | 未统计 / 23 | 77 道 / 100 条（HowToCook 35 条） |
 | 结构校验 `check()` | 163/163 通过 | 163/163 通过（0 拒绝） |
@@ -52,11 +53,11 @@ python3.12 -m pytest -q tests/test_recipe_howtocook_import.py tests/test_recipe_
 改动文件：
 - 新增 `scripts/fetch_howtocook.py`：可复跑的 HowToCook 导入器（默认 dry-run，`--apply` 才写盘）。
 - 新增 `scripts/enrich_recipe_timers.py`：无 timers 菜谱按明确单一时长补 timers（默认 dry-run，可复跑幂等）。
-- 新增 `scripts/curate_recipe_steps.py`：4 道 legacy/cookery 菜的普通锅灶步骤与时长修整（默认 dry-run，`--apply` 才写盘），并清空旧 timers 后由 timers 脚本重建。
+- 新增 `scripts/curate_recipe_steps.py`：19 道整菜改写（4 道料理机/时长修整 + 15 道 legacy 碎片步）+ 17 道单步修补（URL/cookery 碎片步），默认 dry-run，`--apply` 才写盘；改动菜谱清空旧 timers 后由 timers 脚本重建。
 - 新增 `tests/test_recipe_step_quality.py`：锁定无料理机话术/无 emoji/无孤立元步骤、`羊肉炖萝卜` 定时器步骤与时长一致、`凉拌木耳` 总时长覆盖泡发等回归。
 - 新增 `tests/test_recipe_howtocook_import.py`、`tests/test_recipe_timers_enrichment.py`：锁定来源字段、44 道清单、4 道改编说明、食材补丁、legacy 不伪造来源、步骤长度红线、上游口语清理、timers 生成与幂等。
 - 修改 `scripts/audit_recipes.py`：来源分类支持 `howtocook` / `legacy_unknown`；HowToCook 重合度兼容 GitHub live tree 和 jsDelivr 扁平树。
-- 更新 `kitchen/recipes.json`：44 道 HowToCook 升级、16 道 `legacy-unknown` 标记、77 道菜 timers 补齐、3 道料理机菜谱改写、`羊肉炖萝卜`/`凉拌木耳` 修整。
+- 更新 `kitchen/recipes.json`：44 道 HowToCook 升级、16 道 `legacy-unknown` 标记、77 道菜 timers 补齐、3 道料理机菜谱改写、`羊肉炖萝卜`/`凉拌木耳` 修整、全库 ≤6 字碎片步清零。
 - 更新本报告。
 
 ### 1. 解析与清洗
@@ -127,6 +128,6 @@ HowToCook 里出现的池外食材（如麻婆豆腐的咸鸭蛋、上汤娃娃�
 ## 五、验证记录
 
 - `python3.12 scripts/validate_recipes.py`：163 道结构校验 0 拒绝；全库逐条 `check()` 0 失败。
-- `python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`：见第一节指标（947 步、286 含量化分量、138 道含时间火候、44 HowToCook、16 legacy-unknown）。
-- `pytest -q tests/test_recipe_step_quality.py tests/test_recipe_howtocook_import.py tests/test_recipe_timers_enrichment.py tests/test_pipeline_gates.py tests/test_recipe_ingredient_truth.py tests/test_board_adapter.py tests/test_board_ui.py tests/test_board_load_optimization.py tests/test_board_interaction_responsiveness.py`：**133 passed**（含新增步骤质量回归；板端全菜谱步骤适配渲染回归通过）。
+- `python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`：见第一节指标（945 步、≤6 字 0、286 含量化分量、142 道含时间火候、44 HowToCook、16 legacy-unknown）。
+- `pytest -q tests/test_recipe_step_quality.py tests/test_recipe_howtocook_import.py tests/test_recipe_timers_enrichment.py tests/test_pipeline_gates.py tests/test_recipe_ingredient_truth.py tests/test_board_adapter.py tests/test_board_ui.py tests/test_board_load_optimization.py tests/test_board_interaction_responsiveness.py`：**137 passed**（含 ≤6 字薄步骤清零、HTC 折步与 timers 下标回归；板端全菜谱步骤适配渲染回归通过）。
 - `pytest -q tests/test_cooking.py tests/test_recipe_data_integrity.py tests/test_recipe_voice_sota_p0_p1.py tests/test_journeys.py tests/test_user_journeys.py tests/test_timing_journey.py tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py`：**274 passed, 2 skipped**。

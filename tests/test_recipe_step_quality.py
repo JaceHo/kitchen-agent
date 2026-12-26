@@ -74,3 +74,32 @@ def test_wood_ear_total_minutes_cover_soaking_step():
     r = BY_NAME["凉拌木耳"]
     assert r["mins"] == 55
     assert "45 分钟" in r["steps"][0]
+
+def test_no_ultra_short_steps_anywhere():
+    hits = [(r["name"], i, s) for r in RECIPES for i, s in enumerate(r["steps"], 1) if len(s) <= 6]
+    assert hits == [], f"仍有 ≤6 字薄步骤: {hits[:8]}"
+
+
+def test_curation_script_is_idempotent():
+    from scripts import curate_recipe_steps as crs
+
+    result = crs.apply(write=False)
+    assert result["changed"] == []
+
+
+def test_howtocook_short_steps_folded_into_neighbors():
+    weste = BY_NAME["西红柿炒鸡蛋"]
+    assert len(weste["steps"]) == 7
+    assert "西红柿洗净" in weste["steps"][0] and "可选" in weste["steps"][0]
+    assert weste["timers"] == [{"at": 4, "sec": 60, "say": "鸡蛋该盛出来了"}]
+
+    soup = BY_NAME["西红柿鸡蛋汤"]
+    assert len(soup["steps"]) == 7
+    assert "葱姜蒜切碎" in soup["steps"][0]
+    assert soup["timers"] == [{"at": 4, "sec": 60}]
+
+
+def test_legacy_timer_steps_are_intact_after_rewrite():
+    assert BY_NAME["可乐排骨"]["timers"] == [{"at": 4, "sec": 1500}]
+    assert BY_NAME["冬瓜排骨汤"]["timers"] == [{"at": 2, "sec": 1800}, {"at": 3, "sec": 600}]
+    assert BY_NAME["青椒塞肉"]["timers"] == [{"at": 5, "sec": 480}]
