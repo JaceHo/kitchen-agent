@@ -1,164 +1,160 @@
-# 灶灵 ZaoLing · 松果厨房双技能智能体（松果CAM × MiniCPM 火种计划 S2）
+# 灶灵 ZaoLing · 一块板，两个专家
 
-> 对外品牌：**灶灵 ZaoLing** —— 一块板，两个专家：离开厨房替你盯灶台，回到厨房教你开小灶。
-> 项目目录与仓库部署路径：`~/code/zaoling` → `/maixapp/zaoling`（板端 launcher app id 保留 `kitchen_agent`、Python 包保留 `kitchen`、环境变量保留 `KITCHEN_*`，兼容已有启动与配置契约）。
+**松果 CAM 上的厨房安全哨兵 + 灶台私厨 Agent** · MiniCPM 火种计划 S2 · 智能硬件赛道
 
-> 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
-> 当前状态（2026-12-23）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
-> 本轮真板补测：历史巡检审计 unknown 3.53%（822 轮/45.3h，办公桌场景为主，真实厨房 6 场景动态评测未完成）；看门狗 `kill -9` 自恢复 3.523s；soak 发现管理台看板重哈希全部照片致 OOM 并已修复（看板只验最近 12 条 + 哈希缓存，API 1.37–1.66s）；post-fix 24h soak 进行中未满 24h。详见 `docs/EVAL.md` 与 `docs/SUBMISSION-READINESS-2026-12-23.md`。
-> 公开仓库：<https://github.com/JaceHo/zaoling>（默认分支 `main`；MIT 许可见 `LICENSE`；Gitee 为私有开发镜像 <https://gitee.com/kimiscircle/zaoling>）。
->
-> **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.7-1B**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
+> **离开厨房替你盯灶台，回到厨房教你开小灶。**
+> 一块 640×480 触屏的松果 CAM，把「看 → 判 → 做 → 留痕」跑成真机闭环：
+> **MiniCPM-V 看画面 → 双模式时序状态机做决策 → 语音 / 屏幕 / 推送执行 → SHA-256 哈希链留痕。**
+> 看不清或断网不猜：报 `unknown` 转人工，绝不假报 `safe`。
 
-## 一句话
+<p align="center">
+  <img src="assets/demo/board_patrol_ui.png" width="46%" alt="真板巡检页：灶台哨兵"/>
+  &nbsp;
+  <img src="data/board_nutrition_ui.png" width="46%" alt="真板菜谱页：灶台私厨与今日粗估条"/>
+</p>
+<p align="center"><sub>真板 <code>maixcam2-943c</code> 640×480 实机渲染：左 · 巡检页（灶台哨兵）；右 · 菜谱页「今日粗估」条（灶台私厨）。更多真机界面见 <code>assets/demo/</code>。</sub></p>
 
-**技能一「灶台哨兵」**：按「离开厨房/在家」双模式盯灶台——灶还热 + 厨房无人看管时，分级喊话、推送、联动；每天固定时刻用语音向全家汇报。
-**技能二「灶台私厨」**：一日三餐都能用——灶台边扫一眼台面，认出食材、推荐两菜、语音分步教你做、到点计时提醒。（口语说「今天吃什么」「吃什么」都能进；旧口语口令继续兼容）
+| 项 | 内容 |
+|---|---|
+| 赛事 | MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15） |
+| 硬件 | 松果 CAM AI 开发板（摄像头 / 640×480 触屏 / 麦克风 / 扬声器 / 按键） |
+| 当前状态 | **真板已部署验收**（`maixcam2-943c`，`qa` profile；launcher、8770 管理台/手机补拍、Omni、语音在线） |
+| 仓库与许可 | 公开仓库 [JaceHo/zaoling](https://github.com/JaceHo/zaoling) · MIT（`LICENSE`） |
+| 硬数字唯一真源 | [`docs/METRICS.md`](docs/METRICS.md)（`scripts/metrics_report.py` 自动生成；本页不手写散落计数） |
+| 先看这四份 | [`docs/JUDGE-QUICKSTART.md`](docs/JUDGE-QUICKSTART.md) · [`docs/EVAL.md`](docs/EVAL.md) · [`docs/PITCH.md`](docs/PITCH.md) · [`docs/METRICS.md`](docs/METRICS.md) |
 
-> 模式命名：正式对外为 **巡检模式（灶台哨兵）/ 烹饪模式（灶台私厨）**；「菜谱」仅指菜谱库/菜谱详情，旧口令「菜谱 / 菜谱模式」保留为语音输入别名。
+## 30 秒看懂：对齐官方初审与终评口径
 
-## 关键设计：为什么拆「离开厨房」和「离画框」
-
-早期版本把「人不在厨房画面」直接当风险信号，这是错的——人可能只是去拿调料。对标市面产品 Stovyn 的独立场景「You left with the stove on」，本作品把语义拆开：
-
-| 信号 | 来源 | 含义 |
+| 官方口径 | 灶灵给出的答案 | 可复算证据 |
 |---|---|---|
-| `person_present` | 摄像头画面（+ 板端 YOLO11 Pose 旁证） | 人在不在灶台边（可见性） |
-| `mode` | 语音「我出门了」/门磁/地理围栏 | 厨房有人值守 home / 离开厨房无人值守 away |
+| 硬件真参与 | 松果 CAM 摄像头、触屏、麦克风、扬声器全部在真机主链路里；板端部署 + 真机巡检/做菜/省电/自恢复实测 | `data/board_evidence.json`（`hostkind=board`）、`docs/EVAL.md`、`scripts/board_preflight.py` |
+| 模型贡献明确 | **MiniCPM-V 4.7-1B** 逐帧判定 → 结构化 JSON → 状态机后续动作；**MiniCPM-o** 实时问答（可打断）；**VoxCPM2** 播报；支持 **LAN 本地 MiniCPM-V 4.7-1B**；`model_contrib` 逐轮记录 | `kitchen/vision.py`、`kitchen/state.py`、`docs/MODEL-CONTRIBUTION.md`、`data/lan_local_vlm_board.json` |
+| 场景具体、结果可验证 | 两个黄金闭环：**灶台哨兵**（人不在 + 灶热 → warn → danger → 喊话/推送）+ **灶台私厨**（盘点 → 确认 → 推荐 → 分步/计时） | `scripts/golden_path_demo.py`、`scripts/board_run.py`、`docs/EVAL.md` |
+| 过程可查、材料可复现 | 公开仓库 / 测试与数字真源 / 口径守卫 / 评审证据包 / 原始失败证据保留 | `docs/METRICS.md`、`scripts/claims_lint.py`、`docs/REVIEW-PACKET.md` |
+| 终评 · 成熟度与质量 | 板端 MAP p50 1.29s / max 1.62s；预筛省 58.3–75.0%（历史 94.3%）；看门狗 3.523s 自恢复；OOM 修复；断网 → unknown | `docs/EVAL.md`、`data/board_watchdog_restart_test.json`、`data/board_soak.json` |
+| 终评 · 传播与创新 | 一句钩子「一块板，两个专家」；机制「离画框 ≠ 离开厨房」；「先盘点后推荐」；「unknown 不猜」；哈希链证据 | `docs/PITCH.md`、`docs/DEMO-SCRIPT.md`、`video/` |
 
-- **人在灶台边 = safe（最高优先级）**：视觉是实时信号、模式是陈旧标签；
-- **away + 灶热 + 无人** = warn（留 30s 折返宽限），超窗升 danger；
-- **home + 灶热 + 无人** = warn，超 60s 未归升 danger；
-- **任何模式 + 「我在这里」** = 确认窗口内降级 safe（人在环路，对齐 Stovyn 的 "I'm here"）；
-- **unknown 不假报 safe**：VLM 失败/解析不了 → 判「判定失败转人工」，不编造正常/危险；
-- **切页不脱岗**：烹饪页、复盘页与 Omni 实时问答期间后台巡检继续运行（复用主线程实时台面帧，不二次开相机）；安全告警以全局告警条显示，Omni 活跃时语音告警暂存并在结束后补播。
+> 演示素材现状：真板界面截图已入库；3 分钟视频当前为 **170s 分镜草稿** `video/zaoling_demo_animatic_draft.mp4`，真板实拍成片待补（不拿草稿冒充终稿）。
 
-数据锚点：NFPA 2017–2021 年均，烹饪火灾占住宅火灾 **49%**、死亡 **18%**，其中约 **48%** 与无人看管相关。
+## 它能做什么（效果）
 
-## 升级链
+- **灶台哨兵（安全）**：语音「我出门了」或定时触发 → 同一帧看灶热 / 灶台与器具 / 人在场 → 双模式时序状态机 → `safe → warn → danger` 分级动作（屏幕、语音喊话、手机推送、可扩展联动）→ 事件写 SHA-256 哈希链。
+- **灶台私厨（料理）**：台面拍一下 + 手机/板载补拍冰箱 → 食材池确认 → 本地菜谱库推荐 2 道 → 分步语音/步骤卡/计时；支持「下一步 / 重复 / 换一道 / 换一道类似的 / 没有西红柿怎么办」。
+- **家庭饮食记忆**：做菜完成或明确说「开饭 / 记一下这顿」才记账；今日/本周营养粗估、缺口推荐、份数修改、删除/清空；**只做日常粗估 ±30%，非医疗建议**。
+- **切页不脱岗**：烹饪页、复盘页与 Omni 实时问答期间后台巡检继续（复用主线程实时台面帧，不二次占相机）；安全告警以全局告警条显示，Omni 进行中则语音暂存、结束后补播。
+- **闲时省电**：默认 30s 降亮 / 90s 熄屏；触摸、语音、告警、计时到点秒级恢复；`unknown / warn / danger`、做菜计时、Omni 活跃时不休眠。
+- **可解释、可删除**：`model_contrib` 记录每轮视觉/预筛/本地 CV/音频接口的贡献；四类记忆本地存储、哈希链可验、可清空；不保存原始音频/连续视频。
 
-判定 → 响应窗口（屏幕+「我在这里」语音确认）→ 本地语音喊话 → 手机推送（**飞书机器人私聊（默认）** / Server酱 / WxPusher，当前单向；管理台「通知与硬件」可发测试消息）→（可扩展）紧急联系人/继电器。每级都需人工响应才闭环；对应 `actions.py` 的 high/mid/low 分级。
+### 真机实测数字（详情与边界见 `docs/METRICS.md` / `docs/EVAL.md`）
 
-## 闭环
+| 指标 | 数值 | 口径与边界 |
+|---|---|---|
+| 板端 MAP MiniCPM-V-4.7-1B | **3/3 成功，p50 1.29s，max 1.62s** | 含网络请求；`data/map_latency.json` |
+| 预筛省 VLM 调用（真实厨房静态） | **12→5（58.3%）** · **12→3（75.0%）** | 16×16 帧差复用旧判定；`data/board_prefilter_bench.json` / `kitchen_real_prefilter_stove_view.json` |
+| 历史巡检审计 | **822 轮 / 45.3h；unknown 3.53%（目标 3.68%）；预筛 2277→129（94.3%）** | `data/board_dynamic_eval.json`；**历史场景以办公桌为主，不是真实厨房 6 场景动态评测** |
+| 看门狗 `kill -9` 自恢复 | **3.523s 恢复（≤10s）** | 写 `/tmp/run_app.txt` + 重启 launcher；`data/board_watchdog_restart_test.json` |
+| 长稳 soak + OOM 修复 | post-fix 294s SMOKE：**console 0 失败、可用内存 min 81.7MB、App 重启 0、stale 0**；pre-fix 曾内存 9.4MB / console 失败 14 | `data/board_soak.json`；**24h soak 板端运行中，未满 24h** |
+| 闲时省电 | 背光 **49.47→24.21→0**；触摸/语音唤醒 **156 / 267ms**；CPU 忙占比 **32.94%→20.03%** | 无功率计，不写瓦数；`data/board_power_test.json` |
+| 本地菜谱检索 | **163 道菜谱；82/82 食材池；检索平均 26.57ms / p95 43.7ms（板端）** | 确定性检索，不含 VLM/网络；`docs/METRICS.md` |
+| 全量质量门禁 | `pytest tests/ -q`（收集/通过数见 `docs/METRICS.md`）· `claims_lint.py` · `coverage_report.py` · `review_packet.py` | 统一由 `docs/METRICS.md` 与 `docs/REVIEW-PACKET.md` 记账 |
+
+## 架构：模型负责理解，程序负责规则，硬件负责现场
 
 ```
-技能一（安全）：触发（语音「我出门了」/定时22:30）→ 同帧三目标判定
-  → 双模式时序状态机：灶热×在场×mode → safe/warn/danger
-  → 高=语音+推送+联动灯/插座 | 中=屏幕+确认 | 低=仅日志
-  → 每日语音简报（主动汇报）→ 事件 SHA-256 哈希链 JSONL
-
-技能二（料理）：「灶台私厨」/ 说「今天吃什么」→ ①拍一下：固定机位台面帧 + 手机/板载补拍
-  冰箱内腔（inventory_from_photos 多帧合并，≤800px）
-  → ②语音兜底（罕见食材）→ 本地菜谱库检索推荐 2 道（推荐先于拿菜，非马后炮）
-  → 按推荐备菜 → 分步语音 + 屏幕步骤卡 + 计时；可打断（下一步/重复/换菜/边做边问）
+松果 CAM 640×480（摄像头 / 触屏 / 麦 / 扬声器 / 按键）
+  采集
+   ├─ 16×16 帧差预筛：静止帧复用旧判定；max_reuse_sec=60 到期强制重判
+   ├─ 本地 SenseVoice ASR + YOLO11 Pose 人在场旁证
+   └─ MiniCPM-V 4.7-1B（MAP 或 LAN 本地）→ 结构化 JSON（灶热 / 器具 / 人在场）
+  理解与表达
+   ├─ MiniCPM-o 4.5 / 5.5 实时问答（边做边问；可打断）
+   ├─ VoxCPM2 播报（TTS 持久缓存 + 本地提示音兜底）
+   └─ 本地菜谱库 163 道 + 营养粗估（确定性检索；模型只做表达，不编步骤）
+  决策与留痕（确定性）
+   ├─ 双模式时序状态机：away / home × 灶热 × 人在场 + 30s / 60s 宽限
+   ├─ 全局告警条 / 语音 / 推送 / 可扩展联动；事件 SHA-256 哈希链 JSONL
+   └─ 四类记忆本地闭环：factual / working / episodic / procedural（无向量库）
+  呈现与交互
+   └─ 640×480 触屏 UI · 8770 管理台 + /capture 手机补拍 · 飞书/Server酱/WxPusher
 ```
 
-## 闲时省电：安全不沉睡，操作秒唤醒
+三条职责红线（也是所有演示与文档遵守的边界）：
 
-板端默认 **30s 降亮（背光 25）/ 90s 熄屏（背光 0 + 停整屏重绘 + 相机预览降到 ~1fps + 关辅助灯）**；
-前提是最近巡检 `risk=safe` 且无未确认告警，任何 `unknown/warn/danger`、做菜计时、Omni、语音/TTS、相机识别中都保持唤醒。
-触摸、语音口令、巡检告警/失败、计时到点都会立即恢复背光并重绘（默认保留本地 SenseVoice 监听；可选 `--idle-sleep-audio` 更深省电）。
+1. **生成归模型，规则归程序**：自然语言理解、画面判断交给 MiniCPM；时间宽限、状态机、份量核算、哈希链、隐私删除由确定性代码负责。
+2. **模型可以很近，但不替人签字**：告警确认、营养记账、手机远程确认都保留人确认；`unknown` 不猜、不强行补一个结果。
+3. **先本地、可降级**：视觉可走 LAN 本地 MiniCPM-V；断网时状态机继续计时，屏幕/提示音本地告警，事件 `unknown` 转人工；不伪造 `safe`。
 
-真机实测（`data/board_power_test.json`，`scripts/board_power_bench.py`）：背光 `49.47 → 24.21 → 0 → 49.47` 硬件回读；触摸/语音唤醒后预览帧恢复 **156ms / 267ms**；预览约 `4.66fps → 1.06fps`；脚本负载下 CPU 忙占比均值 `32.94% → 20.03%`。**无功率计，不写瓦数**；设计与诚实边界见 `docs/POWER-SLEEP.md`。
+## 两个黄金场景
 
-## 家庭饮食记忆与营养粗估（第四类持久记忆，dev 已验证）
+### 1) 灶台哨兵：离开厨房 + 灶热 + 无人
 
-在忌口偏好（`PreferenceMemory` + `resume.json`）与做菜进度（`CookSession` 续做）之后，补上**长期饮食历史 + 家庭营养参考**：做菜完成或用户明确说「开饭 / 记一下这顿」才记账 → 对照《中国居民膳食指南（2022）》食物组与《中国居民膳食营养素参考摄入量（2023 版）》关键营养素 → 按缺口推荐下一顿（遵守忌口/避开最近吃过/优先现有食材）。支持「今天营养怎么样 / 今天吃了什么 / 还能吃什么 / 改成1人份 / 删除上一顿 / 清空饮食记录 / 营养档案 / 加一个老人」。
+| 信号 / 条件 | 状态与动作 |
+|---|---|
+| `person_present` 在画面中可见 | **safe**（最高优先级：视觉是实时信号，模式是陈旧标签） |
+| `away + 灶热 + 无人` | `warn`，留 **30s** 折返宽限；超窗升 `danger` → 语音喊话 + 屏幕 + 手机推送 |
+| `home + 灶热 + 无人` | `warn`，留 **60s** 未归宽限；超窗升 `danger` |
+| VLM 失败 / 解析失败 / 断网 | **`unknown` 转人工**，屏幕与提示音本地兜底；绝不假报 `safe` |
+| 「我在这里」/ 设备旁触屏确认 | 确认窗口内降级 `safe`（人在环路；手机远程确认规划中） |
 
-**边界**：菜谱无克重，按 2 人份 + 食材类别默认克重**粗估 ±30%**，非医疗建议；不做医疗诊断、处方、精确热量承诺、云端健康档案。存储 `diet_log.jsonl`（0600、SHA-256 哈希链、30 天滚动、不存照片/音频）+ `diet_profile.json`，坏链拒读且只允许显式清空恢复。细节与 CRO 审计见 `docs/NUTRITION-MEMORY.md`、`docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md`。
+> `away` = 离开厨房 / 无人值守；旧语音口令「我出门了」仅作输入兼容保留。设计背景：NFPA 2017–2021 年均，烹饪火灾占住宅火灾 49%、死亡 18%，其中约 48% 与无人看管相关。
 
-## Agent Harness：统一上下文 / 经验记忆 / 按需视觉验证（dev 已验证）
+### 2) 灶台私厨：先盘点，后推荐，再开火
 
-在既有确定性模块外补了一层薄 `KitchenAgentHarness`：`SessionContext` 汇总页面/模式/风险/当前菜与步骤/食材池/家庭档案/今日粗估/偏好/经验摘要，动作注册表统一 `start_cook`、`cook_next`、`log_meal`、`gap_recommend`、`acknowledge_alert`、`verify_visual`、`remember_experience`，每轮走 `observe → decide → act → verify → remember`，不推翻原有状态机与菜谱逻辑。四类记忆各司其职：factual（忌口/家庭档案）、working（SessionContext/CookSession）、episodic（`diet_log.jsonl` + append-only `experience_log.jsonl`，SHA-256 哈希链/0600/可删可清）、procedural（`recipes.json`）。
+```
+拍一下（固定机位台面帧 + 手机/板载补拍冰箱多帧合并）
+  → 食材池确认（可语音增删）
+  → 本地菜谱库检索推荐 2 道（推荐先于拿菜，不马后炮）
+  → 分步语音 + 640×480 步骤卡 + 计时；可打断：下一步 / 重复 / 换一道 / 换一道类似的
+  → 做完确认「开饭 / 记一下这顿」→ 粗估营养 → 缺口推荐下一顿
+```
 
-按需视觉验证只在步骤切换、用户说完成、巡检风险变化时触发，后台单飞线程调用本地 VLM（默认异步不阻塞 640×480 UI，步骤验证默认 45s 节流；`KITCHEN_VISUAL_VERIFY=0` 可关），结果写 `visual_verify` 事件与审计链；缺帧/模型失败诚实返回 skipped/error，不伪造确认。
+- 推荐态说「换一道类似的 / 换个差不多的 / 还有类似的吗」：普通 dict 关系索引按食材/标签重叠轮换（最多 5 轮；做菜中不静默换菜；写审计链）。
+- 说「没有西红柿怎么办 / 西红柿可以用什么代替」：只给同食材组共现替代提示（「本地菜谱搭配建议，不是营养等价」），不改食材池、不改步骤文字。
 
-长期记忆不引向量库/通用图库：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；从 `audit.jsonl` + `ui_events.jsonl` 派生紧凑 **Action Memory**（常用份数、步骤推进按钮/语音、换菜/改份数频次、语音成功/失败计数，只存聚合计数不存原文/音频）；`available_actions(context)` 按页面/模式暴露可行动作（烹饪页/巡逻页/做菜中不同），`harness_cycle` 记录动作视图。P1 补了普通 dict 关系索引（`kitchen/relation_index.py`）：推荐态语音「换一道类似的」按食材/标签重叠替换当前位（最多 5 轮、做菜中不静默换、写审计链），「没有西红柿怎么办」只做同食材组共现替代提示（不改池不改步骤、明确不是营养等价）。细节与 dev 验证（硬数字统一见 `docs/METRICS.md`，由 `scripts/metrics_report.py` 可复算）见 `docs/HARNESS-MEMORY.md`。
+## 它和普通菜谱 App / 通用语音助手有什么不同
+
+| 常见形态 | 灶灵的做法 |
+|---|---|
+| 通用语音助手：回答完就结束 | MiniCPM 判定 → 状态机 → 语音/屏/推送动作 → 哈希链审计；每轮 `model_contrib` 可查 |
+| 菜谱 App：单次推荐 | 台面感知 → 食材池确认 → 推荐 → 分步/计时 → 饮食记忆 → 缺口推荐；做菜中切页安全巡检不脱岗 |
+| 普通摄像头：连续录像 / 只记录 | **非连续录像**：只在判定时刻抓单帧；本地状态机决定动作；`unknown` 不猜；原始视频不入公开仓 |
+| 通用 Agent 记忆：上向量库 | 四类记忆用紧凑对象/规则/哈希链；常做菜 14 天半衰期、动作记忆只存聚合计数、按页面裁剪可行动作，无需向量数据库 |
+
+## Agent Harness 与四类记忆（dev 已验证）
+
+既有确定性模块外只有一层薄 `KitchenAgentHarness`：`SessionContext` 汇总页面/模式/风险/当前菜与步骤/食材池/档案/今日粗估/偏好/经验摘要；动作注册表统一 `start_cook / cook_next / log_meal / gap_recommend / acknowledge_alert / verify_visual / remember_experience`，每轮 `observe → decide → act → verify → remember`。
+
+- **factual**：忌口偏好与家庭档案；**working**：SessionContext / CookSession；**episodic**：`diet_log.jsonl` + append-only `experience_log.jsonl`（SHA-256 链、0600、可清空）；**procedural**：`recipes.json`。
+- **按需视觉验证**：只在步骤切换、用户说完成、巡检风险变化时触发后台单飞 VLM；失败/缺帧诚实返回 skipped/error，不伪造确认。
+- **经验记忆**：常做菜按 14 天半衰期加权（偏好变化 90 天窗口 + 30 天半衰期），只截断派生视图、不改 append-only 哈希链；Action Memory 从审计与 UI 事件派生聚合计数，只存聚合、不存原文/音频/照片。
+- **关系索引**：`kitchen/relation_index.py` 普通 dict（食材→菜、标签→菜、共现计数），158 道规模启动构建 <50ms、单次查询 <5ms（评测见 `scripts/relation_eval.py`；当前菜谱库为 163 道）。细节见 [`docs/HARNESS-MEMORY.md`](docs/HARNESS-MEMORY.md)。
 
 ## 模型分工（dev / qa / prod）
 
-| 能力 | dev（Mac 本机） | qa（松果CAM 实机） | prod（评审冻结） |
+| 能力 | dev（Mac 本机） | qa（松果 CAM 实机） | prod（评审冻结） |
 |---|---|---|---|
 | 视觉 VLM | 本地 llama.cpp :8081 `MiniCPM-V-4_7-1B-Q4_K_M` | 官方 MAP `MiniCPM-V-4.7-1B`；可显式覆写为 **LAN 本地 MiniCPM-V 4.7-1B** | MAP API，缺 `MAP_API_BASE`/`MAP_MODEL` 拒绝启动 |
 | 语音输入 | 本地 SenseVoiceSmall ONNX | 板端本地 `maix.sensevoice` | 同 qa |
-| 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 持久缓存/本地提示音兜底 | 同 qa |
-| 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF (`llama.cpp-omni` /backend)，可跑全 mimic | MAP MiniCPM-o 5.5 Realtime（qa/prod）；失败留灶灵 UI，不切换预装应用 | 同 qa |
-| 语音问答与打断 | 顺序多轮已真板实测；本地近端 VAD + `force_listen` 停播重放已接入；QA USB 输入路径 3 轮通过 | 同左；**真机内置麦声学打断（外放回声/声压）待复测**（`docs/EVAL.md`） | 同 qa |
+| 语音播报 | 本地 VoxCPM2 :8095 | MAP VoxCPM2 + TTS 缓存 / 本地提示音兜底 | 同 qa |
+| 实时问答 Omni | 本地 MiniCPM-o 4.5 GGUF | MAP MiniCPM-o Realtime；失败留灶灵 UI，不切换预装应用 | 同 qa |
+| 语音问答与打断 | 顺序多轮真板实测；本地近端 VAD + `force_listen` 停播重放已接入；QA USB 输入 3 轮通过 | 同左；**真机内置麦声学打断待复测**（`docs/EVAL.md`） | 同 qa |
 | 本地 CV 旁证 | 夹具/可模拟 | 板端 `yolo11s_pose.mud` 仅报人在场旁证，失败回退云 VLM | 同 qa |
-| 降本预筛 | 16×16 帧差 `PrefilterState`（默认 `max_reuse_sec=60`，到期强制重判） | 同左（静止帧跳过 VLM 调用，复用旧判定，状态机继续按时间推进） | 同 qa |
+| 预筛 | 16×16 帧差 `PrefilterState`（`max_reuse_sec=60` 到期强制重判） | 同左 | 同 qa |
 
-## 目录
-
-| 路径 | 作用 |
-|---|---|
-| `kitchen/vision.py` | 安全感知：帧 → MiniCPM-V → 结构化隐患/器具状态 JSON（有界重试/unknown 降级） |
-| `kitchen/perception.py` | 多模态融合：视觉 appliance 事件 + 音频旁证接口 → 灶热证据（板端音频分类器尚未接入生产巡检，roadmap；无证据报 unknown） |
-| `kitchen/patrol.py` | 巡检编排 + 状态机集成 + 同帧/跨轮帧差预筛复用 + 本地 YOLO 旁证 |
-| `kitchen/prefilter.py` | 16×16 灰度帧差预筛（默认 `max_reuse_sec=60` 到期强制重判；生产同画面 unknown 冷却 120s 再探测）+ 可复算 `call_budget` 成本账；`patrol.event_gate` 边沿去重，同画面/同结论不重复写事件/审计/播报，报告 `no_new_events` |
-| `kitchen/state.py` | 双模式跨帧状态机（核心机制） |
-| `kitchen/events.py` | 事件模型 + SHA-256 哈希链落盘 + 复核 |
-| `kitchen/board_ui.py` | 松果CAM 640×480 触屏 UI（相机优先主视图 + 窄栏 + 语音/Omni/食材池） |
-| `kitchen/local_omni.py` | dev 本机 MiniCPM-o 4.5 适配（音频/帧替身/服务懒加载） |
-| `kitchen/cooking.py` | 料理技能：识别 prompt + 容错解析 + 盘点 + `CookSession` + 口语指令 |
-| `kitchen/nutrition_data.py` / `nutrition.py` | 82/82 食材成分、2 人份粗估 ±30%、膳食指南/DRIs 参考、家庭目标、缺口推荐 |
-| `kitchen/diet_memory.py` / `diet_dialogue.py` | `diet_log.jsonl`（哈希链/0600/30 天）+ `diet_profile.json` 与营养/经验口令控制 |
-| `kitchen/agent_harness.py` / `experience_memory.py` / `visual_verify.py` | 统一 SessionContext/动作注册表与循环；append-only 经验摘要；按需步骤/风险视觉复核 |
-| `kitchen/relation_index.py` | P1 轻量关系索引：相似菜排序 / 同 group 食材替代提示（普通 dict，无向量库/图库） |
-| `docs/HARNESS-MEMORY.md` | Harness、四类记忆、按需视觉验证的架构/边界/dev 验证 |
-| `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
-| `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
-| `kitchen/recipes.json` | 本地菜谱库（163 道：44 道 HowToCook Unlicense + 119 道 ZaoLing clean-room 原创；确定性检索；无 UGC URL；来源见 `docs/RECIPE-LICENSES.md`） |
-| `kitchen/camera.py` | 采集抽象层：统一压缩至 max_side≤800（红线，哈希缓存幂等） |
-| `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |
-| `docs/PITCH.md` | 申报/投稿口径文案（隐私精确口径以此为准） |
-| `docs/EVAL.md` | 可复算实测数字（本机/板端 MAP/本地 LAN MiniCPM/预筛/Omni）与诚实边界 |
-| `docs/LOCAL-MODEL.md` | 本地 MiniCPM 主链路与三档模型架构（LAN 本地 V/P/o） |
-| `docs/DEMO-SCRIPT.md` | 唯一 3 分钟演示脚本 + 60–90 秒周冠军脚本 + 10 分钟体验路径 |
-| `docs/JUDGE-QUICKSTART.md` | 评委一页复现/验证入口 |
-| `docs/MODEL-CONTRIBUTION.md` | 模型贡献对照表（本地 vs 云端 vs 确定性逻辑） |
-| `docs/POWER-SLEEP.md` | 闲时休眠/省电/快速唤醒设计、真机实测与诚实边界 |
-| `docs/FEEDBACK-SPEC.md` | 声·光·电·屏统一反馈语言（cue 表、触发点与审计口径） |
-| `docs/CONSOLE.md` | 灶灵管理台（单文件 HTML + 标准库 HTTP，6 Tab：今日看板 / 记录与报告（截图证据复核 + HTML/CSV/日报）/ 菜谱与食材 / 场景预设 / 通知与硬件 / 模拟灶灵） |
-| `docs/METRICS.md` | 硬数字与口径清账唯一真源（由 `scripts/metrics_report.py` 生成） |
-
-## 本地快速开始
+## 5 分钟快速复现
 
 ```bash
 cd ~/code/zaoling
-# 若系统 python3 缺 pytest/Pillow/PyYAML，用 ./scripts/dev_setup.sh 或显式指定 3.12 解释器：
-# PY=/opt/homebrew/opt/python@3.12/bin/python3.12
-./scripts/dev_setup.sh --full                         # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
-# 等价手工：
-pytest tests/ -q                                      # 全量质量门禁（收集/通过数以 docs/METRICS.md 与现场输出为准；含真模型 e2e 用例，需 :8081）
-pytest tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py -q  # 饮食记忆内核 + UI 集成
-python3 scripts/diet_memory_demo.py                   # 饮食记忆 dev 演示（无模型/无硬件依赖）
-python3 scripts/relation_eval.py                      # P1 关系索引评测：覆盖/延迟/确定性/忌口/替代护栏
-./misc_service/dev.sh mimic check --services          # dev 全 mimic：VLM/SenseVoice+VoxCPM2/Omni + 虚拟设备
-python3 tests/smoke_local.py                          # 冒烟（需 :8081 本地模型）
-python3 tests/eval_ingredients.py                     # 识别评测 → docs/EVAL.md
-python3 scripts/journey_demo.py                       # 用户旅程演示（无模型依赖，证据链复核）
-python3 scripts/golden_path_demo.py                   # 黄金路径 + 断网降级 + 证据链（F1/F3/F4）
-python3 scripts/claims_lint.py                        # 口径守卫：隐私/效果表述 + 旧数字 + 规划当已实现
-python3 scripts/review_packet.py                      # 评审证据包 docs/REVIEW-PACKET.md（--live 实测 MAP；--strict 终闸）
-python3 scripts/board_preflight.py                    # 板到当天 preflight 采集（Mac 上板专属项如实 SKIP）
+./scripts/dev_setup.sh --full        # Mac 一键：本地模型 + 环境全查 + 全量测试 + 两条演示
+# 等价手工（Python 缺 pytest/Pillow/PyYAML 时用 ./scripts/dev_setup.sh 或 3.12 解释器）
+python3 scripts/claims_lint.py       # 对外口径守卫
+python3 scripts/golden_path_demo.py  # 黄金路径：判定→动作→断网 unknown→哈希链
+python3 scripts/journey_demo.py      # 用户旅程演示
+python3 scripts/review_packet.py     # 评审证据包 docs/REVIEW-PACKET.md（--strict 终闸）
+pytest tests/ -q                     # 全量测试；数字以 docs/METRICS.md 与现场输出为准
 ```
 
-板端一键部署（后端 + 前屏 App + systemd 统一站 8770（管理台 + 手机补拍同端口），自动重启 App；可反复 apply 覆盖升级）：
-
-```bash
-./scripts/deploy_zaoling.sh --apply
-# 手机/电脑统一服务：http://192.168.31.186:8770/（管理台） · 独立手机补拍页：http://192.168.31.186:8770/capture
-```
-
-清理历史 events/audit/ui_events 里重复、无意义的巡检轮次（**在 Mac 上拉回清理再回传**，不要在 64MB 板端解析 8MB JSON；脚本默认 dry-run，`--apply` 先备份 `*.clean-<ts>.bak` 再原子替换并校验哈希链）：
-
-```bash
-python3 scripts/clean_board_logs.py           # 只预览将清理多少行
-python3 scripts/clean_board_logs.py --apply   # 暂停 App→拉回清理→回传→恢复并校验
-# 已有本地副本时可直接清：python3 scripts/clean_logs.py --data-dir <dir> --apply
-```
-
-板端（真机 qa 冒烟）：
+**真机 qa 一轮冒烟**（板在线时）：
 
 ```bash
 ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
@@ -166,26 +162,55 @@ ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
   --rounds 1 --targets stove,sink,person --no-push'
 ```
 
-局域网本地 MiniCPM-V（不依赖 MAP 云）：
+**LAN 本地 MiniCPM-V（不依赖 MAP 云）**：
 
 ```bash
-# Mac 上启动本机 llama.cpp → LAN 桥
 python3 scripts/lan_local_vlm.py serve --port 18081
-# 板端指向 Mac 局域网 IP；私网地址不会携带 MAP_API_KEY
 ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
   MAP_API_BASE=http://<mac-lan-ip>:18081/v1 MAP_MODEL=MiniCPM-V-4_7-1B-Q4_K_M.gguf \
   python3 scripts/board_run.py --rounds 1 --targets stove,person --no-push'
 ```
 
-隐私口径以 `docs/PITCH.md` §0.1 为准（判定本地闭环；推理帧按配置走 MAP 或局域网本地 MiniCPM-V；**非连续录像、只在判定时刻抓单帧**）；对外表述由 `python3 scripts/claims_lint.py` 守门。
+**板端一键部署**（后端 + 前屏 App + systemd 统一站 8770，管理台与手机补拍同端口）：
+
+```bash
+./scripts/deploy_zaoling.sh --apply
+# 管理台：http://<板端局域网IP>:8770/  · 手机补拍：http://<板端局域网IP>:8770/capture
+```
+
+## 文档与代码地图
+
+| 入口 | 用途 |
+|---|---|
+| [`docs/JUDGE-QUICKSTART.md`](docs/JUDGE-QUICKSTART.md) | 评委一页纸：5 分钟 Mac 复现 + 真机 1 分钟验收 + 证据索引 |
+| [`docs/EVAL.md`](docs/EVAL.md) | 可复算实测数字与诚实边界（含真板 MAP / 预筛 / 离线 / 省电 / W2/W6） |
+| [`docs/METRICS.md`](docs/METRICS.md) | 硬数字与口径清账唯一真源（脚本自动生成） |
+| [`docs/PITCH.md`](docs/PITCH.md) | 申报/投稿口径与隐私精确口径（§0.1） |
+| [`docs/MODEL-CONTRIBUTION.md`](docs/MODEL-CONTRIBUTION.md) / [`docs/LOCAL-MODEL.md`](docs/LOCAL-MODEL.md) | 模型贡献对照；本地 MiniCPM 三档架构 |
+| [`docs/HARNESS-MEMORY.md`](docs/HARNESS-MEMORY.md) | Harness、四类记忆、按需视觉验证与 dev 验证 |
+| [`docs/NUTRITION-MEMORY.md`](docs/NUTRITION-MEMORY.md) | 饮食记忆数据来源、估算边界、隐私/非医疗声明 |
+| [`docs/POWER-SLEEP.md`](docs/POWER-SLEEP.md) / [`docs/FEEDBACK-SPEC.md`](docs/FEEDBACK-SPEC.md) / [`docs/CONSOLE.md`](docs/CONSOLE.md) | 省电与快速唤醒；声光电屏反馈规范；8770 管理台 |
+| [`docs/DEMO-SCRIPT.md`](docs/DEMO-SCRIPT.md) / [`docs/SUBMISSION-READINESS-2026-12-23.md`](docs/SUBMISSION-READINESS-2026-12-23.md) | 演示脚本与分镜；淘汰阶段复审与提交总表 |
+| `kitchen/` | `vision.py`（MiniCPM-V JSON）、`patrol.py`（巡检编排/预筛/旁证）、`state.py`（双模式状态机）、`prefilter.py`、`board_ui.py`（640×480 UI）、`omni_realtime.py`、`cooking.py`、`nutrition.py`、`diet_memory.py`、`agent_harness.py`、`experience_memory.py`、`relation_index.py`、`events.py`（哈希链）、`console.py` |
+| `kitchen/recipes.json` | 本地菜谱库（163 道：44 道 HowToCook Unlicense + 119 道 ZaoLing clean-room 原创；无 UGC URL；来源见 `docs/RECIPE-LICENSES.md`） |
+| `scripts/` | `board_run.py`、`board_preflight.py`、`board_dynamic_eval.py`、`board_watchdog.py`、`board_soak.py`、`metrics_report.py`、`coverage_report.py`、`claims_lint.py`、`review_packet.py`、`relation_eval.py`、`deploy_zaoling.sh` |
+| `assets/demo/` · `data/board_nutrition_ui.png` | 真板/管理台/手机页面截图；`data/*.json` 为真板证据（audit 原图不进公开仓） |
+| `video/zaoling_demo_animatic_draft.mp4` | 170s 分镜草稿（真拍成片待补）；镜头表见 `video/SHOTLIST.md` |
 
 ## 已知限制（诚实清单）
 
-- 识别样本小（3 张公开图 + 真板帧）：真实厨房已做小样本（灶台视角关火态 + 灶台旁线缆视角，见 `docs/EVAL.md`）；历史板端审计（822 轮/45.3h）给出 unknown 3.53%/目标 3.68%，但**场景以办公桌为主，真实厨房 6 场景×≥10 帧标签化动态评测仍未完成**；24h soak 未满时长；真机内置麦声学打断待复测；
-- 菜谱库 163 道；常见食材池 82/82 覆盖（ratio 1.0）、演示高频 20 样全 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分匹配兜底；
-- 单块板只有厨房一个机位，扩展位（窗/门）需后续板卡；
-- 「离开厨房」模式目前靠语音/触屏切换，板端建议接门磁/地理围栏做自动切换（旧口令「我出门了」兼容保留）；
-- 手机端当前仅实现补拍/只读回看；手机远程确认（规划中，当前仅设备旁语音/触屏确认）（`PITCH.md` §3.1）；
-- 本地 MiniCPM-V 单样本延迟约 8.5s/帧，且偶发结构化漂移（已如实记录在 `EVAL.md`）；
-- 闲时省电尚无 USB 功率计瓦数/1 小时长稳；默认休眠保留 ASR 以支持语音唤醒（更深省电需 `--idle-sleep-audio`，仅触摸唤醒）；真机基准的巡检判定用固定 safe 假分析隔离模型耗时（见 `POWER-SLEEP.md`）；
-- 安全线只做辅助留痕，不能替代燃气报警器与法定检查。
+- 识别样本仍小：真实厨房有静态小样本；**历史板端审计（822 轮/45.3h，unknown 3.53%）场景以办公桌为主，真实厨房 6 场景×≥10 帧标签化动态评测仍未完成**；24h soak 运行中未满时长；真机内置麦声学打断待复测。
+- 菜谱库 163 道；常见食材池 82/82 覆盖，演示高频 20 样都有 ≥2 道（`python3 scripts/coverage_report.py` 可复算），其余部分按匹配兜底。
+- 单块板只有厨房一个机位；扩展位（窗/门）需后续板卡；away 目前靠语音/触屏切换，门磁/地理围栏是建议扩展。
+- 手机端当前仅补拍/只读回看；**手机远程确认规划中**，当前仅设备旁语音/触屏确认（`docs/PITCH.md` §3.1）。
+- 本地 MiniCPM-V 单样本延迟约 8.5s/帧，偶发结构化漂移已如实记录在 `docs/EVAL.md`。
+- 闲时省电无 USB 功率计瓦数/1 小时长稳；默认休眠保留 ASR 支持语音唤醒；更深省电 `--idle-sleep-audio` 仅触摸唤醒；省电基准用固定 safe 假分析隔离模型耗时（`docs/POWER-SLEEP.md`）。
+- 安全线只做辅助留痕，**不能替代燃气报警器与法定检查**；营养数值只做日常粗估（±30%），非医疗建议。
+
+## 隐私口径与许可
+
+> **隐私精确口径**以 [`docs/PITCH.md`](docs/PITCH.md) §0.1 为准：判定与状态机本地闭环；视觉推理帧按配置走 MAP API 或局域网本地 MiniCPM-V；**非连续录像、只在判定时刻抓单帧**；出网内容仅限推理帧 + 结构化事件（类型/时间/SHA-256 哈希）；不存原始视频流；断网仍能本地告警。对外表述由 `python3 scripts/claims_lint.py` 守门。
+
+- 代码与文档：MIT（见 `LICENSE`）；第三方模型遵守各自协议（MiniCPM 系列、VoxCPM2、SenseVoice、YOLO11 等，商用前自查）。
+- 菜谱来源：HowToCook Unlicense + ZaoLing clean-room 原创，明细见 `docs/RECIPE-LICENSES.md`；音频/照片证据只在本地板端，公开仓仅保留聚合统计与真机截图。
+- 设计参考：Stovyn 的「You left with the stove on」独立场景、NFPA 住宅烹饪火灾统计；OpenBMB 火种计划 S2 官方评审口径与 S1 公开获奖实践（家庭视觉助手降本、ESP32 塔台雷达等）。
