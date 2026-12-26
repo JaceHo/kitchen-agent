@@ -34,30 +34,41 @@ def pcm16_rms(pcm16: bytes) -> float:
 
 
 class BargeVad:
-    """在模型播放期间检测持续近端人声。
+    """在模型播放期间检测持续近端人声（参考能量归一化 + AEC 残余回声门控）。
 
-    输入 pre_pcm 是 AudioIO 在 AEC 之后、duck 之前的实时小块（约 20-60ms）。
-    触发条件：播放已 warmup_s 之后，最近 window_s 内高能量累计 >= min_speech_s，
-    且高能量门限随最近回放回声基线自适应（阈值 = clamp(base*ratio, threshold, max_threshold)），
-    触发后进入 cooldown_s，避免同一次插话重复发 force_listen。
+    输入 pre_pcm 是 AudioIO 在 AEC 之后、duck 之前的实时小块（约 20-60ms）；
+    far_rms 是同一时刻 AEC 实际对齐到近端时间轴的 far 参考 RMS（没有时传 0）。
+    触发条件：
+      - 播放已 warmup_s 之后；
+      - 当前块 RMS 同时高于绝对下限 threshold、自适应基线 ratio、
+        以及 far 参考归一化门限 far_rms * far_ratio（残余回声/双讲门控；
+        播放回声越大，要求越高的近端残余能量，避免把 AEC 残余回声当真）；
+      - 连续（允许 gap_s 内的短暂停顿）累计有效语音 >= min_speech_s，
+        过滤咳嗽、短噪声、“嗯/好”等短促 backchannel 和回声毛刺；
+      - deep=True（采集欠载紧急深压）时门限再上浮 25%；
+      - 触发后 cooldown_s 内不重复触发。
     """
 
-    def __init__(self, *, threshold: float = 0.22, max_threshold: float = 0.40,
-                 echo_ratio: float = 1.8, min_speech_s: float = 0.30,
-                 gap_s: float = 0.18, warmup_s: float = 0.35,
-                 cooldown_s: float = 1.2, window_s: float = 1.5):
+    def __init__(self, *, threshold: float = 0.06, max_threshold: float = 0.25,
+                 echo_ratio: float = 1.6, far_ratio: float = 1.45,
+                 min_speech_s: float = 0.40, gap_s: float = 0.20,
+                 warmup_s: float = 0.35, cooldown_s: float = 1.2,
+                 window_s: float = 2.5, followup_min_speech_s: float = 0.25):
         self.threshold = max(0.02, float(threshold))
         self.max_threshold = max(self.threshold, float(max_threshold))
         self.echo_ratio = max(1.0, float(echo_ratio))
+        self.far_ratio = max(0.0, float(far_ratio))
         self.min_speech_s = max(0.05, float(min_speech_s))
         self.gap_s = max(0.02, float(gap_s))
         self.warmup_s = max(0.0, float(warmup_s))
         self.cooldown_s = max(0.1, float(cooldown_s))
         self.window_s = max(0.4, float(window_s))
+        self.followup_min_speech_s = max(0.05, float(followup_min_speech_s))
         self._lock = threading.Lock()
         self._play_started_at: float | None = None
         self._rms_hist: Deque[tuple[float, float]] = deque()
         self._active: Deque[tuple[float, float]] = deque()
+        self._follow_active: Deque[tuple[float, float]] = deque()
         self._cooldown_until = 0.0
         self._last_t = 0.0
 
@@ -79,13 +90,24 @@ class BargeVad:
         vals = sorted(v for _, v in self._rms_hist)
         if not vals:
             return 0.0
-        # 用中高分位（40%）估计回声基线：既能跟上 TTS 响度，又不会被用户
-        # 插话的短时高能量立即把阈值抬高。
-        idx = min(len(vals) - 1, int(0.40 * (len(vals) - 1)))
+        # 用低分位（25%）+ 2.5s 滑窗估计回声基线：既能跟上 TTS 响度变化，
+        # 又不会被用户说话/咳嗽（哪怕持续近 1s）把基线抬到把人声自己堵死。
+        idx = min(len(vals) - 1, int(0.25 * (len(vals) - 1)))
         return vals[idx]
 
+    def _threshold(self, base: float, far_rms: float, deep: bool) -> float:
+        thr = min(self.max_threshold,
+                  max(self.threshold, base * self.echo_ratio))
+        # 参考能量归一化：残余回声随 far 参考增大，近端触发门限也必须同步抬高
+        if far_rms > 0.0 and self.far_ratio > 0.0:
+            thr = max(thr, far_rms * self.far_ratio)
+        if deep:
+            thr *= 1.25
+        return thr
+
     def feed(self, pre_pcm: bytes, now: float | None = None, *,
-             playing: bool, deep: bool = False) -> float | None:
+             playing: bool, deep: bool = False,
+             far_rms: float = 0.0) -> float | None:
         """喂入一块 post-AEC/pre-duck PCM；返回触发的语音起点时间戳或 None。"""
         now = time.monotonic() if now is None else float(now)
         # 用小块自身的音频时长累计有效语音，而不是到达间隔：板端播放时采集会
@@ -94,6 +116,7 @@ class BargeVad:
         dur = max(0.005, min(0.25, len(pre_pcm) / (2.0 * 16000.0)))
         self._last_t = now
         rms = pcm16_rms(pre_pcm)
+        far_rms = max(0.0, float(far_rms or 0.0))
         with self._lock:
             if not playing:
                 self._reset_play()
@@ -109,8 +132,7 @@ class BargeVad:
                 self._active.clear()
                 return None
             base = self._baseline(now)
-            thr = min(self.max_threshold,
-                      max(self.threshold, base * self.echo_ratio))
+            thr = self._threshold(base, far_rms, deep)
             if rms >= thr:
                 if self._active and now - self._active[-1][0] > self.gap_s:
                     self._active.clear()
@@ -129,6 +151,37 @@ class BargeVad:
                 if self._active and now - self._active[-1][0] > self.gap_s:
                     self._active.clear()
             return None
+
+    def feed_followup(self, pre_pcm: bytes, now: float | None = None, *,
+                      far_rms: float = 0.0, deep: bool = False) -> bool:
+        """打断/停播后确认用户是否真的继续说（假打断恢复用）。
+
+        不依赖播放状态；连续有效语音 >= followup_min_speech_s 返回 True。
+        """
+        now = time.monotonic() if now is None else float(now)
+        dur = max(0.005, min(0.25, len(pre_pcm) / (2.0 * 16000.0)))
+        rms = pcm16_rms(pre_pcm)
+        far_rms = max(0.0, float(far_rms or 0.0))
+        with self._lock:
+            thr = self._threshold(0.0, far_rms, deep)
+            if rms >= thr:
+                if self._follow_active and now - self._follow_active[-1][0] > self.gap_s:
+                    self._follow_active.clear()
+                self._follow_active.append((now, dur))
+                while self._follow_active and now - self._follow_active[0][0] > self.window_s:
+                    self._follow_active.popleft()
+                total = sum(d for _, d in self._follow_active)
+                if total >= self.followup_min_speech_s:
+                    self._follow_active.clear()
+                    return True
+            else:
+                if self._follow_active and now - self._follow_active[-1][0] > self.gap_s:
+                    self._follow_active.clear()
+            return False
+
+    def reset_followup(self) -> None:
+        with self._lock:
+            self._follow_active.clear()
 
 
 class BargeAudioBuffer:
