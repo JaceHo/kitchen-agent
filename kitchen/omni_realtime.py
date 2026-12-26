@@ -116,7 +116,7 @@ class OmniConfig:
     system_prompt: str = ""
     apps_dir: str = DEFAULT_APP_DIR
     handoff_app: str = DEFAULT_HANDOFF_APP
-    output_volume: int = 70
+    output_volume: int = 50
     input_volume: int = 100
     mic_duck: float = 0.2
     aec_mode: str = "subband"
@@ -224,7 +224,7 @@ class OmniConfig:
             apps_dir=apps_dir,
             handoff_app=handoff_app,
             output_volume=max(0, min(100, _int_env("KITCHEN_OMNI_OUTPUT_VOLUME",
-                                                    _num("output_volume", 70, int)))),
+                                                    _num("output_volume", 50, int)))),
             input_volume=max(0, min(100, _int_env("KITCHEN_OMNI_INPUT_VOLUME",
                                                     _num("input_volume", 100, int)))),
             mic_duck=max(0.0, min(1.0, _num("mic_duck", 0.2, float))),
