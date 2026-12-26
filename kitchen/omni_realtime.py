@@ -1185,6 +1185,26 @@ class InterruptiblePlayer:
             return bool(self._suspended)
 
 
+def far_ref_rms(seg) -> float:
+    """参考能量 RMS（0..1）：兼容 subband AEC 的归一化 float32 与 PCM16 bytes。"""
+    if seg is None:
+        return 0.0
+    try:
+        dtype = str(getattr(seg, "dtype", ""))
+        if dtype.startswith("float"):
+            import numpy as _np
+            x = _np.asarray(seg, dtype=_np.float32)
+            if x.size == 0:
+                return 0.0
+            return float(_np.sqrt(_np.mean(x * x)))
+        if not isinstance(seg, (bytes, bytearray)) and len(seg) and isinstance(seg[0], float):
+            return math.sqrt(sum(float(v) * float(v) for v in seg) / len(seg))
+        raw = bytes(seg) if not hasattr(seg, "astype") else seg.astype("<i2").tobytes()
+        return omni_barge.pcm16_rms(raw)
+    except Exception:
+        return 0.0
+
+
 def _install_near_probe(audio, on_live) -> bool:
     """把 AudioIO 的实时小块（post-AEC pre-duck）接到 VAD 和前缀缓冲。
 
@@ -1828,7 +1848,9 @@ class RealtimeEngine:
                 vad.reset_followup()
             # 在停播前取快照：停播后 AudioIO 的 duck 窗口关闭，近端探针不再收到小块。
             snapshot = ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5) if ring is not None else b""
-            self._emit("interrupted", {"reason": "voice"})
+            payload = {"reason": "voice"}
+            payload.update(getattr(self, "_barge_debug", {}) or {})
+            self._emit("interrupted", payload)
             # 立刻停播并重建一个新的扬声器通道（旧队列/设备缓冲一并丢掉）；
             # 未播出的分片暂存在 player._suspended 供假打断恢复。
             await asyncio.to_thread(player.interrupt)
@@ -2057,13 +2079,7 @@ class RealtimeEngine:
                             near_n = int(getattr(_aec, "_near_n", 0))
                             delay = int(getattr(_aec, "_delay", 0))
                             seg = _aec._far_read(near_n - n - delay, n)
-                            if seg is None:
-                                return 0.0
-                            if hasattr(seg, "astype"):
-                                raw = seg.astype("<i2").tobytes()
-                            else:
-                                raw = bytes(seg)
-                            return omni_barge.pcm16_rms(raw)
+                            return far_ref_rms(seg)
                         except Exception:
                             return 0.0
 
@@ -2092,6 +2108,17 @@ class RealtimeEngine:
                                             "barge_confirmed", {"source": "followup"}))
                         onset = _vad.feed(pre, now, playing=playing,
                                           deep=bool(deep), far_rms=far_rms)
+                        try:
+                            self._barge_debug = {
+                                "rms": round(omni_barge.pcm16_rms(pre), 4),
+                                "far": round(float(far_rms), 4),
+                                "base": round(float(_vad._baseline(now)), 4),
+                                "thr": round(float(_vad._threshold(
+                                    _vad._baseline(now), far_rms, bool(deep))), 4),
+                                "deep": bool(deep),
+                            }
+                        except Exception:
+                            pass
                         if onset is not None and not self._barge_pending:
                             with suppress(RuntimeError):
                                 loop.call_soon_threadsafe(

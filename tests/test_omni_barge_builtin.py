@@ -358,3 +358,13 @@ def test_false_interruption_resumes_suspended_answer_without_followup():
         stop.set()
         await asyncio.wait_for(task, timeout=3.0)
     asyncio.run(go())
+
+
+def test_far_ref_rms_reads_normalized_float32_ring_segment():
+    import numpy as np
+    seg = np.full(960, 0.04, np.float32)
+    rms = omni_realtime.far_ref_rms(seg)
+    assert 0.035 < rms < 0.045, rms
+    # 半幅 0.1 的块应读成 0.1 左右，而不是 astype("<i2") 后的 0
+    seg2 = np.full(480, 0.1, np.float32)
+    assert omni_realtime.far_ref_rms(seg2) > 0.09
