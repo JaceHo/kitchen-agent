@@ -505,6 +505,15 @@ _AMBIENT_PATROL_RE = re.compile(
     r"监控厨房|监控下厨房|盯着厨房|厨房巡检|巡一下)"
     r"(?:模式)?(?:一下)?(?:吧|呀|啊|哦|呢|嘛)?$"
 )
+# 常驻监听里的「退出做菜 / 结束做菜 / 不做饭了」等收尾口令：必须是完整短句，
+# 避免把环境里的「结束了」「不做了」误当切页（TTS 回声已在更前面被过滤）。
+_AMBIENT_COOK_EXIT_RE = re.compile(
+    r"^(?:我|我们|咱们)?(?:先|今天|现在|暂时|这顿)?(?:"
+    r"(?:退出|结束|关闭|关掉|停止|取消|停掉|离开)"
+    r"(?:做菜|做饭|烹饪|菜谱|炒菜|煮饭|烹饪模式|菜谱模式|做菜模式|做饭模式)"
+    r"|(?:不做|不做菜|不做饭|不炒|不煮|不吃了|不做了)"
+    r")(?:了|吧|啦|呀|啊|哦|呢|嘛)*$"
+)
 
 
 def _ambient_mode_command_allowed(t: str, target: str) -> bool:
@@ -513,7 +522,11 @@ def _ambient_mode_command_allowed(t: str, target: str) -> bool:
         return True
     has_exit = any(w in t for w in _MODE_EXIT_WORDS)
     if target == "patrol":
-        if has_exit and ("模式" in t or "烹饪" in t or "菜谱" in t) and len(t) <= 12:
+        if has_exit and len(t) <= 12 and (
+                "模式" in t or "烹饪" in t or "菜谱" in t
+                or any(k in t for k in ("做菜", "做饭", "炒菜", "煮饭"))):
+            return True
+        if len(t) <= 14 and _AMBIENT_COOK_EXIT_RE.match(t):
             return True
         core = _TAIL.sub("", t)
         core = re.sub(r"(?:一下)$", "", core)

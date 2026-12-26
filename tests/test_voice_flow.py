@@ -247,5 +247,13 @@ def test_classify_mode_command_ambient_rejects_tts_echo_and_noise():
     for text, want in (("巡检", "patrol"), ("开始巡检", "patrol"),
                        ("巡检模式", "patrol"), ("回到巡检模式", "patrol"),
                        ("烹饪模式", "recipe"), ("今天吃什么", "recipe"),
-                       ("结束烹饪模式", "patrol")):
+                       ("开始做菜", "recipe"), ("开始做菜吧", "recipe"),
+                       ("结束烹饪模式", "patrol"),
+                       ("退出做菜", "patrol"), ("结束做菜", "patrol"),
+                       ("关闭做菜", "patrol"), ("取消做菜", "patrol"),
+                       ("退出做饭", "patrol"), ("不做菜了", "patrol"),
+                       ("不做饭了", "patrol"), ("不做了", "patrol")):
         assert classify_mode_command(text, ambient=True) == want, text
+    # 常驻监听不被无关短噪声切走：裸「结束/退出」仍由页面动作/手动语音兜底
+    for text in ("结束了。", "退出了。", "不做了嘛呢"):
+        assert classify_mode_command(text, ambient=True) in (None, "patrol"), text

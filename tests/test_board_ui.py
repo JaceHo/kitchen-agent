@@ -1305,3 +1305,30 @@ def test_dev_ui_choosing_ordinal_option_reject_and_stop_keep_state(tmp_path):
     # 询问选项/拒选/暂停/问进度都不能误开做或推进步骤
     assert names.count("recipe_start") == 1, names
     assert "recipe_next" not in names and "voice_cook_cmd" in names, names
+
+
+def test_dev_ui_ambient_voice_switch_into_and_out_of_cook_mode(tmp_path):
+    """常驻监听直接说「开始做菜 / 退出做菜」即可切页，无需手动点语音。"""
+    import json
+    import queue
+    ui, _ = _make_ui(tmp_path)
+    assert ui.page == "patrol"
+    q = queue.Queue()
+    q.put({"text": "开始做菜", "confidence": 0.95})
+    q.put({"text": "退出做菜", "confidence": 0.95})
+    spoken = []
+    board_ui.run_ui_loop(
+        ui, lambda t: "", lambda p: {"normal": True},
+        targets=[{"id": "stove", "label": "灶台"}], interval=999, rounds=0,
+        log_path=str(tmp_path / "events.jsonl"),
+        state=KitchenState(mode="home"), mode="home",
+        sinks={"voice_callout": spoken.append, "log_only": lambda m: None},
+        voice_queue=q, need_exit=lambda: q.empty(),
+    )
+    ev = [json.loads(x) for x in (tmp_path / "ui_events.jsonl").read_text(
+        encoding="utf-8").splitlines() if x]
+    switches = [e for e in ev if e.get("event") == "voice_mode_switch"]
+    assert [(e["target"], e["source"]) for e in switches] == [
+        ("recipe", "ambient"), ("patrol", "ambient")], switches
+    assert ui.page == "patrol"
+    assert any("烹饪" in s for s in spoken)
