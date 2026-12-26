@@ -80,8 +80,8 @@ PROMPT = (
     "面板灯或数码管亮起；"
     "③ 器具名只是辅助提示，拿不准 name 就填 none，不要为填名而编造；"
     "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空；"
-    "⑤ hazards 的 item 必须写画面里真实看到的具体隐患，禁止原样输出"
-    "「隐患名」「具体隐患」等示例/占位词。"
+    "⑤ hazards 的 item 必须写画面里真实看到的具体隐患，禁止把字段名、"
+    "示例文字或空泛占位词当作 item。"
 )
 
 def _safe_retry_count(raw, default: int = 1) -> int:

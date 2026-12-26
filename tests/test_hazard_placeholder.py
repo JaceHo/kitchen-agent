@@ -9,7 +9,7 @@ from kitchen.vision import PROMPT, parse_verdict
 
 def test_prompt_does_not_contain_placeholder_example():
     assert '"item":"隐患名"' not in PROMPT
-    assert "禁止原样输出" in PROMPT
+    assert "禁止把字段名" in PROMPT
 
 
 def test_parse_verdict_repairs_placeholder_from_evidence():
