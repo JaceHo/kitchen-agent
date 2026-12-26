@@ -327,6 +327,8 @@ def test_system_prompt_official_prefix_and_no_repeat_instruction():
 # ---------------------------------------------------------------- 引擎注入
 def _run_engine(cfg, ws, *, initial_question=QUESTION, initial_audio_fn=None,
                 reply_at=3, events=None):
+    # 单测假服务端多数不发欢迎语：缩短「等首个输出」上限，避免每条用例空等 8s。
+    cfg.initial_output_wait_s = 0.0
     stop = threading.Event()
     order: list[str] = []
     audio = FakeAudio(on_put=stop.set, order=order)
@@ -411,26 +413,43 @@ def test_engine_injects_tts_question_before_mic_then_plays_answer(protocol, url)
     assert audio.speaker.puts, "模型回答音频应已播放"
 
 
-def test_engine_waits_for_greeting_output_before_injecting_initial_question():
-    """2026-12-26 真板：MAP 建连即输出欢迎语；首问必须等欢迎语静默后再注入，否则被吞。"""
+def test_engine_sends_initial_question_without_waiting_for_proactive_greeting():
+    """2026-12-26 真板探针：MAP 不给输入就不输出，等「欢迎语」只有 8s 空等。
+
+    因此默认 initial_output_wait_s=0，首问热身+音频立刻发送，不再卡 8s。
+    """
     cfg = omni_realtime.OmniConfig(
         protocol="map", api_key="k", ready_timeout_s=1.0, poll_s=0.01,
         audio_settle_s=0.0, initial_tts_timeout_s=3.0)
+    assert cfg.initial_output_wait_s == 0.0
     warmup = omni_realtime.MAP_FORCE_LISTEN_WARMUP_UNITS
-    ws = RecWS(reply_at=warmup + 3, greeting_text="我在，你说。",
-               greeting_audio=False)
+    ws = RecWS(reply_at=warmup + 3)
+    t0 = time.monotonic()
     audio, ws, events, order = _run_engine(
         cfg, ws, initial_audio_fn=lambda q: _f32_pcm(1), reply_at=warmup + 3)
-    assert ws.greeting_ts is not None and ws.input_times
-    # 首问（含热身静音）在欢迎语输出后至少静默 0.6s 才注入
-    assert ws.input_times[0] - ws.greeting_ts >= 0.6, (
-        ws.input_times[0] - ws.greeting_ts)
+    assert time.monotonic() - t0 < 2.0, "首问不应被欢迎语等待阻塞"
     assert order.index("start_mic") < order.index("initial_question")
     iq = [p for k, p in events if k == "initial_question"]
     assert len(iq) == 1 and iq[0]["ok"] is True
     texts = [p.get("text") for k, p in events if k == "text"]
     assert "先炒鸡蛋更容易定型。" in texts
-    assert audio.speaker.puts, "欢迎语之后的回答音频应正常播放"
+    assert audio.speaker.puts
+
+
+def test_system_prompt_with_initial_question_forbids_greeting_first():
+    """带首问时提示词必须让模型直接回答，不能先寒暄「我在，你说」。"""
+    base = {
+        "page": "recipe", "dish": "西红柿炒鸡蛋", "step": "先炒鸡蛋",
+        "trigger": "voice_wake", "wake_word": "小灵",
+        "initial_question": QUESTION,
+    }
+    prompt = omni_realtime.build_system_prompt(base)
+    assert "唤醒词「小灵」" in prompt and "不要要求用户重复" in prompt
+    assert "不要先寒暄" in prompt and "我在，你说" in prompt
+    assert "先用一句很短的口语回应" not in prompt
+    bare = omni_realtime.build_system_prompt({k: v for k, v in base.items()
+                                               if k != "initial_question"})
+    assert "我在，你说" in bare and "保持聆听" in bare
 
 
 def test_engine_tts_failure_degrades_honestly_and_still_listens():
@@ -512,7 +531,8 @@ def test_engine_initial_tts_timeout_falls_back_and_cleans_task():
 def test_omni_mode_passes_initial_question_and_audio_fn():
     cfg = omni_realtime.OmniConfig(
         protocol="map", api_key="k", ready_timeout_s=1.0, poll_s=0.01,
-        audio_settle_s=0.0, initial_tts_timeout_s=2.0)
+        audio_settle_s=0.0, initial_tts_timeout_s=2.0,
+        initial_output_wait_s=0.0)
     ws = RecWS(reply_at=6)                  # MAP：3 热身 + 首问 2 单元 + 麦克风第 6 单元
     stop = threading.Event()
     events: list[tuple[int, str, dict]] = []

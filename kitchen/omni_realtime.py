@@ -123,7 +123,7 @@ class OmniConfig:
     aec_max_delay_ms: float = 650.0   # 声学延迟搜索窗（过宽会错锁 2× 周期峰）
     aec_fixed_delay_ms: float = 160.0  # 低延迟 aplay 实测声学延迟；>0 时固定重钉
     barge_in: bool = True
-    barge_threshold: float = 0.06      # 绝对下限（原 0.22 仅适合 USB 注入）
+    barge_threshold: float = 0.12      # 绝对下限（原 0.06 会被 AEC 残余回声 0.065–0.07 误触发）
     barge_max_threshold: float = 0.25
     barge_echo_ratio: float = 1.6
     barge_far_ratio: float = 1.45      # far 参考能量归一化门限
@@ -144,6 +144,7 @@ class OmniConfig:
     audio_settle_s: float = 0.25
     initial_audio: bool = True     # 首问 TTS 合成后作为首轮 audio 注入
     initial_tts_timeout_s: float = 45.0
+    initial_output_wait_s: float = 0.0  # 发首问前等首个输出：MAP 不发输入不会输出，默认不空等
 
     @classmethod
     def from_settings(cls, profile_name: str | None = None) -> "OmniConfig":
@@ -892,8 +893,9 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
         ww = wake_word or "小灵"
         if initial_q:
             parts.append(
-                f"这次会话由唤醒词「{ww}」直接开启并带上了首问；先用一句很短的口语回应，"
-                "结合上下文回答，不要要求用户重复。")
+                f"这次会话由唤醒词「{ww}」直接开启并带上了首问；"
+                "请直接结合上下文回答，不要先寒暄或确认（不要先说「我在，你说」），"
+                "不要要求用户重复。")
         else:
             parts.append(
                 f"用户刚用唤醒词「{ww}」叫醒实时语音伙伴，还没说具体问题；"
@@ -1755,6 +1757,13 @@ class RealtimeEngine:
         此时直接发首问会被服务端当成“回答中的普通 input”吞掉（无任何回答）。
         先等首个输出出现（最多 8s）并静默 0.7s（且扬声器已排空），再注入首问。
         """
+        try:
+            first_wait = float(getattr(
+                self.config, "initial_output_wait_s", 0.0) or 0.0)
+        except Exception:
+            first_wait = 0.0
+        if first_wait <= 0.0:
+            return
         start = time.monotonic()
         seen = False
         while not self._stop.is_set():
@@ -1771,7 +1780,7 @@ class RealtimeEngine:
                     return
                 if now - start > 12.0:
                     return
-            elif now - start > 8.0:
+            elif now - start > first_wait:
                 return
             await asyncio.sleep(0.05)
 
