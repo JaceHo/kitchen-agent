@@ -44,6 +44,7 @@ from . import continuity, context_router, cooking, diet_dialogue, diet_memory, i
 from . import experience_memory
 from . import log_health
 from . import feedback as feedback_mod
+from . import hw_key as hw_key_mod
 from . import pantry_store
 from . import qa_trace
 from . import patrol_cadence
@@ -2290,6 +2291,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     # 闲时省电：active -> dim -> sleep；默认 0 关闭（板端入口显式传 30/90s）。
     power_policy = IdlePowerPolicy(dim_after=idle_dim_sec, sleep_after=idle_sleep_sec)
     power_state = "active"
+    # 手动熄屏（顶部 USER/OK 硬件键）：与闲时省电区分开，熄屏后不因 idle 计时结束
+    # 被自动唤醒，直到再按一次键 / 触摸 / 语音唤醒 / 告警等显式用户活动。
+    manual_sleep = False
+    hw_key_pending = {"presses": 0, "last_ts": 0.0}
+    hw_key_obj = None
+
+    def _on_hw_key(_key_id) -> None:
+        hw_key_pending["presses"] += 1
+
+    if os.environ.get("KITCHEN_HW_KEY", "1") != "0":
+        hw_key_obj = hw_key_mod.install_hw_key_listener(_on_hw_key)
+        if hw_key_obj is not None:
+            _append_ui_event(ui_log, "hw_key_bound", action="screen_toggle")
     power_stats = {"dim": 0, "sleep": 0, "wake": 0, "max_wake_ms": 0}
     ambient_last = {"ts": 0.0, "sig": None, "brightness": None, "file_key": None}
     cadence_last = {"tier": None, "interval": None}
@@ -2751,6 +2765,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return
 
     def _user_activity(reason: str) -> None:
+        nonlocal manual_sleep
+        # 手动熄屏时环境画面变化不自动点亮；告警/语音/触摸/计时仍可唤醒。
+        if manual_sleep and reason == "motion":
+            return
+        manual_sleep = False
         _activity(reason)
         if power_state != "active":
             _set_power("active", reason)
@@ -5723,8 +5742,29 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              error=type(e).__name__)
             return None
 
+    def _handle_hw_key_press() -> None:
+        """顶部 USER/OK 键：亮屏/熄屏切换，不退出应用（不改 app.need_exit）。"""
+        nonlocal manual_sleep
+        now_k = time.time()
+        if now_k - float(hw_key_pending["last_ts"] or 0.0) < 0.25:
+            return
+        hw_key_pending["last_ts"] = now_k
+        page = str(getattr(ui, "page", "") or "")
+        if power_state == "sleep":
+            manual_sleep = False
+            _user_activity("key")
+            _append_ui_event(ui_log, "hw_key_toggle", action="wake", page=page)
+        else:
+            manual_sleep = True
+            _activity("key")
+            _set_power("sleep", "key")
+            _append_ui_event(ui_log, "hw_key_toggle", action="sleep", page=page)
+
     while not need_exit() and (rounds == 0 or done < rounds):
         _persist_continuity()
+        if hw_key_pending["presses"]:
+            hw_key_pending["presses"] = 0
+            _handle_hw_key_press()
         try:
             _today = diet_store.today()
             if _today != diet_day["date"]:
@@ -6420,12 +6460,13 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             next_omni_render = time.time() + 0.2
-        changed = power_policy.evaluate(time.time(), _power_block_reason())
-        if changed == "active":
-            reason = "blocked" if power_policy.blocked_reason else "auto"
-            _set_power("active", reason)
-        elif changed:
-            _set_power(changed, "idle")
+        if not manual_sleep:
+            changed = power_policy.evaluate(time.time(), _power_block_reason())
+            if changed == "active":
+                reason = "blocked" if power_policy.blocked_reason else "auto"
+                _set_power("active", reason)
+            elif changed:
+                _set_power(changed, "idle")
         if time.time() - _gc_watch["ts"] >= 30.0:
             # 2026-12-24 16min 采样：120s 周期内循环垃圾让 App RSS 从 88MB 涨到
             # 147MB、MemAvailable 最低跌到 37MB；30s 回收 + malloc_trim 把峰值
@@ -6439,6 +6480,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             except Exception:  # noqa: BLE001
                 pass
         time.sleep(0.05)
+    try:
+        if hw_key_obj is not None and hasattr(hw_key_obj, "close"):
+            hw_key_obj.close()
+    except Exception:  # noqa: BLE001 — 释放硬件键不能影响退出清理
+        pass
     _persist_continuity()
     if power_state != "active":
         try:
