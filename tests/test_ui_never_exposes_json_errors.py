@@ -96,6 +96,19 @@ def test_low_confidence_ungrounded_hazards_are_logged_not_alerted(tmp_path):
     assert all("药品" not in e["hazard"] and "电线" not in e["hazard"] for e in evs)
 
 
+def test_normal_clutter_summary_is_neutralized(tmp_path):
+    def analyze(_frame):
+        return {"scene": "桌面杂物", "person_present": True, "appliances": [],
+                "hazards": [], "normal": True,
+                "summary": "桌面摆放个人药瓶与杂物，无厨房安全隐患"}
+
+    rep = patrol(lambda t: "f.jpg", analyze, {},
+                 log_path=str(tmp_path / "e.jsonl"), targets=[KITCHEN_TARGETS[0]])
+    assert rep["abnormal"] == []
+    assert "药瓶" not in rep["summary"] and "杂物" not in rep["summary"]
+    assert "一切正常" in rep["summary"] or "未见" in rep["summary"]
+
+
 def test_grounded_real_hazard_still_alerts(tmp_path):
     def analyze(_frame):
         return {"scene": "灶台", "person_present": True, "appliances": [],

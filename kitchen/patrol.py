@@ -16,8 +16,8 @@ import time
 
 from .actions import run
 from .events import Event
-from .perception import (fuse, hazard_is_actionable, is_placeholder_hazard,
-                         repair_hazard_item, to_state_inputs)
+from .perception import (fuse, hazard_is_actionable, is_clutter_only_summary,
+                         is_placeholder_hazard, repair_hazard_item, to_state_inputs)
 from .state import KitchenState, risk_level, update_state
 
 
@@ -398,6 +398,14 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                     v["_raw_summary"] = raw_summary
                     v["summary"] = f"巡检发现：{items_txt}。"
         v["hazards"] = actionable
+        # 正常判定仍可能把桌面个人物品/瓶罐写进 summary（实测 VLM 输出
+        # 「桌面摆放个人药瓶与杂物，无厨房安全隐患」）；用户屏显统一中性化，
+        # 原始摘要留档以便审计排障。
+        cur_summary = str(v.get("summary", "") or "")
+        if (v.get("normal") is True and not actionable
+                and is_clutter_only_summary(cur_summary)):
+            v["_raw_summary"] = cur_summary
+            v["summary"] = "画面未见明确的厨房安全隐患。"
         if prefilter is not None and prefilter_reuse is None:
             prefilter.save(tid or label, v)
         top = max(v.get("hazards") or [], key=lambda h: h.get("score", 0),

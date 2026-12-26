@@ -135,6 +135,14 @@ def hazard_is_actionable(h) -> bool:
     return True
 
 
+def is_clutter_only_summary(text) -> bool:
+    """正常判定的一句话摘要是否只在描述居家杂物（药瓶/瓶罐/杂物）而无厨房危险。"""
+    t = str(text or "")
+    if not t:
+        return False
+    return bool(_CLUTTER_HAZARD_RE.search(t)) and not bool(_KITCHEN_DANGER_RE.search(t))
+
+
 def normalize_confidence(conf):
     """英文/混合大小写置信度 → 高/中/低；不认识的原样返回（保守 0 分）。
 
