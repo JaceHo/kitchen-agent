@@ -474,6 +474,27 @@ def resume_offer_text(state, *, now: float | None = None) -> str:
     return (f"{note}{lead}说「继续做」接着来，说「从头开始」重来。")
 
 
+def resume_offer_spoken(state, *, now: float | None = None) -> str:
+    """进入烹饪页时的短语音版续做提示（≤ 约 45 字，避免长文本让 TTS 停顿十几秒）。
+
+    屏幕提示仍用 `resume_offer_text()` 的完整信息；语音只保留「哪道菜 / 第几步 /
+    说继续做」，并保留超时的食材火候确认提醒，不丢失安全信息。
+    """
+    c = _ctx(state)
+    if c is None:
+        return "现在没有上次没做完的菜；说「今天吃什么」开始新的。"
+    where = f"第{c['idx']}步"
+    if c["step"]:
+        where += f"：{c['step']}"
+    age = resume_age(state, now=now)
+    note = _freshness_note(age)
+    if age.get("known") and not age.get("stale"):
+        lead = f"上次{age['age_text']}做到「{c['name']}」{where}。"
+    else:
+        lead = f"上次做到「{c['name']}」{where}。"
+    return f"{note}{lead}说「继续做」接着来。"
+
+
 def resume_status_line(state, *, now: float | None = None) -> str:
     """烹饪页状态栏/高对比提示条用的短句（带年龄/确认提示，尽量 ≤44 字符）。"""
     c = _ctx(state)

@@ -334,8 +334,30 @@ def synthesize_speech(text: str, out_wav: str | Path, *, opener=None,
                  "Authorization": f"Bearer {key}"},
     )
     op = opener or urllib.request.urlopen
-    with op(req, timeout=timeout) as resp:
-        raw = resp.read()
+    effective_timeout = max(1.0, float(timeout or 30))
+    deadline = time.monotonic() + effective_timeout
+    with op(req, timeout=effective_timeout) as resp:
+        reader = getattr(resp, "read", None)
+        raw = b""
+        if callable(reader):
+            try:
+                nparams = len(inspect.signature(reader).parameters)
+            except (TypeError, ValueError):
+                nparams = 0
+            if nparams >= 1:
+                # 分块读并检查总时限：socket timeout 只管单次 recv，服务端慢速滴流
+                # 时 resp.read() 可能远超 timeout，把语音线程和常驻监听一起卡死。
+                parts: list[bytes] = []
+                while True:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("TTS 读取超时")
+                    chunk = reader(65536)
+                    if not chunk:
+                        break
+                    parts.append(chunk)
+                raw = b"".join(parts)
+            else:
+                raw = reader()
     wav = _parse_sse_audio(raw)
     if len(wav) < 44:
         raise RuntimeError("TTS 未返回有效音频")
@@ -414,7 +436,14 @@ class VoiceSink:
                  beep_writer=write_beep_wav):
         self._synth = synth
         self._synth_accepts_ref = _callable_accepts_kwarg(synth, "reference_audio")
+        self._synth_accepts_timeout = _callable_accepts_kwarg(synth, "timeout")
+        try:
+            synth_timeout = float(os.environ.get("KITCHEN_TTS_SYNTH_TIMEOUT", "12") or 12)
+        except (TypeError, ValueError):
+            synth_timeout = 12.0
+        self._synth_timeout = max(3.0, min(30.0, synth_timeout))
         self._player = player
+        self._player_accepts_timeout = _callable_accepts_kwarg(player, "timeout")
         self._tmp_dir = tmp_dir
         self.cache_dir = str(cache_dir) if cache_dir else None
         self.fallback_beep = bool(fallback_beep)
@@ -467,10 +496,24 @@ class VoiceSink:
 
     def _safe_play(self, path: str | Path) -> bool:
         try:
+            if self._player_accepts_timeout:
+                return bool(self._player(
+                    str(path), timeout=self._wav_play_timeout(path)))
             return bool(self._player(str(path)))
         except Exception as e:  # noqa: BLE001
             print(f"[kitchen] 播放异常：{type(e).__name__}: {e}", file=sys.stderr)
             return False
+
+    @staticmethod
+    def _wav_play_timeout(path: str | Path, *, default: float = 30.0) -> float:
+        """按音频真实时长给 aplay 一个有界超时，避免音频设备异常卡住几十秒。"""
+        try:
+            with wave.open(str(path), "rb") as w:
+                rate = max(1, int(w.getframerate()))
+                duration = float(w.getnframes()) / float(rate)
+            return max(6.0, min(26.0, duration + 4.0))
+        except Exception:  # noqa: BLE001 — 读不了头就退回默认超时
+            return float(default)
 
     def _play_beep(self, seq: int) -> bool:
         d = Path(self._tmp_dir) if self._tmp_dir else Path(tempfile.gettempdir())
@@ -558,10 +601,12 @@ class VoiceSink:
         out = d / f"kitchen_tts_{os.getpid()}_{seq}.wav"
         src: Path = out
         try:
+            synth_kw: dict[str, object] = {}
             if ref_audio and self._synth_accepts_ref:
-                wav = self._synth(synth_text, out, reference_audio=ref_audio)
-            else:
-                wav = self._synth(synth_text, out)
+                synth_kw["reference_audio"] = ref_audio
+            if self._synth_accepts_timeout:
+                synth_kw["timeout"] = self._synth_timeout
+            wav = self._synth(synth_text, out, **synth_kw)
             if wav:
                 src = Path(wav)
         except Exception as e:  # noqa: BLE001 — 语音失败不能中断处置链

@@ -2832,6 +2832,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 except Exception:
                     pass
             power_stats["dim"] += 1
+            # 清掉旧的帧签名：首次环境采样只做新基线，避免「刚暗屏就因旧基线
+            # 误判有人移动立刻点亮」造成暗屏/唤醒来回抖、像 UI 在重启。
+            ambient_last["sig"] = None
+            ambient_last["file_key"] = None
             _append_ui_event(
                 ui_log, "power_dim",
                 idle_s=round(power_policy.idle_sec(now or t0), 2),
@@ -2851,6 +2855,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 except Exception:
                     pass
             power_stats["sleep"] += 1
+            ambient_last["sig"] = None
+            ambient_last["file_key"] = None
             _append_ui_event(
                 ui_log, "power_sleep",
                 idle_s=round(power_policy.idle_sec(now or t0), 2),
@@ -3376,7 +3382,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 omni_session["trigger"] = ""
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None,
-                        "next_at": 0.0, "empty_streak": 0, "err_streak": 0}
+                        "next_at": 0.0, "last_start": 0.0, "bypass_used": False,
+                        "empty_streak": 0, "err_streak": 0}
     last_cam_sig: dict = {"sig": None, "frame": None}
     # 巡检后台任务：VLM/MAP 判定可能 10–30s，绝不能阻塞 UI 主循环（否则启动即冻结实时预览）。
     patrol_job: dict = {"thread": None, "result": None, "error": None,
@@ -3391,8 +3398,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _start_omni_session(reason: str = "voice", text: str = "") -> bool:
         """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵」唤醒共用入口。"""
         voice_triggered = reason in ("voice", "voice_auto", "voice_wake")
-        if patrol_job["thread"] is not None and patrol_job["thread"].is_alive():
-            msg = "巡检进行中，完成后再进实时问答"
+        patrol_alive = (patrol_job["thread"] is not None
+                        and patrol_job["thread"].is_alive())
+        if patrol_alive and reason != "voice_wake":
+            msg = "巡检中，稍后再问"
             _append_ui_event(ui_log, "omni_blocked", reason="patrol_running",
                              trigger=reason)
             if voice_triggered:
@@ -3404,6 +3413,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return False
+        if patrol_alive and reason == "voice_wake":
+            # 后台巡检是自动任务，不能把用户明确唤醒「小灵」挡回去；Omni 与巡检
+            # 本来就允许并发（后台巡检也会在 Omni 期间继续跑），这里只记录让路。
+            _append_ui_event(ui_log, "omni_preempts_patrol", trigger=reason)
         if ui.voice_state:
             msg = "当前语音输入未结束，稍后再进实时问答"
             _append_ui_event(ui_log, "omni_blocked", reason="voice_busy",
@@ -3587,8 +3600,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         """满足「画面有变化」才启动后台识别，避免同一画面每轮烧模型。
 
         另设冷却窗口：空识别/失败后即使相机有噪声或手在镜头前晃动，
-        也不能每 0.25s 重新拉起 VLM（会把弱 CPU 板子拖死）；只有明显的
-        场景切换（签名差 ≥30）才允许越过冷却立即重扫一次。
+        也不能每 0.25s 重新拉起 VLM（会把弱 CPU 板子拖死）；冷却期内
+        每次冷却窗口最多放行一次明显换场景（签名差 ≥30），连续晃动
+        用完这次额度后必须等冷却结束，避免 7 秒拉起 8 次 VLM。
         """
         t = cam_worker["thread"]
         if t is not None and t.is_alive():
@@ -3604,13 +3618,18 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 diff = camera_mod.signature_diff(prev, sig)
             except Exception:  # noqa: BLE001
                 diff = None
+        now = time.time()
         if diff is not None and diff < frame_diff_threshold:
             return False
-        now = time.time()
         if now < float(cam_worker.get("next_at") or 0.0):
-            # 冷却期内仅放行一次明显换场景；签名失败/没有签名一律等冷却结束
-            if diff is None or diff < 30.0:
+            # 冷却期内每次最多放行一次明显换场景；连续晃动把额度用掉后必须等冷却
+            if (diff is None or diff < 30.0
+                    or bool(cam_worker.get("bypass_used"))):
                 return False
+            cam_worker["bypass_used"] = True
+        else:
+            cam_worker["bypass_used"] = False
+        cam_worker["last_start"] = now
         last_cam_sig["sig"] = sig
         last_cam_sig["frame"] = frame
 
@@ -3673,6 +3692,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if ing:
             cam_worker["empty_streak"] = 0
             cam_worker["err_streak"] = 0
+            cam_worker["bypass_used"] = False
             cam_worker["next_at"] = time.time() + 8.0
             added = ui.add_ingredients(ing, "camera")
             if frame:
@@ -3882,8 +3902,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         ui.set_notice(status, seconds=4.0)
                         ui.recipe_status = status
                         msg = (f"好嘞，已进入烹饪模式。"
-                               f"{continuity.resume_offer_text(ui.resume_offer)}"
-                               "也可以把食材放到镜头下面，说「今天吃什么」重新推荐。")
+                               f"{continuity.resume_offer_spoken(ui.resume_offer)}")
                     elif changed:
                         ui.set_notice("已切到烹饪模式 · 放食材到镜头下，或直接说",
                                       seconds=4.0)
@@ -3906,7 +3925,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         status = continuity.resume_status_line(ui.resume_offer)
                         ui.set_notice(status, seconds=4.0)
                         ui.recipe_status = status
-                        msg = continuity.resume_offer_text(ui.resume_offer)
+                        msg = continuity.resume_offer_spoken(ui.resume_offer)
                     else:
                         ui.set_notice("已在烹饪模式 · 放食材到镜头下或直接说", seconds=4.0)
                         msg = "我们在烹饪模式呢。把食材放镜头下，或者直接告诉我还有啥。"
@@ -6238,7 +6257,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.set_live_frame(frame, now=time.time())
                     discovery = (ui.page == "recipe" and not ui.recipe_confirmed
                                  and not (ui.cook is not None and ui.cook_step)
-                                 and not ui.voice_state and not ui.omni_state)
+                                 and not ui.voice_state and not ui.omni_state
+                                 and not voice_playing["active"]
+                                 and voice_out_q.empty())
                     if discovery and (cam_worker["thread"] is None
                                       or not cam_worker["thread"].is_alive()):
                         _start_cam_recognize(frame)
