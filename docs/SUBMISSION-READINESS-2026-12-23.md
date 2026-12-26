@@ -1,6 +1,6 @@
 # 灶灵 ZaoLing · 投稿淘汰阶段复审与提交就绪总表（2026-12-23 复审更新）
 
-> 对象：`/Users/jace/code/zaoling`（品牌 **灶灵 ZaoLing**；GitHub `JaceHo/kitchen-agent`，默认分支 `main`，公开仓库）。
+> 对象：`/Users/jace/code/zaoling`（品牌 **灶灵 ZaoLing**；GitHub `JaceHo/zaoling`（原 `kitchen-agent`），默认分支 `main`，公开仓库）。
 > 本文件按「形式审查 → 初审 F1–F6 → 终评 W1–W6 → 获奖/传播」逐层复审，并给出全量材料、脚本、代码库总览。
 > 边界：数字来自当前仓库实测/证据文件；未测项明确写「未测/进行中」，视频草稿明确标「分镜草稿」，不冒充真板实拍成片。
 
@@ -34,7 +34,7 @@
 
 | 检查项 | 状态 | 证据 | 淘汰风险 | 下一步 |
 |---|---|---|---|---|
-| 仓库可公开访问 | ✅ PASS | `https://github.com/JaceHo/kitchen-agent` 公开；`main` 推送后匿名复核 | 低 | 提交前再验匿名 HTTP 200 |
+| 仓库可公开访问 | ✅ PASS | `https://github.com/JaceHo/zaoling` 公开；`main` 推送后匿名复核 | 低 | 提交前再验匿名 HTTP 200 |
 | 许可证 | ✅ PASS | `LICENSE`（MIT） | 低 | 无 |
 | 硬规格：视频 ≤3 分钟 | ⚠️ 草稿满足 | `video/zaoling_demo_animatic_draft.mp4` 170.02s（草稿，非真拍成片） | **高：草稿不能当终稿提交** | 补真拍镜头转成片 |
 | 截止时间 | ⏳ 待执行 | 提交问卷截止 **2027-01-15**；初审 2 工作日反馈 | 中：流程性淘汰 | 建议 2027-01-10 前提交并留回执 |
@@ -90,7 +90,7 @@
 | 13 | 模型贡献可查 `model_contrib` | ✅ 已加：视觉调用/预筛复用/到期重判/本地 CV 旁证/音频接口状态；新审计含 `vlm_calls=1` 失败轮 | 视频/答辩引用该字段；补真实巡检事件例子 | 0.5h | W3 防「贴牌」：哪个模型做了哪一步逐轮可查 |
 | 14 | 视频 / 传播素材 | 🟡 分镜草稿已出（170.02s，9 段，合成配音，明确标 draft）；真拍成片缺 | 按 `video/SHOTLIST.md` 补 01/02/03/04/05/06/07/08 真拍镜头；重跑 `make_demo_animatic.py` 导出成片 | 拍摄 2–4h + 剪辑/重渲 1–2h；0 现金 | **当前第一优先级（F5/W4）**：真板实拍+真实厨房故事，前 5 秒钩子 |
 | 15 | 文档与口径（README/PITCH/EVAL/METRICS/READINESS/S2） | 🟡 本轮已更新 EVAL/READINESS/S2 注记；METRICS 待重跑；claims_lint 待复跑 | 重跑 metrics/claims/review_packet；成片后同步 SHOTLIST/视频名/评测数字 | 0.5–1h | W5：「数字—证据—视频」一一对应 |
-| 16 | GitHub / 许可 / 可复现 | ✅ 公开（`JaceHo/kitchen-agent`）、MIT、脚本/素材入库；本轮新增脚本/证据待 commit/push | 提交本次改动并验匿名 raw；提交前敏感扫描 + strict | 15min | F4：审核可匿名复跑 |
+| 16 | GitHub / 许可 / 可复现 | ✅ 公开（`JaceHo/zaoling`）、MIT、脚本/素材入库；本轮新增脚本/证据待 commit/push | 提交本次改动并验匿名 raw；提交前敏感扫描 + strict | 15min | F4：审核可匿名复跑 |
 | 17 | 投稿流程（问卷/回执/截止） | ⏳ 待提交 | 填作品问卷、存回执、盯 2 工作日初审反馈；最晚 2027-01-15 | 1h | 设 2027-01-10 内部截止，避免流程淘汰 |
 | 18 | 撞车终扫 | ⏳ 计划 2027-01-09～12 | 按 `docs/COMPETITION.md` 做 GitHub/B站/小红书/Discord 扫描并留痕 | 2h | 附 10 行《撞车对照表》强化差异化 |
 

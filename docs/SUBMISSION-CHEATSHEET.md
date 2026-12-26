@@ -40,13 +40,13 @@ python3 scripts/review_packet.py --live --strict   # 硬闸 + PENDING 清零（�
 本地状态机闭环；视觉语义理解仅推理帧走官方 MAP API（不留存转发，条款以官方为准）；出网仅限：① 推理帧 ② 结构化事件（类型/时间/SHA-256 哈希）；**非连续录像、只在判定时刻抓单帧**。
 
 ## GitHub 状态与核验（已于 2026-12-23 设为 public）
-- 公开仓库：`JaceHo/kitchen-agent`（仓库名沿用旧名；默认分支 `main`；MIT 许可 `LICENSE`）；
+- 公开仓库：`JaceHo/zaoling`（默认分支 `main`；MIT 许可 `LICENSE`）；
 - 公开后用无 Cookie 请求核验：
 ```bash
-curl -sI https://github.com/JaceHo/kitchen-agent | head -1
-curl -sI https://raw.githubusercontent.com/JaceHo/kitchen-agent/main/README.md | head -1
+curl -sI https://github.com/JaceHo/zaoling | head -1
+curl -sI https://raw.githubusercontent.com/JaceHo/zaoling/main/README.md | head -1
 ```
 - 若需回退私有（仅在误公开/安全事件时）：
 ```bash
-gh repo edit JaceHo/kitchen-agent --visibility private --accept-visibility-change-consequences
+gh repo edit JaceHo/zaoling --visibility private --accept-visibility-change-consequences
 ```

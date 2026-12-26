@@ -6,7 +6,7 @@
 > 赛事：MiniCPM 火种计划 S2 · 智能硬件赛道（2026.12.11–2027.01.15）
 > 当前状态（2026-12-23）：**松果CAM 实机已部署并真机验收**（`maixcam2-943c`，`qa` profile；launcher / zaoling-console 统一站（8770 管理台 + `/capture` 手机补拍）/ 边端 640×480 触屏 UI / Omni / 语音 / 本地补拍均在线）。
 > 本轮真板补测：历史巡检审计 unknown 3.53%（822 轮/45.3h，办公桌场景为主，真实厨房 6 场景动态评测未完成）；看门狗 `kill -9` 自恢复 3.523s；soak 发现管理台看板重哈希全部照片致 OOM 并已修复（看板只验最近 12 条 + 哈希缓存，API 1.37–1.66s）；post-fix 24h soak 进行中未满 24h。详见 `docs/EVAL.md` 与 `docs/SUBMISSION-READINESS-2026-12-23.md`。
-> 公开仓库：<https://github.com/JaceHo/kitchen-agent>（远端仓库名沿用旧名，默认分支 `main`；MIT 许可见 `LICENSE`；Gitee 为私有开发镜像）。
+> 公开仓库：<https://github.com/JaceHo/zaoling>（默认分支 `main`；MIT 许可见 `LICENSE`；Gitee 为私有开发镜像 <https://gitee.com/kimiscircle/zaoling>）。
 >
 > **混合模型架构**：板端本地 SenseVoice ASR + YOLO11 Pose 旁证 + 状态机/证据链；视觉语义理解默认走官方 MAP MiniCPM-V（或 **局域网本地 MiniCPM-V 4.7-1B**，见 `docs/LOCAL-MODEL.md`）；实时问答支持 MAP MiniCPM-o Realtime 与 dev 本机 MiniCPM-o 4.5；断网时按 unknown 转人工并用本地屏幕/提示音兜底。
 

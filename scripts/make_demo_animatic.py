@@ -207,7 +207,7 @@ SCENES = [
         "notes": [
             "一块板，两个专家",
             "离开厨房替你盯灶台，回到厨房教你开小灶",
-            "开源仓库：github.com/JaceHo/kitchen-agent",
+            "开源仓库：github.com/JaceHo/zaoling",
         ],
         "caption": "我家厨房请了个「灶灵」——替我盯灶，也教我开小灶",
         "vo": "我家厨房请了个灶灵：替我盯灶，也教我开小灶。",

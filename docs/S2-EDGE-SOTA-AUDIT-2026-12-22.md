@@ -150,7 +150,7 @@
 
 - **P0-1 切页/Omni 后台巡检 + 全局告警**：已实现并单测（烹饪/复盘/Omni 期间后台巡检继续，复用主线程帧；Omni 语音告警暂存补播）。
 - **P0-2 预筛 `max_reuse_sec=60`**：已实现到期强制重判并记录 `forced_reason=max_age`；真板历史审计已见 cap 字段。
-- **P0-3 对外口径/数字/评审包**：`claims_lint.py` PASS（19 文件）；README/PITCH/EVAL/METRICS/REVIEW-PACKET 已刷新；GitHub `JaceHo/kitchen-agent` 已 public。
+- **P0-3 对外口径/数字/评审包**：`claims_lint.py` PASS（19 文件）；README/PITCH/EVAL/METRICS/REVIEW-PACKET 已刷新；GitHub `JaceHo/zaoling`（原 `kitchen-agent`）已 public。
 
 ### P1 进展与仍未清项
 
