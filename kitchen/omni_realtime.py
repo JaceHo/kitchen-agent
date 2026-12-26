@@ -127,8 +127,8 @@ class OmniConfig:
     barge_max_threshold: float = 0.25
     barge_echo_ratio: float = 1.6
     barge_far_ratio: float = 4.0       # far 参考能量归一化门限（AEC 残余回声经验 2-3×far）
-    barge_min_speech_s: float = 0.40   # 300–500ms 持续语音才触发
-    barge_gap_s: float = 0.20
+    barge_min_speech_s: float = 0.35   # 300–500ms 持续语音才触发
+    barge_gap_s: float = 0.35          # 欠载/停顿容忍（实机块间可达 300ms）
     barge_warmup_s: float = 0.35
     barge_cooldown_s: float = 1.2
     barge_listen_wait_s: float = 0.45
@@ -137,7 +137,7 @@ class OmniConfig:
     barge_min_aec_suppress_db: float = 3.0  # AEC 锁定后仍需有效抑制，防错锁假打断
     barge_false_timeout_s: float = 1.6     # 1.5–2s 假打断恢复窗（LiveKit false_interruption_timeout）
     barge_resume_false: bool = True        # 超时无用户续说时恢复被停播的剩余回答
-    barge_followup_min_speech_s: float = 0.25  # 停播后确认用户真的在说
+    barge_followup_min_speech_s: float = 0.20  # 停播后确认用户真的在说（短句也能确认）
     ready_timeout_s: float = 60.0
     poll_s: float = 0.2
     input_pace_s: float = 0.0       # 实时 input.append 最小间隔；from_settings 默认 1.02
@@ -246,9 +246,9 @@ class OmniConfig:
             barge_far_ratio=max(0.0, _float_env("KITCHEN_OMNI_BARGE_FAR_RATIO",
                                                 _num("barge_far_ratio", 4.0, float))),
             barge_min_speech_s=max(0.05, _float_env("KITCHEN_OMNI_BARGE_MIN_SPEECH",
-                                                    _num("barge_min_speech_s", 0.40, float))),
+                                                    _num("barge_min_speech_s", 0.35, float))),
             barge_gap_s=max(0.02, _float_env("KITCHEN_OMNI_BARGE_GAP",
-                                             _num("barge_gap_s", 0.20, float))),
+                                             _num("barge_gap_s", 0.35, float))),
             barge_warmup_s=max(0.0, _float_env("KITCHEN_OMNI_BARGE_WARMUP",
                                                _num("barge_warmup_s", 0.35, float))),
             barge_cooldown_s=max(0.1, _float_env("KITCHEN_OMNI_BARGE_COOLDOWN",
@@ -270,7 +270,7 @@ class OmniConfig:
                 bool(_get("barge_resume_false", True))),
             barge_followup_min_speech_s=max(0.05, _float_env(
                 "KITCHEN_OMNI_BARGE_FOLLOWUP_MIN_SPEECH",
-                _num("barge_followup_min_speech_s", 0.25, float))),
+                _num("barge_followup_min_speech_s", 0.20, float))),
             ready_timeout_s=max(0.05, _num("ready_timeout_s", 60.0, float)),
             poll_s=max(0.01, _num("poll_s", 0.2, float)),
             input_pace_s=max(0.0, min(5.0, _float_env(
