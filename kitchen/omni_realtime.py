@@ -126,7 +126,7 @@ class OmniConfig:
     barge_threshold: float = 0.12      # 绝对下限（原 0.06 会被 AEC 残余回声 0.065–0.07 误触发）
     barge_max_threshold: float = 0.25
     barge_echo_ratio: float = 1.6
-    barge_far_ratio: float = 1.45      # far 参考能量归一化门限
+    barge_far_ratio: float = 4.0       # far 参考能量归一化门限（AEC 残余回声经验 2-3×far）
     barge_min_speech_s: float = 0.40   # 300–500ms 持续语音才触发
     barge_gap_s: float = 0.20
     barge_warmup_s: float = 0.35
@@ -244,7 +244,7 @@ class OmniConfig:
             barge_echo_ratio=max(1.0, _float_env("KITCHEN_OMNI_BARGE_RATIO",
                                                  _num("barge_echo_ratio", 1.6, float))),
             barge_far_ratio=max(0.0, _float_env("KITCHEN_OMNI_BARGE_FAR_RATIO",
-                                                _num("barge_far_ratio", 1.45, float))),
+                                                _num("barge_far_ratio", 4.0, float))),
             barge_min_speech_s=max(0.05, _float_env("KITCHEN_OMNI_BARGE_MIN_SPEECH",
                                                     _num("barge_min_speech_s", 0.40, float))),
             barge_gap_s=max(0.02, _float_env("KITCHEN_OMNI_BARGE_GAP",
@@ -1786,7 +1786,8 @@ class RealtimeEngine:
 
     async def _deliver_initial_audio(self, prep_task: asyncio.Future,
                                      session: RealtimeSession,
-                                     recv_task: asyncio.Task) -> None:
+                                     recv_task: asyncio.Task,
+                                     player=None) -> None:
         """等 TTS 完成并把首问 PCM 送入实时会话；失败退回普通监听，不让用户卡死。"""
         timeout = max(1.0, float(getattr(self.config, "initial_tts_timeout_s", 45.0) or 45.0)) + 2.0
         deadline = time.monotonic() + timeout
@@ -1820,10 +1821,10 @@ class RealtimeEngine:
         if not pcm:
             self._emit_initial_fail("empty_audio")
             return
-        await self._send_initial_pcm(session, pcm, recv_task)
+        await self._send_initial_pcm(session, pcm, recv_task, player=player)
 
     async def _send_initial_pcm(self, session: RealtimeSession, pcm: bytes,
-                                recv_task: asyncio.Task) -> None:
+                                recv_task: asyncio.Task, player=None) -> None:
         try:
             units = initial_audio_units(pcm)
         except Exception as e:  # noqa: BLE001
@@ -1850,6 +1851,31 @@ class RealtimeEngine:
         silence = b"\x00" * MAX_AUDIO
         pace = _initial_input_pace_s()
         try:
+            if not session.is_local:
+                # 2026-12-26 真板实测：MAP session.created 后 1.5–8.4s 会自发一段
+                # 欢迎语；期间注入的首问会被当成“回答中 input”整段吞掉。先发
+                # force_listen 静音帧中断欢迎语并等服务端回到 listen，再走热身+首问。
+                self._drop_until_listen = True
+                if player is not None:
+                    try:
+                        player.interrupt()
+                    except Exception:
+                        pass
+                evt = self._barge_listen_evt
+                if evt is not None:
+                    evt.clear()
+                jpeg = self._latest_jpeg() or jpeg
+                async with self._send_lock:
+                    await self._send_input_locked(session, silence, jpeg, force_listen=True)
+                if evt is not None:
+                    wait_s = max(0.05, float(getattr(self.config, "barge_listen_wait_s", 0.45)))
+                    try:
+                        await asyncio.wait_for(evt.wait(), timeout=wait_s)
+                    except asyncio.TimeoutError:
+                        pass
+                self._drop_until_listen = False
+                if pace > 0:
+                    await asyncio.sleep(pace)
             if warmup:
                 # MAP 忽略 force_listen_count：先喂 3 个静音单元让服务端消耗完
                 # 强制 listen 热身，再送首问（否则首问 2-3 单元会被整段吞掉）。
@@ -1916,8 +1942,6 @@ class RealtimeEngine:
             self._await_false_check = False
             if vad is not None:
                 vad.reset_followup()
-            # 在停播前取快照：停播后 AudioIO 的 duck 窗口关闭，近端探针不再收到小块。
-            snapshot = ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5) if ring is not None else b""
             payload = {"reason": "voice"}
             payload.update(getattr(self, "_barge_debug", {}) or {})
             self._emit("interrupted", payload)
@@ -1935,10 +1959,10 @@ class RealtimeEngine:
             if jpeg is not None:
                 lock = self._send_lock
                 if lock is None:
-                    await self._send_barge_frames(session, units, snapshot, jpeg)
+                    await self._send_barge_frames(session, units, ring, onset, jpeg)
                 else:
                     async with lock:
-                        await self._send_barge_frames(session, units, snapshot, jpeg)
+                        await self._send_barge_frames(session, units, ring, onset, jpeg)
             self._emit("status", {"text": "已打断，正在听你说…"})
             # 服务端若迟迟不发 listen，2.5s 后自动恢复接收，避免永久丢弃新回答。
             gen = self._barge_gen
@@ -1989,7 +2013,7 @@ class RealtimeEngine:
         finally:
             self._barge_pending = False
 
-    async def _send_barge_frames(self, session, units, snapshot: bytes, jpeg: bytes) -> None:
+    async def _send_barge_frames(self, session, units, ring, onset, jpeg: bytes) -> None:
         self._barge_gen += 1
         while True:
             try:
@@ -2009,6 +2033,14 @@ class RealtimeEngine:
                 await asyncio.wait_for(evt.wait(), timeout=wait_s)
             except asyncio.TimeoutError:
                 pass
+        pause_s = 0.35
+        # 打断确认后再取完整话头：onset 只覆盖 0.4s 持续语音的中间点，
+        # FL/listen 等待期间用户还在说；等一小段把尾音收进快照再重放，
+        # 否则重放只有半句，服务端听不出新问题（真板 12-26 实测）。
+        if pause_s > 0:
+            await asyncio.sleep(pause_s)
+        snapshot = (ring.snapshot(onset, time.monotonic(), pre_roll_s=0.5)
+                    if ring is not None else b"")
         replay_units = pcm16_16k_units(snapshot)
         gap = max(0.0, float(getattr(self.config, "barge_replay_gap_s", 0.95)))
         for i, unit in enumerate(replay_units):
@@ -2108,7 +2140,7 @@ class RealtimeEngine:
                         threshold=float(getattr(self.config, "barge_threshold", 0.06)),
                         max_threshold=float(getattr(self.config, "barge_max_threshold", 0.25)),
                         echo_ratio=float(getattr(self.config, "barge_echo_ratio", 1.6)),
-                        far_ratio=float(getattr(self.config, "barge_far_ratio", 1.45)),
+                        far_ratio=float(getattr(self.config, "barge_far_ratio", 4.0)),
                         min_speech_s=float(getattr(self.config, "barge_min_speech_s", 0.40)),
                         gap_s=float(getattr(self.config, "barge_gap_s", 0.20)),
                         warmup_s=float(getattr(self.config, "barge_warmup_s", 0.35)),
@@ -2258,8 +2290,8 @@ class RealtimeEngine:
                 audio.start_mic()
                 sync_task = asyncio.create_task(self._far_clock_sync(audio))
                 if prep_task is not None:
-                    await self._wait_initial_output_settle(player)
-                    await self._deliver_initial_audio(prep_task, session, recv_task)
+                    await self._deliver_initial_audio(prep_task, session, recv_task,
+                                                      player=player)
                     # 初始化期间麦克风已经开着，队列里的旧音频不能当新 turn 发出去。
                     while True:
                         try:
