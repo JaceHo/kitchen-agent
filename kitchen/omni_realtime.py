@@ -1224,6 +1224,7 @@ def _install_near_probe(audio, on_live) -> bool:
     aec = getattr(audio, "_aec", None)
     cancel = getattr(aec, "cancel", None) if aec is not None else None
     if callable(cancel):
+        _err_once = [False]
         def _wrapped_cancel(data):
             out = cancel(data)
             try:
@@ -1231,8 +1232,13 @@ def _install_near_probe(audio, on_live) -> bool:
                     on_live(bytes(out), bytes(out), False, bytes(data))
                 except TypeError:
                     on_live(bytes(out), bytes(out), False)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001
+                if not _err_once[0]:
+                    _err_once[0] = True
+                    import traceback
+                    print("[barge] near probe error: " + repr(e),
+                          file=sys.stderr, flush=True)
+                    traceback.print_exc()
             return out
         try:
             aec.cancel = _wrapped_cancel
