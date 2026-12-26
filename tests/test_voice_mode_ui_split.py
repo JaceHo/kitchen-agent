@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""语音模式 UI（三模式合流版）：顶栏保持主界面布局、语音按钮高亮带 ON；
+"""语音模式 UI（三模式合流版）：顶栏保持主界面布局、语音按钮仅高亮（无角标）；
 右侧上下显示「你问」（用户）与「灶灵回答」（AI），并保留上一轮问答。"""
 from __future__ import annotations
 
@@ -31,11 +31,12 @@ def test_voice_mode_keeps_main_topbar_and_shows_user_ai_up_down():
     ui.omni_reply = "先炒蛋更容易定型。"
     ui.render()
     texts = [t[2] for t in ui._canvas.texts]
-    # 顶栏不变：沿用主界面标题与按钮（巡检/烹饪/语音/退出），只给语音按钮加 ON
+    # 顶栏不变：沿用主界面标题与按钮（巡检/烹饪/语音/退出），语音按钮只高亮不加 ON 角标
     assert brand.BRAND_NAME in texts
-    for label in ("巡检", "烹饪", "语音", "退出", "ON",
+    for label in ("巡检", "烹饪", "语音", "退出",
                   "语音模式", "你问", "灶灵回答"):
         assert label in texts, label
+    assert "ON" not in texts
     # 语音按钮高亮 + 右侧上下分栏同时显示用户问题与 AI 回答
     assert any(x == vx and y == vy and w == vw and h == vh and c == board_ui.ACCENT
                for (x, y, w, h, c) in ui._canvas.rects)

@@ -487,6 +487,10 @@ def _run(args) -> int:
                 })
             if voice_input is not None:
                 upload_kwargs["listen_fn"] = voice_input.listen
+                # 语音模式（Omni）期间常驻监听暂停；把 Omni 麦克风整句交给本地 ASR，
+                # 识别结果上屏到右侧「你问」（失败自动静默，不影响实时问答）。
+                if hasattr(voice_input, "transcribe"):
+                    upload_kwargs["omni_user_asr_fn"] = voice_input.transcribe
                 if not exit_event.is_set():
                     # 板端后台预热中也可先启动监听：_watch_loop 在模型就绪前只等不跑 ASR，
                     # 就绪后自动开始识别；本地/dev 预热已完成，行为不变。

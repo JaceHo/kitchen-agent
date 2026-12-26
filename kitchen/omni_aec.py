@@ -20,7 +20,9 @@
    欠载 300–700ms（真板 2026-12-23 定位）。改为每 4 帧用 `np.sort` 计算同一
    分位数（在线滑窗 48 帧，更新粒度 64ms，对缓慢音量变化无感），单帧耗时
    降到 ~2ms；仍保持同一条带能量抑制逻辑。
-环境变量 `KITCHEN_OMNI_AEC_FIX=0` 可关闭以便回退/对比。
+环境变量 `KITCHEN_OMNI_AEC_FIX=0` 可关闭以便回退/对比；
+`KITCHEN_OMNI_AEC_FIXED_DELAY_MS` 默认 160（低延迟 aplay 实测声学延迟），
+显式设为 0 可回退到动态锁定。
 """
 from __future__ import annotations
 
@@ -153,7 +155,7 @@ def aec_fix_enabled() -> bool:
 
 
 def patch_subband_source(source: str) -> str | None:
-    """最小修补 far 取样窗 + resync 时钟上限；版本不符返回 None。"""
+    """修补 far 取样窗 + resync 时钟上限 + 固定声学延迟（默认 160ms）；版本不符返回 None。"""
     if _OLD_TIP_LINE in source:
         source = source.replace(_OLD_TIP_LINE, _NEW_TIP_LINE, 1)
     elif _NEW_TIP_LINE not in source:
@@ -168,7 +170,7 @@ def patch_subband_source(source: str) -> str | None:
     if fixed_anchor in source and "KITCHEN_OMNI_AEC_FIXED_DELAY_MS" not in source:
         source = source.replace(fixed_anchor, """        self._jump = []                              # 锁定后大跳变投票缓存
         import os as _os
-        _fixed_ms = float(_os.environ.get("KITCHEN_OMNI_AEC_FIXED_DELAY_MS", "0") or 0)
+        _fixed_ms = float(_os.environ.get("KITCHEN_OMNI_AEC_FIXED_DELAY_MS", "160") or 0)
         self._fixed_delay_samples = int(round(sr * _fixed_ms / 1000.0)) if _fixed_ms > 0 else 0
         if self._fixed_delay_samples > 0:
             self._locked = True

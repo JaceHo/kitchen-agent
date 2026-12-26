@@ -296,3 +296,34 @@ def test_first_use_guide_shows_once_and_dismisses_without_clicking_through(tmp_p
     after = sum(1 for e in _events(tmp_path)
                 if e["event"] == "first_use_guide_shown")
     assert after == before == 1
+
+
+def test_voice_mode_described_as_contextual_free_qa():
+    """语音模式与巡检/烹饪并列，描述统一为「带上下文的 AI 自由问答」。"""
+    from kitchen import brand, omni_realtime
+
+    assert brand.SKILL_VOICE_NAME == "语音模式"
+    assert brand.SKILL_VOICE_DESC == "带上下文的 AI 自由问答"
+    assert "语音模式（带上下文的 AI 自由问答）" in brand.BRAND_DESC_ZH
+    assert "带上下文的 AI 自由问答" in brand.BRAND_PITCH
+
+    prompt = omni_realtime.build_system_prompt({
+        "voice_mode": True, "return_page": "recipe", "page": "recipe"})
+    assert "语音模式（带上下文的 AI 自由问答）" in prompt
+    assert "任何问题" in prompt and "上下文" in prompt
+    assert "临时" not in prompt and "只回答厨房" not in prompt
+    assert "当前处于语音模式（带上下文的 AI 自由问答）" in prompt
+
+    ui, _ = _make_ui()
+    ui.omni_state = "active"
+    ui.omni_status = "正在听你说…"
+    ui.render()
+    texts = [t[2] for t in ui._disp.last.texts]
+    assert any("自由问答" in t for t in texts), texts
+    assert not any("问灶灵" in t or "边做边问" in t for t in texts)
+
+    ui2, _ = _make_ui()
+    ui2.first_use_visible = True
+    ui2.render()
+    guide_texts = [t[2] for t in ui2._disp.last.texts]
+    assert any("带上下文的 AI 自由问答" in t for t in guide_texts), guide_texts

@@ -9,7 +9,7 @@
 |---|---|---|
 | P1 进程内实时会话（主路径） | `kitchen/omni_realtime.py` | 复用预装官方协议与 `device.o5_vendor.audio_io.AudioIO`；画面复用 `RealtimeCamera.latest_jpeg()`，不二次开相机 |
 | P0 官方应用交接（已关闭） | `OmniMode` + `switch_app` | 2026-12-24 起 qa/prod `handoff_app: ""`：预装 `map_omni_cam2` 硬编码 4.5 已 404；失败留在灶灵 UI，自动升级(voice_auto)禁止交接 |
-| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-26 起为三模式之「语音模式」：顶栏常驻「语音」直进（可同时直切巡检/烹饪），也可说「问AI / 小灵…」进入；主屏左侧保持实时画面，右栏实时助手（你问 / 灶灵回答 / 提示 / 记忆）；一键返回或空闲约 25s 自动回进入前模式；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭；详见 `docs/THREE-MODES.md` |
+| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-26 起为三模式之「语音模式」：顶栏常驻「语音」直进（可同时直切巡检/烹饪），也可说「问AI / 小灵…」进入；主屏左侧保持实时画面，右栏带上下文的 AI 自由问答（你问 / 灶灵回答 / 提示 / 记忆）；一键返回或空闲约 25s 自动回进入前模式；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭；详见 `docs/THREE-MODES.md` |
 | 配置 | `env/qa.yaml` / `env/prod.yaml` 的 `omni:` 段 | 模型、URL、交接 app、AEC/ducking、超时均可配 |
 
 ### P1 会话流程
