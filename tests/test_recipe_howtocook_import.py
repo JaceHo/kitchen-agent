@@ -1,7 +1,7 @@
 """HowToCook 主更新源导入后的数据契约（2026-12-26）。
 
 锁定三件事：
-1. 32 道已升级菜谱带统一、可追溯的 HowToCook 来源字段（Unlicense）；
+1. 40 道已升级菜谱带统一、可追溯的 HowToCook 来源字段（Unlicense）；
 2. 其余无来源菜谱诚实标 legacy-unknown，不再有空的来源标签；
 3. 升级后的步骤满足板端 2.4" 窄栏可读上限，并保留至少一处用量与时间/火候。
 """
@@ -31,7 +31,7 @@ def test_every_recipe_has_explicit_source_tag():
 
 def test_howtocook_upgrades_have_traceable_unlicense_source():
     upgraded = [r for r in RECIPES if r.get("_src") == "howtocook"]
-    assert len(upgraded) == 32
+    assert len(upgraded) == 40
     for r in upgraded:
         assert r["source"].startswith(
             "https://github.com/Anduin2017/HowToCook/blob/master/dishes/"
@@ -57,6 +57,14 @@ def test_alias_and_ingredient_patch_semantics():
     assert by_name["炒馍花"]["source_title"] == "炒馍"
     assert by_name["香葱煎豆腐"]["source_title"] == "葱煎豆腐"
     assert by_name["红烧肉"]["source_title"] == "湖南家常红烧肉"
+    assert by_name["土豆炖牛肉"]["source_title"] == "西红柿土豆炖牛肉"
+    assert by_name["肉末四季豆"]["source_title"] == "榄菜肉末四季豆"
+    assert by_name["西红柿炖牛腩"]["source_title"] == "西红柿牛腩"
+    assert by_name["蒜薹炒肉"]["source_title"] == "蒜苔炒肉末"
+    assert by_name["咖喱鸡肉饭"]["source_title"] == "日式咖喱饭"
+    assert by_name["西红柿鸡蛋面"]["source_title"] == "西红柿鸡蛋挂面"
+    assert by_name["韭菜炒鸡蛋"]["source_title"] == "韭菜炒蛋"
+    assert by_name["肉末蒸蛋"]["source_title"] == "肉饼炖蛋"
     # HowToCook 明确使用且池内存在的食材，同步进 needs/extra_needs
     assert "五花肉" in by_name["手撕包菜"]["needs"]
     assert "蒜苗" in by_name["手撕包菜"]["extra_needs"]
@@ -66,11 +74,25 @@ def test_alias_and_ingredient_patch_semantics():
     assert "洋葱" in by_name["白灼虾"]["needs"]
     assert "胡萝卜" in by_name["鱼香肉丝"]["needs"]
     assert "胡萝卜" in by_name["玉米排骨汤"]["needs"]
+    # 第二批：needs 对齐 HowToCook 主料，替换掉的食材不能继续留在 needs
+    assert {"西红柿", "洋葱"} <= set(by_name["土豆炖牛肉"]["needs"])
+    assert "五花肉" in by_name["蒜薹炒肉"]["needs"]
+    assert "猪里脊" not in by_name["蒜薹炒肉"]["needs"]
+    assert "四季豆" in by_name["肉末四季豆"]["extra_needs"]
+    # 修复旧菜谱「肉末四季豆步骤全是芽菜/五花肉、没有四季豆」的错配
+    assert any("四季豆" in s for s in by_name["肉末四季豆"]["steps"])
+    assert by_name["肉末四季豆"]["mins"] == 30
+    assert "青椒" in by_name["西红柿鸡蛋面"]["needs"]
+    # 上游口语/废话不进入板端 TTS 步骤
+    assert "百度一下" not in " ".join(by_name["西红柿鸡蛋面"]["steps"])
+    assert "网图" not in " ".join(by_name["西红柿鸡蛋面"]["steps"])
+    assert "猪肉末" in by_name["肉末蒸蛋"]["needs"]
+    assert "鸡蛋" in by_name["肉末蒸蛋"]["needs"]
 
 
 def test_legacy_unknown_recipes_do_not_fake_a_source_url():
     legacy = [r for r in RECIPES if r.get("_src") == "legacy-unknown"]
-    assert len(legacy) == 24
+    assert len(legacy) == 17
     for r in legacy:
         assert not r.get("source"), f"{r['name']} 不应伪造 source"
         assert not check(r), (r["name"], check(r))

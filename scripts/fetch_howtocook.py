@@ -75,6 +75,15 @@ SOURCES: dict[str, tuple[str, str]] = {
     "香葱煎豆腐": ("葱煎豆腐", "dishes/vegetable_dish/葱煎豆腐.md"),
     "鱼香肉丝": ("鱼香肉丝", "dishes/meat_dish/鱼香肉丝.md"),
     "麻婆豆腐": ("麻婆豆腐", "dishes/meat_dish/麻婆豆腐/麻婆豆腐.md"),
+    # 第二批：近似名安全别名（needs 可由 HowToCook 精确覆盖，见 INGREDIENT_PATCHES）
+    "土豆炖牛肉": ("西红柿土豆炖牛肉", "dishes/meat_dish/西红柿土豆炖牛肉/西红柿土豆炖牛肉.md"),
+    "肉末四季豆": ("榄菜肉末四季豆", "dishes/vegetable_dish/榄菜肉末四季豆/榄菜肉末四季豆.md"),
+    "西红柿炖牛腩": ("西红柿牛腩", "dishes/meat_dish/西红柿牛腩/西红柿牛腩.md"),
+    "蒜薹炒肉": ("蒜苔炒肉末", "dishes/meat_dish/蒜苔炒肉末.md"),
+    "咖喱鸡肉饭": ("日式咖喱饭", "dishes/staple/日式咖喱饭/日式咖喱饭.md"),
+    "西红柿鸡蛋面": ("西红柿鸡蛋挂面", "dishes/staple/西红柿鸡蛋挂面/西红柿鸡蛋挂面.md"),
+    "韭菜炒鸡蛋": ("韭菜炒蛋", "dishes/vegetable_dish/韭菜炒蛋/韭菜炒蛋.md"),
+    "肉末蒸蛋": ("肉饼炖蛋", "dishes/meat_dish/肉饼炖蛋.md"),
 }
 
 # 明确不升级为 HowToCook 的菜：HowToCook 同名版本缺少本库 needs 里的食材，
@@ -89,6 +98,10 @@ SKIPPED_EXACT = {
 # 针对上游文本里 TTS 容易读错的公式/口语做极小、可审计的替换。
 TEXT_FIXES: dict[str, list[tuple[str, str]]] = {
     "红烧茄子": [("（面粉÷20）克的盐", "盐（约为面粉量的二十分之一）")],
+    "西红柿鸡蛋面": [
+        ("，如果不太会切建议先百度一下~", ""),
+        ("：鸡蛋没有拍照用网图来代替吧", ""),
+    ],
 }
 
 # HowToCook 版本中明确使用、且落在灶灵食材池内的新增食材，同步补进 needs/extra_needs，
@@ -100,7 +113,14 @@ INGREDIENT_PATCHES: dict[str, dict[str, list[str]]] = {
     "上汤娃娃菜": {"needs": ["金针菇"]},
     "白灼虾": {"needs": ["洋葱"]},
     "玉米排骨汤": {"needs": ["胡萝卜"]},
+    # 第二批别名替换：needs 对齐 HowToCook 实际主料
+    "土豆炖牛肉": {"needs": ["西红柿", "洋葱"]},
+    "蒜薹炒肉": {"needs": ["五花肉"], "drop_needs": ["猪里脊"]},
+    "西红柿鸡蛋面": {"needs": ["青椒"]},
 }
+
+# HowToCook 描述用中文数字写总耗时（如“三十分钟”），_parse_mins 读不到时手工锁定。
+MINS_OVERRIDE: dict[str, int] = {"肉末四季豆": 30}
 
 # 旧菜谱里已有的计时点，按新步骤重新落位（不沿用旧 at，避免播报错步）。
 # 板端 2.4" 实时窄栏在 0.68 档最多约 13 字/行 × 7 行（≈91 字）；对上游合并后仍超过
@@ -429,16 +449,21 @@ def _optimize_recipe(recipe: dict, md_text: str, src_title: str, path: str) -> d
     out["steps"] = steps
     patch = INGREDIENT_PATCHES.get(recipe["name"], {})
     for field in ("needs", "extra_needs"):
-        if field in patch:
+        if field in patch or f"drop_{field}" in patch:
             vals = list(out.get(field) or [])
-            for ing in patch[field]:
+            drops = set(patch.get(f"drop_{field}", []))
+            vals = [x for x in vals if x not in drops]
+            for ing in patch.get(field, []):
                 if ing not in vals:
                     vals.append(ing)
-            out[field] = vals
+            if vals:
+                out[field] = vals
+            else:
+                out.pop(field, None)
     err = check(out)
     if err:
         raise ValueError(f"check failed for {recipe['name']} ({src_title}): {err}")
-    out["mins"] = _parse_mins(description, int(recipe.get("mins", 15)))
+    out["mins"] = MINS_OVERRIDE.get(recipe["name"], _parse_mins(description, int(recipe.get("mins", 15))))
     out["timers"] = build_timers(steps, TIMERS_OVERRIDE.get(recipe["name"]))
     out["source"] = _source_url(path)
     out["_src"] = "howtocook"
