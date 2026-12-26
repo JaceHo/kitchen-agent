@@ -197,7 +197,7 @@ def test_voice_button_keeps_original_secondary_position_and_light_style():
     rects2 = ui.button_rects()
     assert rects2["voice_btn"] == (w - 472, 4, 112, 44)
     assert rects2["tab_audit"] == (w - 216, 4, 54, 44)
-    # 语音模式激活：按钮保持原位，仅高亮 + ON 指示
+    # 语音模式激活：按钮保持原位，仅高亮、不带 ON 角标
     ui.omni_state = "active"
     ui.omni_status = "正在听你说…"
     rects3 = ui.button_rects()
@@ -206,4 +206,4 @@ def test_voice_button_keeps_original_secondary_position_and_light_style():
     ui.render()
     assert any(r[:4] == (w - 472, 4, 112, 44)
                and r[4] == board_ui.ACCENT for r in ui._canvas.rects)
-    assert any(t[2] == "ON" for t in ui._canvas.texts)
+    assert not any(t[2] == "ON" for t in ui._canvas.texts)
