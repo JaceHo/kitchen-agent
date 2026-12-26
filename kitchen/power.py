@@ -26,6 +26,21 @@ class IdlePowerPolicy:
         self.blocked_reason = ""
         self.state = "active"
 
+    def reconfigure(self, *, dim_after: float = 0.0,
+                    sleep_after: float = 0.0) -> str:
+        """管理台热更新省电参数：更新阈值和 enabled，不丢当前空闲计时。
+
+        返回状态变化（下一次 evaluate 会用新阈值决定 active/dim/sleep）；状态
+        切换本身仍走 evaluate/_set_power，避免这里直接改背光绕过硬件回调。
+        """
+        self.dim_after = max(0.0, float(dim_after or 0.0))
+        self.sleep_after = max(0.0, float(sleep_after or 0.0))
+        if self.sleep_after <= 0:
+            # 与板端入口 guard 一致：熄屏关闭时降亮也关闭
+            self.dim_after = 0.0
+        self.enabled = self.dim_after > 0 or self.sleep_after > 0
+        return ""
+
     def note_activity(self, now: float | None = None, reason: str = "") -> None:
         self.last_activity = time.time() if now is None else float(now)
         self.last_reason = str(reason or "")

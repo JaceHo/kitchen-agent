@@ -48,6 +48,7 @@ from kitchen import feedback as feedback_mod  # noqa: E402
 from kitchen import household_presets as presets_mod  # noqa: E402
 from kitchen import pantry_store  # noqa: E402
 from kitchen import state as state_mod  # noqa: E402
+from kitchen import voice_profiles as voice_profiles_mod  # noqa: E402
 from kitchen.user_text import (friendly_patrol_detail,  # noqa: E402
                                friendly_patrol_summary, friendly_status,
                                looks_technical)
@@ -1631,6 +1632,14 @@ class ConsoleApp:
             self.simulator._sync_preset()
             return res
 
+    def save_hardware_settings(self, payload: dict) -> dict:
+        """管理台「硬件状态与参数」保存：安全阈值 / 闲时省电 / 音色。"""
+        with self._lock:
+            res = presets_mod.save_hardware_settings(
+                self.data_dir, payload or {}, now=_now(self.now_fn))
+            self.simulator._sync_preset()
+            return dict(res, report=self.notify_payload())
+
     def recipe_detail(self, name: str) -> dict | None:
         """单道菜谱完整做法（供管理台点击卡片查看详情）。"""
         target = str(name or "").strip()
@@ -1795,23 +1804,42 @@ class ConsoleApp:
                 if isinstance(ev, dict) and ev.get("trigger") and ev.get("preview_ms") is not None:
                     wake_ms[str(ev["trigger"])] = ev["preview_ms"]
         active = presets_mod.load_active(self.data_dir) or {}
-        limits = state_mod.runtime_limits()
+        cfg = presets_mod.runtime_settings(self.data_dir)
+        s_cfg = cfg["safety"]
+        if active.get("custom"):
+            base = active.get("base_label") or "默认参数"
+            source = f"自定义（基于 {base}）"
+        else:
+            source = str(active.get("label") or "默认阈值")
+        defaults = presets_mod.default_hardware_settings()
+        voice_options = voice_profiles_mod.voice_options()
         return {
             "channel": channel or None,
             "channels": channels,
             "device": device,
             "wake_preview": wake_ms,
-            "voice": active.get("voice") or {
-                "patrol": {"label": "沉稳男声"}, "recipe": {"label": "亲切女声"},
+            "voice": cfg["voice"],
+            "voice_options": voice_options,
+            "voice_examples": {
+                mode: next(
+                    (str(o.get("example_text") or "")
+                     for o in voice_options.get(mode, [])
+                     if o.get("id") == (cfg["voice"].get(mode) or {}).get("id")),
+                    "")
+                for mode in ("patrol", "recipe")
             },
             "safety": {
-                "stove_hot_threshold": limits["STOVE_HOT_THRESHOLD"],
-                "person_grace_sec": limits["PERSON_GRACE_SEC"],
-                "away_return_grace_sec": limits["AWAY_RETURN_GRACE_SEC"],
-                "ack_sec": limits["ACK_SEC"],
-                "source": active.get("label") or "默认阈值",
+                "stove_hot_threshold": s_cfg["stove_hot_threshold"],
+                "person_grace_sec": s_cfg["person_grace_sec"],
+                "away_return_grace_sec": s_cfg["away_return_grace_sec"],
+                "ack_sec": s_cfg["ack_sec"],
+                "source": source,
             },
-            "power": active.get("power") or {"idle_dim_sec": 30.0, "idle_sleep_sec": 90.0},
+            "power": dict(cfg["power"]),
+            "defaults": defaults,
+            "custom": bool(active.get("custom")),
+            "hot_reload": True,
+            "hot_reload_note": "保存后板端 App 约 1–2 秒自动热更新安全阈值/省电；音色下次播报即生效，无需重启。",
             "feedback_spec": feedback_mod.spec_rows(),
             "feedback_note": "声光电屏规范由板端主进程执行并写入 audit_log 的 feedback 元数据；页面只展示规范与设备状态。",
         }
@@ -2287,6 +2315,17 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
   .top-actions{width:100%;justify-content:space-between}
   .cap-hero .row.spread{align-items:flex-start}
 }
+.hw-edit{margin-top:10px;display:flex;flex-direction:column;gap:12px}
+.hw-block{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:rgba(7,28,27,.35)}
+.hw-blockhead{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:4px}
+.hw-hint{font-size:11.5px;color:var(--muted);line-height:1.6;margin:0 0 8px}
+.hw-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px}
+@media (max-width:560px){.hw-grid{grid-template-columns:1fr}}
+.hw-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text);min-width:0}
+.hw-field small{font-size:10.5px;color:var(--muted);line-height:1.45}
+.hw-field input[type=number],.hw-field select{width:100%;box-sizing:border-box;background:rgba(7,28,27,.65);border:1px solid var(--line2);border-radius:9px;color:var(--text);padding:8px 10px;font-size:13px;outline:none}
+.hw-field input[type=number]:focus,.hw-field select:focus{border-color:var(--orange)}
+.hw-example{font-style:normal;font-size:11.5px;color:var(--orange2);background:rgba(242,154,74,.08);border-left:2px solid var(--orange);padding:5px 8px;border-radius:0 7px 7px 0;line-height:1.5}
 </style>
 </head>
 <body>
@@ -2458,9 +2497,42 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
         <div class="notice">密钥只从环境变量读取（FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_OPEN_ID 或旧的 WX_* 凭据），管理台不回显明文；未配置的通道如实标灰，不冒充已接通。</div>
       </div>
       <div class="card">
-        <h2 class="sec" style="margin-top:0">硬件状态与参数</h2>
+        <h2 class="sec" style="margin-top:0">硬件状态与参数 <small>状态只读 · 参数可调</small></h2>
         <div id="hardwareInfo"></div>
-        <div class="notice" id="notifyVoice"></div>
+        <div class="hw-edit" id="hardwareEditor">
+          <div class="hw-block">
+            <div class="hw-blockhead"><b>安全阈值</b><span class="chip muted" id="hwSource">—</span></div>
+            <p class="hw-hint">默认示例：灶热 0.5 · 在家 60 秒 · 离开厨房 30 秒 · 确认 90 秒。数值越小越敏感；演示场景可用 0.5 / 30 / 15 / 90 更快看到升级链。</p>
+            <div class="hw-grid">
+              <label class="hw-field"><span>灶热阈值</span><input type="number" id="hwStoveHot" min="0.05" max="1" step="0.05" inputmode="decimal"><small>0.05–1.0，默认 0.5；越低越早判「灶还热」</small></label>
+              <label class="hw-field"><span>在家宽限（秒）</span><input type="number" id="hwPersonGrace" min="5" max="600" step="5" inputmode="numeric"><small>5–600，默认 60；人在家但暂离灶台的宽限</small></label>
+              <label class="hw-field"><span>离开厨房宽限（秒）</span><input type="number" id="hwAwayGrace" min="5" max="600" step="5" inputmode="numeric"><small>5–600，默认 30；演示常用 15</small></label>
+              <label class="hw-field"><span>确认时长（秒）</span><input type="number" id="hwAck" min="15" max="600" step="5" inputmode="numeric"><small>15–600，默认 90；「我在这里」后静默多久</small></label>
+            </div>
+          </div>
+          <div class="hw-block">
+            <div class="hw-blockhead"><b>闲时省电</b><span class="chip muted" id="hwPowerNow">—</span></div>
+            <p class="hw-hint">默认示例：降亮 30 秒 · 熄屏 90 秒；演示常用 15 / 45 秒。熄屏填 0 = 关闭闲时省电（降亮一并关闭）；仅安全巡检正常且无未确认告警时才休眠。</p>
+            <div class="hw-grid">
+              <label class="hw-field"><span>降亮（秒）</span><input type="number" id="hwIdleDim" min="0" max="600" step="5" inputmode="numeric"><small>0–600，默认 30；不能晚于熄屏</small></label>
+              <label class="hw-field"><span>熄屏（秒）</span><input type="number" id="hwIdleSleep" min="0" max="1800" step="5" inputmode="numeric"><small>0–1800，默认 90；0 = 关闭省电休眠</small></label>
+            </div>
+          </div>
+          <div class="hw-block">
+            <div class="hw-blockhead"><b>音色</b><span class="chip muted" id="hwVoiceNow">—</span></div>
+            <p class="hw-hint">默认：巡检/告警用沉稳男声，做菜/菜谱用亲切女声；下面每种音色都带默认使用示例句，可直接换选，保存后下一次播报生效。</p>
+            <div class="hw-grid">
+              <label class="hw-field"><span>巡检 / 告警音色（默认：沉稳男声）</span><select id="hwVoicePatrol" onchange="updateVoiceHint()"></select><small id="hwVoicePatrolDesc"></small><em class="hw-example" id="hwVoicePatrolEg"></em></label>
+              <label class="hw-field"><span>菜谱 / 做菜音色（默认：亲切女声）</span><select id="hwVoiceRecipe" onchange="updateVoiceHint()"></select><small id="hwVoiceRecipeDesc"></small><em class="hw-example" id="hwVoiceRecipeEg"></em></label>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:2px">
+            <button type="button" class="btn primary" id="btnHwSave" onclick="saveHardwareSettings()">保存并生效</button>
+            <button type="button" class="btn ghost" id="btnHwDefaults" onclick="fillHardwareDefaults()">填入默认示例</button>
+            <span class="chip muted" id="hwSaveState">保存后板端约 1–2 秒自动生效</span>
+          </div>
+          <div class="notice" id="notifyVoice"></div>
+        </div>
       </div>
     </div>
     <h2 class="sec">声 · 光 · 电 · 屏 反馈规范 <small>统一编码，触发写入 audit_log</small></h2>
@@ -3261,45 +3333,122 @@ async function removePantryItem(name){
   const inp = document.getElementById('pantryInput'); if(inp) inp.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); addPantryFromInput(); } });
 })();
 
-async function loadNotify(){
+function renderNotify(n){
+  S.notify = n;
+  const labelOf = id => ({feishu:'飞书机器人', serverchan:'Server酱', wxpusher:'WxPusher', wecom:'企业微信', hardware:'屏幕+语音+补光灯'}[id] || id || '');
+  document.getElementById('notifyChannel').textContent = n.channel ? '当前通道：' + labelOf(n.channel) + '（默认）' : '当前未配置通道';
+  document.getElementById('notifyChannels').innerHTML = (n.channels || []).map(c =>
+    '<div class="row spread" style="padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:rgba(7,28,27,.4)">' +
+    '<div><b>' + esc(c.label) + '</b>' + (c.default ? ' <span class="chip amber">默认</span>' : '') +
+    '<div style="font-size:11.5px;color:var(--muted)">' + esc(c.detail) + '</div></div>' +
+    '<span class="chip ' + (c.ready ? 'teal' : 'muted') + '">' + (c.ready ? '已就绪' : '未配置/预留') + '</span></div>'
+  ).join('');
+  const activeCh = (n.channels || []).find(c => c.id === n.channel);
+  const testBtn = document.getElementById('btnNotifyTest');
+  if(testBtn){
+    testBtn.disabled = !(activeCh && activeCh.ready);
+    testBtn.textContent = activeCh && activeCh.id === 'feishu' ? '发送飞书测试' : '发送通知测试';
+  }
+  const testState = document.getElementById('notifyTestState');
+  if(testState) testState.textContent = activeCh
+    ? (activeCh.ready ? '默认通道：' + activeCh.label + ' · 已就绪' : activeCh.label + ' 未配置，无法测试')
+    : '当前未配置通知通道';
+  const st = n.device || {}, wake = n.wake_preview || {}, safe = n.safety || {}, pw = n.power || {};
+  const wakeTxt = Object.keys(wake).length ? Object.entries(wake).map(([k,v]) => k + ' ' + v + 'ms').join(' · ') : '见板端测试数据';
+  document.getElementById('hardwareInfo').innerHTML =
+    '<dl class="kv"><dt>设备状态</dt><dd>' + esc(st.label || '未知') + '</dd>' +
+    '<dt>实时心跳</dt><dd>' + esc(st.heartbeat_time && st.heartbeat_time !== '-' ? st.heartbeat_time + (st.heartbeat_age_sec != null ? '（' + Math.round(st.heartbeat_age_sec) + ' 秒前）' : '') : '尚无实时心跳') + (st.heartbeat_source ? ' · ' + esc(st.heartbeat_source) : '') + '</dd>' +
+    '<dt>最近上电事件</dt><dd>' + esc(st.time && st.time !== '-' ? st.time : '无') + '</dd>' +
+    '<dt>背光</dt><dd>' + esc(st.backlight == null ? '—' : st.backlight) + '</dd>' +
+    '<dt>唤醒预览</dt><dd>' + esc(wakeTxt) + '</dd>' +
+    '<dt>安全阈值</dt><dd>灶热 ' + esc(safe.stove_hot_threshold) + ' · 在家 ' + esc(safe.person_grace_sec) + 's · 离开厨房 ' + esc(safe.away_return_grace_sec) + 's · 确认 ' + esc(safe.ack_sec) + 's（' + esc(safe.source || '默认阈值') + '）</dd>' +
+    '<dt>闲时省电</dt><dd>降亮 ' + esc(pw.idle_dim_sec) + 's · 熄屏 ' + esc(pw.idle_sleep_sec) + 's</dd></dl>';
+  const setVal = (id, v) => { const el = document.getElementById(id); if(el) el.value = (v == null ? '' : v); };
+  setVal('hwStoveHot', safe.stove_hot_threshold);
+  setVal('hwPersonGrace', safe.person_grace_sec);
+  setVal('hwAwayGrace', safe.away_return_grace_sec);
+  setVal('hwAck', safe.ack_sec);
+  setVal('hwIdleDim', pw.idle_dim_sec);
+  setVal('hwIdleSleep', pw.idle_sleep_sec);
+  const srcEl = document.getElementById('hwSource'); if(srcEl) srcEl.textContent = safe.source || '默认阈值';
+  const pwNow = document.getElementById('hwPowerNow'); if(pwNow) pwNow.textContent = '当前 ' + esc(pw.idle_dim_sec) + ' / ' + esc(pw.idle_sleep_sec) + ' 秒';
+  const opts = n.voice_options || {}, voice = n.voice || {};
+  const fillVoice = (mode, selId) => {
+    const el = document.getElementById(selId); if(!el) return;
+    const list = opts[mode] || [];
+    const cur = (voice[mode] && voice[mode].id) || '';
+    el.innerHTML = list.map(o => '<option value="' + esc(o.id) + '">' + esc(o.label) + '</option>').join('');
+    const want = (list.some(o => o.id === cur) ? cur : ((list[0] && list[0].id) || ''));
+    if(want) el.value = want;
+  };
+  fillVoice('patrol', 'hwVoicePatrol');
+  fillVoice('recipe', 'hwVoiceRecipe');
+  updateVoiceHint();
+  const s = document.getElementById('hwSaveState');
+  if(s && !s.textContent) s.textContent = '保存后板端约 1–2 秒自动生效';
+  const vNow = document.getElementById('hwVoiceNow');
+  if(vNow) vNow.textContent = '当前 巡检 ' + esc((voice.patrol && voice.patrol.label) || '沉稳男声') + ' / 菜谱 ' + esc((voice.recipe && voice.recipe.label) || '亲切女声');
+  document.getElementById('notifyVoice').textContent = '当前音色：巡检 ' + ((voice.patrol && voice.patrol.label) || '沉稳男声') + ' / 菜谱 ' + ((voice.recipe && voice.recipe.label) || '亲切女声') + (n.hot_reload_note ? ' · ' + n.hot_reload_note : '');
+  document.querySelector('#feedbackTable tbody').innerHTML = (n.feedback_spec || []).map(r =>
+    '<tr><td><b>' + esc(r.label) + '</b><br><span style="color:var(--muted)">' + esc(r.key) + '</span></td>' +
+    '<td>' + esc(r.light) + '</td><td><span class="chip" style="background:' + esc(r.screen) + '22;border-color:' + esc(r.screen) + '">' + esc(r.screen) + ' · ' + esc(r.screen_ms) + 'ms</span></td>' +
+    '<td>' + esc(r.sound) + '</td><td>' + esc(r.voice) + '</td></tr>'
+  ).join('');
+  document.getElementById('feedbackNote').textContent = n.feedback_note || '';
+}
+function updateVoiceHint(){
+  const n = S.notify || {}, opts = n.voice_options || {};
+  const hint = (mode, selId, descId, egId) => {
+    const el = document.getElementById(selId); if(!el) return;
+    const opt = (opts[mode] || []).find(o => o.id === el.value) || ((opts[mode] || [])[0] || {});
+    const desc = document.getElementById(descId);
+    if(desc) desc.textContent = opt.description || '默认 ' + (opt.label || '');
+    const eg = document.getElementById(egId);
+    if(eg) eg.textContent = '示例：' + (opt.example_text || '');
+  };
+  hint('patrol', 'hwVoicePatrol', 'hwVoicePatrolDesc', 'hwVoicePatrolEg');
+  hint('recipe', 'hwVoiceRecipe', 'hwVoiceRecipeDesc', 'hwVoiceRecipeEg');
+}
+function fillHardwareDefaults(){
+  const n = S.notify || {}, d = n.defaults || {}, safe = d.safety || {}, pw = d.power || {}, v = d.voice || {};
+  const setVal = (id, val) => { const el = document.getElementById(id); if(el) el.value = (val == null ? '' : val); };
+  setVal('hwStoveHot', safe.stove_hot_threshold);
+  setVal('hwPersonGrace', safe.person_grace_sec);
+  setVal('hwAwayGrace', safe.away_return_grace_sec);
+  setVal('hwAck', safe.ack_sec);
+  setVal('hwIdleDim', pw.idle_dim_sec);
+  setVal('hwIdleSleep', pw.idle_sleep_sec);
+  const sel = (id, val) => { const el = document.getElementById(id); if(el && val) el.value = val; };
+  sel('hwVoicePatrol', (v.patrol && v.patrol.id) || 'patrol_male_steady');
+  sel('hwVoiceRecipe', (v.recipe && v.recipe.id) || 'recipe_female_warm');
+  updateVoiceHint();
+  const st = document.getElementById('hwSaveState'); if(st) st.textContent = '已填入默认示例（尚未保存，点「保存并生效」）';
+}
+async function saveHardwareSettings(){
+  const btn = document.getElementById('btnHwSave');
+  const state = document.getElementById('hwSaveState');
+  const val = id => { const el = document.getElementById(id); return el ? String(el.value).trim() : ''; };
+  const payload = {
+    safety: {stove_hot_threshold: val('hwStoveHot'), person_grace_sec: val('hwPersonGrace'), away_return_grace_sec: val('hwAwayGrace'), ack_sec: val('hwAck')},
+    power: {idle_dim_sec: val('hwIdleDim'), idle_sleep_sec: val('hwIdleSleep')},
+    voice: {patrol_id: val('hwVoicePatrol'), recipe_id: val('hwVoiceRecipe')}
+  };
+  if(btn) btn.disabled = true;
+  if(state) state.textContent = '正在保存…';
   try{
-    const n = await api('/api/notify'); S.notify = n;
-    const labelOf = id => ({feishu:'飞书机器人', serverchan:'Server酱', wxpusher:'WxPusher', wecom:'企业微信', hardware:'屏幕+语音+补光灯'}[id] || id || '');
-    document.getElementById('notifyChannel').textContent = n.channel ? '当前通道：' + labelOf(n.channel) + '（默认）' : '当前未配置通道';
-    document.getElementById('notifyChannels').innerHTML = (n.channels || []).map(c =>
-      '<div class="row spread" style="padding:9px 10px;border:1px solid var(--line);border-radius:11px;background:rgba(7,28,27,.4)">' +
-      '<div><b>' + esc(c.label) + '</b>' + (c.default ? ' <span class="chip amber">默认</span>' : '') +
-      '<div style="font-size:11.5px;color:var(--muted)">' + esc(c.detail) + '</div></div>' +
-      '<span class="chip ' + (c.ready ? 'teal' : 'muted') + '">' + (c.ready ? '已就绪' : '未配置/预留') + '</span></div>'
-    ).join('');
-    const active = (n.channels || []).find(c => c.id === n.channel);
-    const testBtn = document.getElementById('btnNotifyTest');
-    if(testBtn){
-      testBtn.disabled = !(active && active.ready);
-      testBtn.textContent = active && active.id === 'feishu' ? '发送飞书测试' : '发送通知测试';
-    }
-    const testState = document.getElementById('notifyTestState');
-    if(testState) testState.textContent = active
-      ? (active.ready ? '默认通道：' + active.label + ' · 已就绪' : active.label + ' 未配置，无法测试')
-      : '当前未配置通知通道';
-    const st = n.device || {}, wake = n.wake_preview || {};
-    const wakeTxt = Object.keys(wake).length ? Object.entries(wake).map(([k,v]) => k + ' ' + v + 'ms').join(' · ') : '见板端测试数据';
-    document.getElementById('hardwareInfo').innerHTML =
-      '<dl class="kv"><dt>设备状态</dt><dd>' + esc(st.label || '未知') + '</dd>' +
-      '<dt>实时心跳</dt><dd>' + esc(st.heartbeat_time && st.heartbeat_time !== '-' ? st.heartbeat_time + (st.heartbeat_age_sec != null ? '（' + Math.round(st.heartbeat_age_sec) + ' 秒前）' : '') : '尚无实时心跳') + (st.heartbeat_source ? ' · ' + esc(st.heartbeat_source) : '') + '</dd>' +
-      '<dt>最近上电事件</dt><dd>' + esc(st.time && st.time !== '-' ? st.time : '无') + '</dd>' +
-      '<dt>背光</dt><dd>' + esc(st.backlight == null ? '—' : st.backlight) + '</dd>' +
-      '<dt>唤醒预览</dt><dd>' + esc(wakeTxt) + '</dd>' +
-      '<dt>安全阈值</dt><dd>灶热 ' + esc(n.safety.stove_hot_threshold) + ' · 在家 ' + esc(n.safety.person_grace_sec) + 's · 离开厨房 ' + esc(n.safety.away_return_grace_sec) + 's · 确认 ' + esc(n.safety.ack_sec) + 's（' + esc(n.safety.source) + '）</dd>' +
-      '<dt>闲时省电</dt><dd>降亮 ' + esc(n.power.idle_dim_sec) + 's · 熄屏 ' + esc(n.power.idle_sleep_sec) + 's</dd></dl>';
-    document.getElementById('notifyVoice').textContent = '音色：巡检 ' + (n.voice?.patrol?.label || '沉稳男声') + ' / 菜谱 ' + (n.voice?.recipe?.label || '亲切女声') + '（随场景预设写入）';
-    document.querySelector('#feedbackTable tbody').innerHTML = (n.feedback_spec || []).map(r =>
-      '<tr><td><b>' + esc(r.label) + '</b><br><span style="color:var(--muted)">' + esc(r.key) + '</span></td>' +
-      '<td>' + esc(r.light) + '</td><td><span class="chip" style="background:' + esc(r.screen) + '22;border-color:' + esc(r.screen) + '">' + esc(r.screen) + ' · ' + esc(r.screen_ms) + 'ms</span></td>' +
-      '<td>' + esc(r.sound) + '</td><td>' + esc(r.voice) + '</td></tr>'
-    ).join('');
-    document.getElementById('feedbackNote').textContent = n.feedback_note || '';
-  }catch(err){ toast('读取通知与硬件失败：' + err.message); }
+    const r = await api('/api/hardware/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+    if(r && r.report) renderNotify(r.report); else await loadNotify();
+    if(state) state.textContent = '已保存，板端约 1–2 秒自动生效';
+    toast('硬件参数已保存并生效');
+    if(S.tab === 'sim') loadSim();
+  }catch(err){
+    if(state) state.textContent = '保存失败：' + err.message;
+    toast('保存失败：' + err.message);
+  }finally{ if(btn) btn.disabled = false; }
+}
+async function loadNotify(){
+  try{ renderNotify(await api('/api/notify')); }
+  catch(err){ toast('读取通知与硬件失败：' + err.message); }
 }
 
 async function sendNotifyTest(){
@@ -4451,6 +4600,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                     out = self.app.restore_preset()
                 except FileNotFoundError as e:
                     self._err(409, _safe_error_message(e, "没有可恢复的预设，请重新选择")); return
+                self._json(200, out)
+            elif path == "/api/hardware/settings":
+                try:
+                    out = self.app.save_hardware_settings(body)
+                except (ValueError, KeyError) as e:
+                    self._err(400, _safe_error_message(e, "参数没通过校验，请检查后再试")); return
                 self._json(200, out)
             elif path == "/api/sim/action":
                 action = str(body.get("action") or "")

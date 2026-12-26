@@ -293,11 +293,14 @@ def _run(args) -> int:
             signal.signal(_sig, _on_exit_signal)
         except (ValueError, OSError):
             pass
-    # 家庭场景预设（管理台「场景预设」写入 log 同目录 household.json）：
-    # - 安全宽限：作用于状态机全局阈值（本次进程）
-    # - 音色：env 未显式覆盖时写入 VoxCPM2 指令前缀（巡检男声 / 烹饪女声预设）
-    # - 休眠：仅当 CLI 与 KITCHEN_IDLE_*_SEC 都未显式指定时作为默认值
-    household = household_presets.runtime_settings(Path(log_path).resolve().parent)
+    # 家庭场景预设/管理台硬件参数（与 log 同目录的 household.json）：
+    # - 安全宽限：作用于状态机全局阈值（本次进程，并支持运行中热更新）
+    # - 音色：通过 KITCHEN_HOUSEHOLD_DIR 让 voice_profiles 每次 TTS 读取最新选择；
+    #   不再把指令写进环境变量——环境变量会压过管理台后续修改，导致「保存了不生效」
+    # - 休眠：仅当 CLI 与 KITCHEN_IDLE_*_SEC 都未显式指定时作为默认值并热更新
+    _household_dir = Path(log_path).resolve().parent
+    os.environ["KITCHEN_HOUSEHOLD_DIR"] = str(_household_dir)
+    household = household_presets.runtime_settings(_household_dir)
     if household.get("preset_id"):
         _s = household["safety"]
         state_mod.apply_runtime_limits(
@@ -306,16 +309,13 @@ def _run(args) -> int:
             away_return_grace_sec=_s["away_return_grace_sec"],
             ack_sec=_s["ack_sec"],
         )
-        for _mode, _env_key in (("patrol", "KITCHEN_VOICE_PATROL_INSTRUCTION"),
-                                ("recipe", "KITCHEN_VOICE_RECIPE_INSTRUCTION")):
-            _inst = str((household.get("voice") or {}).get(_mode, {})
-                        .get("instruction") or "").strip()
-            if _inst and not os.environ.get(_env_key, "").strip():
-                os.environ[_env_key] = _inst
+        _hv = household.get("voice") or {}
         print(f"[kitchen] 家庭场景预设：{household.get('label')} · "
               f"离开宽限 {_s['away_return_grace_sec']:g}s · "
               f"降亮 {household['power']['idle_dim_sec']:g}s / "
-              f"休眠 {household['power']['idle_sleep_sec']:g}s", flush=True)
+              f"休眠 {household['power']['idle_sleep_sec']:g}s · "
+              f"音色 巡检「{(_hv.get('patrol') or {}).get('label', '沉稳男声')}」/"
+              f"菜谱「{(_hv.get('recipe') or {}).get('label', '亲切女声')}」", flush=True)
     state = load_state(args.state_file or None, args.mode)
     cam_lock = threading.Lock()
     realtime_cam = None
@@ -529,10 +529,17 @@ def _run(args) -> int:
                     _idle_dim_arg = _hp.get("idle_dim_sec", _idle_dim_arg)
             idle_sleep = max(0.0, float(_idle_sleep_arg or 0.0))
             idle_dim = max(0.0, float(_idle_dim_arg or 0.0)) if idle_sleep > 0 else 0.0
+            _power_env_override = ("KITCHEN_IDLE_SLEEP_SEC" in os.environ
+                                   or "KITCHEN_IDLE_DIM_SEC" in os.environ)
+            _household_power_live = not (
+                getattr(args, "_cli_idle_sleep", False)
+                or getattr(args, "_cli_idle_dim", False)
+                or _power_env_override)
             upload_kwargs.update({
                 "idle_dim_sec": idle_dim,
                 "idle_sleep_sec": idle_sleep,
                 "idle_sleep_audio": bool(args.idle_sleep_audio),
+                "household_power": _household_power_live,
             })
             sleep_patrol = max(0.0, float(args.sleep_patrol_sec or 0.0))
             night_patrol = max(0.0, float(args.night_patrol_sec or 0.0))

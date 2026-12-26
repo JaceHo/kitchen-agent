@@ -45,6 +45,7 @@ from . import experience_memory
 from . import log_health
 from . import notifier
 from . import feedback as feedback_mod
+from . import household_presets
 from . import hw_key as hw_key_mod
 from . import pantry_store
 from . import qa_trace
@@ -2301,6 +2302,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 omni_stop_fn: Callable[[], None] | None = None,
                 idle_dim_sec: float = 0.0,
                 idle_sleep_sec: float = 0.0,
+                household_power: bool = True,
                 idle_sleep_audio: bool = False,
                 sleep_patrol_sec: float = 0.0,
                 night_patrol_sec: float = 0.0,
@@ -2359,6 +2361,79 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     next_live = 0.0
     next_omni_render = 0.0
     ui_log = str(Path(log_path).with_name("ui_events.jsonl")) if log_path else None
+    # 管理台「硬件状态与参数」保存到 log 同目录 household.json：运行中每 ~1s 看一次
+    # mtime/size，变了就热更新状态机安全阈值与闲时省电（音色由 voice_profiles 在
+    # 每次 TTS 直接读同一份文件）。CLI/env 显式指定省电参数时不覆盖省电。
+    _hh_watch = {
+        "dir": Path(log_path).resolve().parent if log_path else None,
+        "sig": None,
+        "next": 0.0,
+    }
+
+    def _hh_file_sig():
+        d = _hh_watch["dir"]
+        if d is None:
+            return None
+        try:
+            st = (d / household_presets.HOUSEHOLD_FILE).stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    _hh_watch["sig"] = _hh_file_sig()
+
+    def _maybe_reload_household() -> bool:
+        d = _hh_watch["dir"]
+        if d is None:
+            return False
+        now_m = time.monotonic()
+        if now_m < _hh_watch["next"]:
+            return False
+        _hh_watch["next"] = now_m + 1.0
+        sig = _hh_file_sig()
+        if sig is None:
+            _hh_watch["sig"] = None
+            return False
+        if sig == _hh_watch["sig"]:
+            return False
+        _hh_watch["sig"] = sig
+        if household_presets.load_active(d) is None:
+            return False
+        try:
+            cfg = household_presets.runtime_settings(d)
+            s = cfg["safety"]
+            state_mod.apply_runtime_limits(
+                stove_hot_threshold=s["stove_hot_threshold"],
+                person_grace_sec=s["person_grace_sec"],
+                away_return_grace_sec=s["away_return_grace_sec"],
+                ack_sec=s["ack_sec"],
+            )
+            p = cfg["power"]
+            if household_power:
+                power_policy.reconfigure(
+                    dim_after=float(p["idle_dim_sec"]),
+                    sleep_after=float(p["idle_sleep_sec"]),
+                )
+            _hv = cfg.get("voice") or {}
+            _append_ui_event(
+                ui_log, "household_reloaded",
+                preset=cfg.get("preset_id") or "",
+                label=cfg.get("label") or "",
+                stove_hot_threshold=s["stove_hot_threshold"],
+                person_grace_sec=s["person_grace_sec"],
+                away_return_grace_sec=s["away_return_grace_sec"],
+                ack_sec=s["ack_sec"],
+                idle_dim_sec=(float(p["idle_dim_sec"]) if household_power else None),
+                idle_sleep_sec=(float(p["idle_sleep_sec"]) if household_power else None),
+                voice_patrol=str((_hv.get("patrol") or {}).get("label") or ""),
+                voice_recipe=str((_hv.get("recipe") or {}).get("label") or ""),
+            )
+            return True
+        except Exception as e:  # noqa: BLE001 — 热更新失败不能打崩主循环，保留旧阈值
+            _append_ui_event(ui_log, "household_reload_failed",
+                             error=type(e).__name__)
+            return False
+
     # QA 全链路追踪：只在 qa/prod（或显式 KITCHEN_QA_TRACE=1）写 qa_trace.jsonl。
     _qa_trace = qa_trace.for_log(log_path)
     qa_trace.set_current(_qa_trace)
@@ -5891,6 +5966,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _drain_voice_queue()
         _drain_omni_events()
         _flush_deferred_patrol_voice()
+        _maybe_reload_household()
         if handoff_req["app"]:
             ui.render()
             if snapshot_path:
