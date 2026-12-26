@@ -1409,6 +1409,7 @@ class RealtimeEngine:
         self._backend = "本机 Omni" if self._protocol == "local" else "MAP"
         self._text_buf = ""
         self._speaking = False
+        self._last_output_ts = 0.0
         self.initial_question = str(initial_question or "").strip()[:160]
         self._initial_audio_fn = initial_audio_fn
         self._user_asr_fn = user_asr_fn if callable(user_asr_fn) else None
@@ -1559,6 +1560,7 @@ class RealtimeEngine:
                     continue
                 delta = str(event.get("text", "") or "")
                 if delta:
+                    self._last_output_ts = time.monotonic()
                     self._text_buf = (self._text_buf + delta)[-600:]
                     shown = (_local_display_text(self._text_buf)
                              if session.is_local else self._text_buf)
@@ -1592,6 +1594,7 @@ class RealtimeEngine:
                 except Exception:  # noqa: BLE001 — 单块坏音频跳过，不打断会话
                     continue
                 if pcm:
+                    self._last_output_ts = time.monotonic()
                     if not self._speaking:
                         self._speaking = True
                         self._emit("speaking", {"on": True})
@@ -1719,6 +1722,33 @@ class RealtimeEngine:
     def _emit_initial_fail(self, reason: str) -> None:
         self._emit("initial_question", {
             "ok": False, "reason": str(reason or "failed")[:160]})
+
+    async def _wait_initial_output_settle(self, player) -> None:
+        """等会话刚建立时的欢迎语/首答输出结束，再注入首问音频。
+
+        2026-12-26 真板实测：MAP 在 session.created 后立即输出一小段欢迎/回应，
+        此时直接发首问会被服务端当成“回答中的普通 input”吞掉（无任何回答）。
+        先等首个输出出现（最多 1.2s）并静默 0.7s（且扬声器已排空），再注入首问。
+        """
+        start = time.monotonic()
+        seen = False
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if self._last_output_ts > 0:
+                seen = True
+            if seen:
+                quiet = now - self._last_output_ts
+                try:
+                    playing = bool(player.playing())
+                except Exception:
+                    playing = False
+                if quiet >= 0.7 and not playing:
+                    return
+                if now - start > 12.0:
+                    return
+            elif now - start > 1.2:
+                return
+            await asyncio.sleep(0.05)
 
     async def _deliver_initial_audio(self, prep_task: asyncio.Future,
                                      session: RealtimeSession,
@@ -2184,13 +2214,20 @@ class RealtimeEngine:
                                         o, session, _player, audio, _units, _ring,
                                         recv_task, vad=_vad))
                     _install_near_probe(audio, _on_live)
-                # 先启动接收协程，再注入「首问合成语音」，最后才开本机麦克风：
-                # 首轮问题不依赖用户重复，也不会被环境声/回声盖住。
+                # 先启动接收协程，再立刻开本机麦克风（首答播放期间就能被插话打断，
+                # AEC 也能在欢迎语/首答期间完成 far 自适应），最后再注入首问音频。
                 recv_task = asyncio.create_task(self._receive_loop(session, player))
                 self._emit("ready", {"mode": "inline"})
-                if prep_task is not None:
-                    await self._deliver_initial_audio(prep_task, session, recv_task)
                 audio.start_mic()
+                if prep_task is not None:
+                    await self._wait_initial_output_settle(player)
+                    await self._deliver_initial_audio(prep_task, session, recv_task)
+                    # 初始化期间麦克风已经开着，队列里的旧音频不能当新 turn 发出去。
+                    while True:
+                        try:
+                            units.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
                 await self._send_loop(session, audio, units, recv_task)
         except asyncio.CancelledError:
             raise
