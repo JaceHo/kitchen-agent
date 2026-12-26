@@ -25,6 +25,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import sys
 import threading
 
@@ -47,13 +48,54 @@ from kitchen import feedback as feedback_mod  # noqa: E402
 from kitchen import household_presets as presets_mod  # noqa: E402
 from kitchen import pantry_store  # noqa: E402
 from kitchen import state as state_mod  # noqa: E402
-from kitchen.user_text import friendly_patrol_summary  # noqa: E402
+from kitchen.user_text import (friendly_patrol_detail,  # noqa: E402
+                               friendly_patrol_summary, friendly_status,
+                               looks_technical)
 
 DEFAULT_PORT = 8770
 DEFAULT_HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
 HEARTBEAT_FRESH_SEC = 90.0     # board_state / audit / ui_events 任一心跳在该窗口内 → 板端在线
 LOGO_PATH = ROOT / "board_app" / "icon.png"
+
+
+def _safe_error_message(exc, fallback: str = "请求没成功，请检查后再试") -> str:
+    """HTTP 用户可见错误：只保留中文业务提示，内部异常/英文诊断统一换自然中文。"""
+    text = str(exc or "").strip()
+    if (text and re.search(r"[\u4e00-\u9fff]", text)
+            and not looks_technical(text)):
+        return friendly_status(text, fallback=fallback)
+    return fallback
+
+
+def _display_audit_meta(meta: dict) -> dict:
+    """审计详情里的点位摘要/隐患按用户态展示；原始诊断仍保留在 audit.jsonl。"""
+    src = meta if isinstance(meta, dict) else {}
+    out = dict(src)
+    detail = out.get("detail")
+    if isinstance(detail, list):
+        safe_detail = []
+        for p in detail:
+            if not isinstance(p, dict):
+                safe_detail.append(p)
+                continue
+            item = dict(p)
+            if "summary" in item:
+                item["summary"] = friendly_patrol_detail(item.get("summary") or "")
+            if isinstance(item.get("hazards"), list):
+                item["hazards"] = [_display_hazard(h)
+                                   for h in item.get("hazards") or []]
+            safe_detail.append(item)
+        out["detail"] = safe_detail
+    if isinstance(out.get("abnormal"), list):
+        out["abnormal"] = [_display_hazard(x) for x in out.get("abnormal") or []]
+    return out
+
+
+def _display_hazard(h) -> str:
+    if isinstance(h, dict):
+        return friendly_patrol_detail(h.get("item") or "", fallback="待确认")
+    return friendly_patrol_detail(h, fallback="待确认")
 
 
 def _logo_bytes() -> bytes:
@@ -1164,7 +1206,8 @@ class ConsoleApp:
             "kind": kind,
             "kind_label": KIND_LABELS.get(kind, kind or "事件"),
             "action": action,
-            "title": str(entry.get("title") or action or "事件"),
+            "title": friendly_patrol_summary(
+                entry.get("title") or action or "事件", fallback="事件"),
             "summary": friendly_patrol_summary(
                 entry.get("summary") or ""),
             "risk": risk,
@@ -1179,7 +1222,7 @@ class ConsoleApp:
             "photo_status": photo_status,
             "photo_ok": photo_status == "ok",
             "photo_sha256": str(entry.get("photo_sha256") or ""),
-            "meta": meta,
+            "meta": _display_audit_meta(meta),
             "review": review,
         }
 
@@ -1426,7 +1469,9 @@ class ConsoleApp:
                 risk_txt = f" · {RISK_LABELS.get(risk, risk)}" if risk else ""
                 photo_txt = "有截图" if st == "ok" else ("截图缺失" if st == "missing" else ("截图校验不一致" if st == "mismatch" else "无截图"))
                 _sum = friendly_patrol_summary(e.get("summary") or "")
-                lines.append(f"- {hm} [{KIND_LABELS.get(kind, kind)}{risk_txt}] {e.get('title') or e.get('action') or '事件'}"
+                _title = friendly_patrol_summary(
+                    e.get("title") or e.get("action") or "事件", fallback="事件")
+                lines.append(f"- {hm} [{KIND_LABELS.get(kind, kind)}{risk_txt}] {_title}"
                              f" —— {_sum}（证据：{photo_txt}）")
         else:
             lines.append("- 今日暂无事件记录。")
@@ -1521,7 +1566,8 @@ class ConsoleApp:
                 "kind": e.get("kind") or "patrol",
                 "kind_label": KIND_LABELS.get(str(e.get("kind") or ""), e.get("kind") or "事件"),
                 "action": e.get("action") or "",
-                "title": e.get("title") or e.get("action") or "事件",
+                "title": friendly_patrol_summary(
+                    e.get("title") or e.get("action") or "事件", fallback="事件"),
                 "summary": friendly_patrol_summary(
                     e.get("summary") or ""),
                 "risk": meta.get("risk") or e.get("risk") or "",
@@ -1640,7 +1686,8 @@ class ConsoleApp:
                 "ts": e.get("ts"),
                 "time": _fmt_time(e.get("ts")),
                 "action": str(e.get("action") or ""),
-                "title": str(e.get("title") or ""),
+                "title": friendly_patrol_summary(
+                    e.get("title") or "", fallback="事件"),
                 "summary": friendly_patrol_summary(
                     e.get("summary") or ""),
                 "step": meta.get("idx") if meta.get("idx") is not None else meta.get("step"),
@@ -2541,7 +2588,7 @@ async function api(path, opts, timeoutMs){
     if(method === 'GET' && [502,503,504].includes(r.status) && attempt < 2){
       await wait(attempt === 0 ? 500 : 1200); continue;
     }
-    throw new Error((data && data.error) || ('HTTP ' + r.status));
+    throw new Error((data && data.error) || '请求没成功，请稍后再试');
   }
   throw lastErr || new Error('请求失败');
 }
@@ -3323,7 +3370,7 @@ function photoFetch(path, opts){
   const to = ctl ? setTimeout(() => { try{ ctl.abort(); }catch(e){} }, 6000) : null;
   const init = Object.assign({}, opts || {}, {headers: Object.assign({}, (opts && opts.headers) || {}, photoHeaders())});
   if(ctl) init.signal = ctl.signal;
-  return fetch(apiUrl(path), init).finally(() => { if(to) clearTimeout(to); });
+  return fetch(apiUrl(path), init).catch(() => { throw new Error('连接中断，请稍后再试'); }).finally(() => { if(to) clearTimeout(to); });
 }
 function capShow(t,c){ const m=capEl('msg'); if(!m) return; m.textContent=t; m.className=c||''; }
 function fmtSize(n){
@@ -3589,12 +3636,12 @@ async function up(){
     }else{
       capEl('b').style.display = 'block';
       capEl('b').textContent = '重新上传';
-      capShow('上传失败：' + (j.message || j.reason || '未知'),'err');
+      capShow('上传失败：' + (j.message || '请再试一次'),'err');
     }
   }catch(e){
     capEl('b').style.display = 'block';
     capEl('b').textContent = '重新上传';
-    capShow('上传出错：' + e,'err');
+    capShow('上传没成功，请检查网络后再试','err');
   }finally{
     b.disabled = !(photoChosen || (inp && inp.files && inp.files[0]));
   }
@@ -3828,7 +3875,7 @@ function photoFetch(path, opts){
   const to = ctl ? setTimeout(() => { try{ ctl.abort(); }catch(e){} }, 6000) : null;
   const init = Object.assign({}, opts || {}, {headers: Object.assign({}, (opts && opts.headers) || {}, photoHeaders())});
   if(ctl) init.signal = ctl.signal;
-  return fetch(apiUrl(path), init).finally(() => { if(to) clearTimeout(to); });
+  return fetch(apiUrl(path), init).catch(() => { throw new Error('连接中断，请稍后再试'); }).finally(() => { if(to) clearTimeout(to); });
 }
 function capShow(t,c){ const m=capEl('msg'); if(!m) return; m.textContent=t; m.className=c||''; }
 function fmtSize(n){
@@ -4039,7 +4086,7 @@ async function showPhotoDetail(name){
   try{
     const r = await photoFetch('/api/photo/detail?name=' + encodeURIComponent(name));
     const d = await r.json();
-    if(!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    if(!r.ok) throw new Error(d.error || '请求没成功，请稍后再试');
     S.photoDetail = d.name || name;
     const box = capEl('photoDetail'); if(!box) return;
     box.hidden = false; box.innerHTML = '';
@@ -4066,7 +4113,7 @@ async function deletePhoto(name){
   try{
     const r = await photoFetch('/api/photo/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:name})});
     const j = await r.json();
-    if(!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
+    if(!r.ok) throw new Error(j.error || j.message || '请求没成功，请稍后再试');
     toast('已删除照片');
     if(S.photoDetail === name) hidePhotoDetail();
     loadPhotoStatus(); loadPhotoHistory();
@@ -4098,12 +4145,12 @@ async function up(){
     }else{
       capEl('b').style.display = 'block';
       capEl('b').textContent = '重新上传';
-      capShow('上传失败：' + (j.message || j.reason || '未知'),'err');
+      capShow('上传失败：' + (j.message || '请再试一次'),'err');
     }
   }catch(e){
     capEl('b').style.display = 'block';
     capEl('b').textContent = '重新上传';
-    capShow('上传出错：' + e,'err');
+    capShow('上传没成功，请检查网络后再试','err');
   }finally{
     b.disabled = !(photoChosen || (inp && inp.files && inp.files[0]));
   }
@@ -4372,7 +4419,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 self._err(404, "未找到")
         except Exception as e:  # noqa: BLE001 — 不让单个坏请求打崩管理台
-            self._err(500, f"{type(e).__name__}: {e}")
+            print(f"[console] GET {path} 失败：{type(e).__name__}: {e}", file=sys.stderr)
+            self._err(500, "服务暂时出了点问题，请稍后再试")
 
     def do_POST(self):
         if not self._authorized():
@@ -4389,20 +4437,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 try:
                     out = self.app.preview_preset(pid)
                 except KeyError as e:
-                    self._err(400, str(e)); return
+                    self._err(400, _safe_error_message(e, "找不到这个预设，请重新选择")); return
                 self._json(200, out)
             elif path == "/api/presets/apply":
                 pid = str(body.get("preset") or "")
                 try:
                     out = self.app.apply_preset(pid)
                 except KeyError as e:
-                    self._err(400, str(e)); return
+                    self._err(400, _safe_error_message(e, "找不到这个预设，请重新选择")); return
                 self._json(200, out)
             elif path == "/api/presets/restore":
                 try:
                     out = self.app.restore_preset()
                 except FileNotFoundError as e:
-                    self._err(409, str(e)); return
+                    self._err(409, _safe_error_message(e, "没有可恢复的预设，请重新选择")); return
                 self._json(200, out)
             elif path == "/api/sim/action":
                 action = str(body.get("action") or "")
@@ -4410,7 +4458,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 try:
                     out = self.app.sim_action(action, payload)
                 except KeyError as e:
-                    self._err(400, str(e)); return
+                    self._err(400, _safe_error_message(e, "这个场景动作暂不支持")); return
                 self._json(200, dict(out, ok=True))
             elif path == "/api/sim/reset":
                 self._json(200, dict(self.app.sim_reset(), ok=True))
@@ -4444,9 +4492,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             else:
                 self._err(404, "未找到")
         except ValueError as e:
-            self._err(400, str(e))
+            self._err(400, _safe_error_message(e, "请求没成功，请检查后再试"))
         except Exception as e:  # noqa: BLE001
-            self._err(500, f"{type(e).__name__}: {e}")
+            print(f"[console] POST {path} 失败：{type(e).__name__}: {e}", file=sys.stderr)
+            self._err(500, "服务暂时出了点问题，请稍后再试")
 
 
 def make_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *,

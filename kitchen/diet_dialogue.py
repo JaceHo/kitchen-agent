@@ -350,10 +350,12 @@ class DietDialogue:
                                  if res.get("intent") == "diet_log_need_dish" else None)
             return res
         except Exception as e:  # noqa: BLE001 — 对话层永不把异常抛给 UI
+            print(f"[kitchen] 饮食记录失败：{type(e).__name__}: {e}",
+                  file=__import__("sys").stderr)
             return self._reply_result(
                 "diet_error",
-                f"饮食记录这一步没成功（{type(e).__name__}），现有记录没动；可以再说一次。",
-                event="diet_error")
+                "饮食记录这一步没成功，现有记录没动；可以再说一次。",
+                event="diet_error", extra={"error": type(e).__name__})
 
     def _handle(self, t: str, *, current_dish: str, cooking_done: bool,
                 servings: float, ingredients, preferences, raw: str = "") -> dict:

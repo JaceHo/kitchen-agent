@@ -193,7 +193,9 @@ def push_sink(channel: str | None = None):
     把 push 记入事件 actions（证据链不得把没发出去写成已执行）。
     """
     def _push(msg: str) -> bool:
-        return send_wechat(channel=channel, title=brand.BRAND_NAME, content=msg)
+        from .user_text import friendly_patrol_alert
+        return send_wechat(channel=channel, title=brand.BRAND_NAME,
+                           content=friendly_patrol_alert(msg))
     return _push
 
 

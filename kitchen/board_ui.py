@@ -56,8 +56,11 @@ from .ingredient_pool import (SOURCE_LABELS, IngredientPool,
 from .patrol import KITCHEN_TARGETS, patrol
 from .power import IdlePowerPolicy
 from .state import KitchenState, acknowledge
-from .user_text import (friendly_patrol_alert, friendly_patrol_detail,
-                        friendly_patrol_summary, looks_technical)
+from .user_text import (friendly_live_error, friendly_notice,
+                        friendly_omni_status, friendly_patrol_alert,
+                        friendly_patrol_detail, friendly_patrol_summary,
+                        friendly_recipe_text, friendly_spoken_text,
+                        friendly_status, looks_technical)
 from .voice_flow import (classify_intent, classify_mode_command,
                          classify_recipe_choice, format_substitute_reply,
                          is_change_dish_command, is_food_tendency,
@@ -570,11 +573,11 @@ class KitchenUI:
             self.mode = state.mode
 
     def set_status(self, text: str) -> None:
-        self.status = str(text or "")
+        self.status = friendly_status(text)
 
     def set_notice(self, text: str, *, seconds: float = 4.0) -> None:
         """短暂高亮提示（和语音播报同步，解决「只有滴一声/页面静默切换」）。"""
-        self.notice = str(text or "").strip()
+        self.notice = friendly_notice(text)
         self.notice_until = (time.time() + max(0.0, float(seconds))
                              if self.notice else 0.0)
 
@@ -586,7 +589,7 @@ class KitchenUI:
         return ""
 
     def _draw_notice(self, c, image, x: int, y: int, w: int, h: int = 34) -> bool:
-        txt = self._active_notice()
+        txt = friendly_notice(self._active_notice())
         if not txt:
             return False
         c.draw_rect(x, y, w, h, self._color(image, ACCENT), thickness=-1)
@@ -626,7 +629,7 @@ class KitchenUI:
         self.cook_total = 0
         self.recipe_busy = False
         self.upload_waiting = False
-        self.recipe_message = str(message or "")
+        self.recipe_message = friendly_recipe_text(message)
         if frame:
             self.recipe_frame = frame
         if self.dishes:
@@ -1475,14 +1478,17 @@ class KitchenUI:
                 kw = self._text_width(klabel, 0.48)
                 c.draw_string(rx + rw - 6 - kw, ry + 5, klabel,
                               self._color(image, kcolor), scale=0.48)
-                title = str(entry.get("title") or entry.get("action") or "事件")
+                title = friendly_patrol_summary(
+                    entry.get("title") or entry.get("action") or "事件",
+                    fallback="事件")
                 self._draw_text(c, image, tx + 50, ry + 25, title,
                                 FG if active else MUTED, scale=0.54,
                                 max_chars=12, max_lines=1, line_h=18)
 
         # 选中事件摘要条（底部按钮上方）
         if sel:
-            title = str(sel.get("title") or "").strip()
+            title = friendly_patrol_summary(
+                str(sel.get("title") or "").strip(), fallback="事件")
             summary = friendly_patrol_summary(
                 sel.get("summary") or "").strip()
             line = f"{title} · {summary}" if summary else title
@@ -1546,7 +1552,9 @@ class KitchenUI:
         """MiniCPM-o 实时问答态：与烹饪/巡检共用主从几何（左侧 368×276 实时台面，
         右侧 228px 窄栏显示对话），底部整宽「结束实时问答」防误触。"""
         c.draw_string(16, 12, "边做边问", self._color(image, FG), scale=0.86)
-        status = self.omni_status or ("连接中…" if self.omni_state == "connecting" else "正在听你说…")
+        status = friendly_omni_status(
+            self.omni_status or ("连接中…" if self.omni_state == "connecting"
+                                 else "正在听你说…"))
         sw = self._text_width(status[:14], 0.56)
         c.draw_string(w - 16 - sw, 16, status[:14], self._color(image, ACCENT), scale=0.56)
         top = 58
@@ -1560,7 +1568,8 @@ class KitchenUI:
         if self.live_frame and Path(self.live_frame).exists():
             self._draw_live_badge(c, image, px, py)
         elif self.live_error:
-            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+            c.draw_string(px + 12, py + ph - 28,
+                          f"台面：{friendly_live_error(self.live_error)}",
                           self._color(image, MUTED), scale=0.54)
 
         card_h = max(120, content_bottom - top)
@@ -1618,7 +1627,8 @@ class KitchenUI:
         c.draw_string(right_x + right_w - 12 - mw, top + 16, mode_txt,
                       self._color(image, BLUE), scale=0.58)
         chars = max(10, int((right_w - 28) / (21 * 0.66)))
-        self._draw_text(c, image, right_x + 16, top + 56, self.summary, FG,
+        self._draw_text(c, image, right_x + 16, top + 56,
+                        friendly_patrol_summary(self.summary), FG,
                         scale=0.66, max_chars=chars, max_lines=2, line_h=24)
 
         det_y = top + risk_h + 8
@@ -1627,7 +1637,7 @@ class KitchenUI:
         lines = []
         for d in self.detail[:3]:
             label = d.get("target_label") or d.get("target_id") or "目标"
-            s = str(d.get("summary") or d.get("scene") or "")
+            s = friendly_patrol_detail(d.get("summary") or d.get("scene") or "")
             normal = bool(d.get("normal"))
             flag = "OK" if normal else "!"
             lines.append((f"[{flag}] {label}：{s}", MUTED if normal else DANGER))
@@ -1650,7 +1660,8 @@ class KitchenUI:
         if self.live_frame and Path(self.live_frame).exists():
             self._draw_live_badge(c, image, px, py)
         elif self.live_error:
-            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+            c.draw_string(px + 12, py + ph - 28,
+                          f"台面：{friendly_live_error(self.live_error)}",
                           self._color(image, MUTED), scale=0.54)
 
         if self.alert:
@@ -1659,7 +1670,8 @@ class KitchenUI:
                           self._color(image, FG), scale=0.66)
         elif not self._draw_notice(c, image, 16, band_y, w - 32):
             ts = time.strftime("%H:%M:%S", time.localtime(self.last_ts)) if self.last_ts else "--:--:--"
-            c.draw_string(16, band_y + 5, f"{self.status} · 上次巡检 {ts}",
+            c.draw_string(16, band_y + 5,
+                          f"{friendly_status(self.status)} · 上次巡检 {ts}",
                           self._color(image, MUTED), scale=0.64)
 
         rects = self.button_rects()
@@ -1709,7 +1721,9 @@ class KitchenUI:
 
         # 状态条（语音阶段显示听写倒计时/提示；模式切换提示条优先显示）
         if not self._draw_notice(c, image, 16, band_y, w - 32):
-            c.draw_string(16, band_y + 5, str(self.recipe_status)[:44],
+            c.draw_string(16, band_y + 5,
+                          friendly_status(self.recipe_status,
+                                          fallback="这一步暂时没成功，请再试一次。")[:44],
                           self._color(image, MUTED), scale=0.64)
 
         if self.voice_state:
@@ -1766,16 +1780,18 @@ class KitchenUI:
         title = "正在听你说…" if listening else "正在识别语音…"
         c.draw_string(34, top + 16, title, self._color(image, ACCENT), scale=1.05)
         if page == "patrol":
-            prompt = self.voice_prompt or "请说：烹饪 / 开始巡检 / 或直接提问"
+            prompt = friendly_status(self.voice_prompt) or "请说：烹饪 / 开始巡检 / 或直接提问"
             hint = ("口令切页；开放问题自动转问 AI"
                     if listening else "识别中，稍等…")
         else:
-            prompt = self.voice_prompt or "请说：还有西红柿、鸡蛋；也可直接提问"
+            prompt = friendly_status(self.voice_prompt) or "请说：还有西红柿、鸡蛋；也可直接提问"
             hint = ("口令 / 食材本地处理；开放问题转问 AI"
                     if listening else "识别中，稍等…")
         self._draw_text(c, image, 34, top + 62, prompt,
                         FG, scale=0.78, max_chars=24, max_lines=2, line_h=36)
-        tick = str(self.recipe_status or "") if listening else ""
+        tick = (friendly_status(self.recipe_status,
+                                fallback="这一步暂时没成功，请再试一次。")
+                if listening else "")
         if tick and tick not in ("正在听…", "请说：还有…（例：还有西红柿、鸡蛋）"):
             c.draw_string(34, top + card_h - 86, tick[:30],
                           self._color(image, ACCENT), scale=0.62)
@@ -1805,7 +1821,8 @@ class KitchenUI:
         if self.live_frame:
             self._draw_live_badge(c, image, px, py)
         elif self.live_error:
-            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+            c.draw_string(px + 12, py + ph - 28,
+                          f"台面：{friendly_live_error(self.live_error)}",
                           self._color(image, MUTED), scale=0.54)
 
         card_h = max(120, content_bottom - top)
@@ -1832,7 +1849,7 @@ class KitchenUI:
             self._draw_pool_chip(c, image, name, chip_rect)
         if self.recipe_message and pages == 1:
             self._draw_text(c, image, right_x + 12, content_bottom - 22,
-                            self.recipe_message, MUTED,
+                            friendly_recipe_text(self.recipe_message), MUTED,
                             scale=0.5, max_chars=14, max_lines=1)
 
     def _render_cooking(self, c, image, w, h, top, content_bottom):
@@ -1857,7 +1874,8 @@ class KitchenUI:
             self._draw_preview(c, image, px, py, pw, ph, self.live_frame, "实时台面…")
             self._draw_live_badge(c, image, px, py)
             if self.live_error:
-                c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+                c.draw_string(px + 12, py + ph - 28,
+                              f"台面：{friendly_live_error(self.live_error)}",
                               self._color(image, MUTED), scale=0.54)
 
             c.draw_rect(right_x, top, right_w, content_bottom - top,
@@ -1912,7 +1930,8 @@ class KitchenUI:
         self._draw_text(c, image, 28, step_y, self.cook_step, FG,
                         scale=sc, max_chars=mc, max_lines=ml, line_h=lh)
         if self.live_error:
-            c.draw_string(28, content_bottom - 16, f"台面画面：{self.live_error}",
+            c.draw_string(28, content_bottom - 16,
+                          f"台面画面：{friendly_live_error(self.live_error)}",
                           self._color(image, MUTED), scale=0.58)
 
     def _render_recipe_home(self, c, image, w, h, top, content_bottom):
@@ -1926,7 +1945,8 @@ class KitchenUI:
         if self.live_frame and Path(self.live_frame).exists():
             self._draw_live_badge(c, image, px, py)
         elif self.live_error:
-            c.draw_string(px + 12, py + ph - 28, f"台面：{self.live_error}",
+            c.draw_string(px + 12, py + ph - 28,
+                          f"台面：{friendly_live_error(self.live_error)}",
                           self._color(image, MUTED), scale=0.54)
         if isinstance(self.diet_summary, dict) and self.diet_summary.get("meals"):
             txt = nutrition.format_summary(self.diet_summary, compact=True)
@@ -1992,7 +2012,7 @@ class KitchenUI:
             if self.recipe_message:
                 # 没找到菜时的说明放在底部一行（卡片内），不挤占主信息
                 self._draw_text(c, image, right_x + 12, content_bottom - 24,
-                                self.recipe_message, MUTED,
+                                friendly_recipe_text(self.recipe_message), MUTED,
                                 scale=0.50, max_chars=16, max_lines=1)
             else:
                 # 价值锚点：利用窄栏底部留白，强化「在家做更省」决策理由
@@ -2021,7 +2041,8 @@ class KitchenUI:
             elif self.recipe_message:
                 c.draw_string(right_x + 12, top + 12, "今天吃什么？",
                               self._color(image, ACCENT), scale=0.84)
-                self._draw_text(c, image, right_x + 12, top + 52, self.recipe_message,
+                self._draw_text(c, image, right_x + 12, top + 52,
+                                friendly_recipe_text(self.recipe_message),
                                 FG, scale=0.66, max_chars=body_chars,
                                 max_lines=body_lines, line_h=26)
             elif self.ingredients:
@@ -2040,7 +2061,7 @@ class KitchenUI:
                                 max_lines=body_lines, line_h=26)
                 if self.camera_message:
                     self._draw_text(c, image, right_x + 12, content_bottom - 22,
-                                    self.camera_message, MUTED,
+                                    friendly_status(self.camera_message), MUTED,
                                     scale=0.58, max_chars=16, max_lines=1)
 
     def snapshot(self, path: str | Path) -> bool:
@@ -2111,14 +2132,15 @@ def build_sinks(ui: KitchenUI, *, push: bool = True, voice: bool = True,
     def voice_callout(msg: str, *, mode: str | None = None) -> bool:
         resolved = voice_profiles.normalize_voice_mode(
             mode if mode is not None else getattr(ui, "page", "patrol"))
-        log_fn(f"<voice_callout> {msg}")
+        text = friendly_spoken_text(msg)
+        log_fn(f"<voice_callout> {text}")
         if voc is None:
             return True
         profile = voice_profiles.voice_profile(resolved)
         log_fn(f"<voice_profile> {profile.mode} · {profile.id} · {profile.label}")
         if isinstance(voc, board.VoiceSink) or _callable_takes_mode(voc):
-            return bool(voc(msg, mode=resolved))
-        return bool(voc(msg))
+            return bool(voc(text, mode=resolved))
+        return bool(voc(text))
 
     voice_callout.accepts_mode = True  # type: ignore[attr-defined]
 
@@ -2168,19 +2190,22 @@ def _qa_screen_snapshot(ui: "KitchenUI") -> dict:
     notice = ""
     try:
         if ui.notice and now <= float(getattr(ui, "notice_until", 0) or 0):
-            notice = str(ui.notice)
+            notice = friendly_notice(ui.notice)
     except Exception:  # noqa: BLE001
         pass
     return {
         "page": str(getattr(ui, "page", "") or ""),
         "mode": str(getattr(ui, "mode", "") or ""),
         "power": str(getattr(ui, "power_state", "") or ""),
-        "status": str(getattr(ui, "status", "") or ""),
-        "recipe_status": str(getattr(ui, "recipe_status", "") or ""),
+        "status": friendly_status(getattr(ui, "status", "") or ""),
+        "recipe_status": friendly_status(
+            getattr(ui, "recipe_status", "") or "",
+            fallback="这一步暂时没成功，请再试一次。"),
         "voice_state": str(getattr(ui, "voice_state", "") or ""),
-        "voice_prompt": str(getattr(ui, "voice_prompt", "") or ""),
+        "voice_prompt": friendly_status(getattr(ui, "voice_prompt", "") or ""),
         "omni_state": str(getattr(ui, "omni_state", "") or ""),
-        "omni_status": str(getattr(ui, "omni_status", "") or ""),
+        "omni_status": friendly_omni_status(
+            getattr(ui, "omni_status", "") or ""),
         "omni_reply": str(getattr(ui, "omni_reply", "") or "")[:300],
         "pool_confirm": bool(getattr(ui, "pool_confirm", False)),
         "pool": pool,
@@ -2192,7 +2217,8 @@ def _qa_screen_snapshot(ui: "KitchenUI") -> dict:
         "cook_idx": int(getattr(ui, "cook_idx", 0) or 0),
         "cook_step": str(getattr(ui, "cook_step", "") or "")[:200],
         "cook_total": int(getattr(ui, "cook_total", 0) or 0),
-        "alert": str(getattr(ui, "alert", "") or "")[:200],
+        "alert": (friendly_patrol_alert(ui.alert)[:200]
+                  if getattr(ui, "alert", "") else ""),
         "notice": notice,
         "buttons": buttons,
     }
@@ -2618,7 +2644,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         return n
 
     def _speak(msg: str, mode: str | None = None, *, record: bool = True) -> None:
-        text = str(msg or "").strip()
+        text = friendly_spoken_text(str(msg or "").strip())
         if not text:
             return
         # 在入队时捕获当前模式（切页/口令提示按目标模式选音色）；
@@ -3055,6 +3081,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
 
     def _omni_hint(msg: str) -> None:
         """空闲态也把实时问答结果写回页面状态栏，避免错误只藏在隐藏变量里。"""
+        msg = friendly_omni_status(msg)
         ui.set_status(msg)
         if ui.page == "recipe":
             ui.recipe_status = msg
@@ -3136,7 +3163,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 continue
             if kind == "status":
                 if ui.omni_state:
-                    ui.omni_status = str(payload.get("text") or "")[:30]
+                    ui.omni_status = friendly_omni_status(
+                        str(payload.get("text") or ""))[:30]
             elif kind == "ready":
                 if ui.omni_state:
                     ui.omni_state = "active"
@@ -3185,8 +3213,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 was_active = bool(ui.omni_state)
                 ui.omni_state = ""
                 _flush_voice_queue()
-                ui.omni_status = f"实时问答失败：{err[:22]}"
-                _omni_hint(f"实时问答失败：{err[:22]}")
+                ui.omni_status = "实时问答失败，请稍后再试"
+                _omni_hint(ui.omni_status)
                 if was_active:
                     _append_ui_event(ui_log, "omni_error", error=err[:180])
                 app = payload.get("handoff")
@@ -3340,7 +3368,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.snapshot(snapshot_path)
                 return True
         err = str(res.get("error") or "未知错误")
-        msg = f"实时问答不可用：{err[:22]}"
+        # 用户态只说可恢复结论；原始异常串写进 ui_events/qa_trace 排障。
+        msg = "实时问答不可用，请稍后再试"
         ui.omni_status = msg
         _append_ui_event(ui_log, "omni_unavailable", error=err[:160],
                          trigger=reason)
@@ -3497,7 +3526,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             # 允许同场景重试一次；连续失败则冷却，避免 VLM 超时把 UI 拖死。
             cam_worker["next_at"] = (time.time() + 10.0
                                      if cam_worker["err_streak"] >= 2 else 0.0)
-            ui.camera_message = f"看台面失败：{type(err).__name__}"
+            ui.camera_message = "暂时没看清台面——换个角度或再试一次"
             ui.recipe_status = "相机识别失败——可换角度，或用手机补图/随口说"
             _append_ui_event(ui_log, "camera_recognize_failed", error=type(err).__name__)
             ui.render()
@@ -3576,7 +3605,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if not dishes:
                 ui.pool_confirm = True
                 ui.recipe_confirmed = False
-                ui.recipe_message = msg
+                ui.recipe_message = friendly_recipe_text(msg)
                 ui.recipe_status = "没找到能做的菜——点掉不对的食材，或手机补图/随口说"
                 _speak(msg or ui.recipe_status)
             else:
@@ -3620,9 +3649,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              error=type(e).__name__, source=source)
             _record_audit("select", "recommend_failed",
                           title="推荐失败",
-                          summary=f"{type(e).__name__}: {e}"[:160],
+                          summary="推荐没成功，食材还在，请稍后再试",
                           meta={"ingredients": names,
-                                "error": type(e).__name__},
+                                "error": f"{type(e).__name__}: {e}"[:160]},
                           recipe_photo=True)
         ui.render()
         if snapshot_path:
@@ -5428,7 +5457,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 if str(res.get("kind") or "") == "risk_verify" or reason == "risk_change":
                     _record_audit(
                         "patrol", "verify", title="风险画面复核",
-                        summary=str(res.get("summary") or res.get("observation") or "")[:160],
+                        summary=friendly_patrol_detail(
+                            res.get("summary") or res.get("observation") or "",
+                            fallback="画面核对暂时看不清")[:160],
                         meta={"reason": reason, "status": status,
                               "risk_before": res.get("risk_before"),
                               "risk_after": res.get("risk_after"),
@@ -5441,7 +5472,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 else:
                     _record_audit(
                         "cook", "verify", title="步骤画面核对",
-                        summary=str(res.get("hint") or res.get("observation") or "")[:160],
+                        summary=friendly_patrol_detail(
+                            res.get("hint") or res.get("observation") or "",
+                            fallback="画面核对暂时看不清")[:160],
                         meta={"reason": reason, "status": status,
                               "dish": res.get("dish"), "idx": res.get("step_idx"),
                               "total": res.get("step_total"),
@@ -5455,8 +5488,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         # 画面明确不符/看不清时给一条短提示，不覆盖步骤大字。
         if status == "checked" and ui.page == "recipe" and str(matches or "") in (
                 "no", "danger", "warn", "unknown"):
-            tip = str(res.get("hint") or res.get("observation")
-                      or res.get("summary") or "画面看不清")[:22]
+            raw_tip = str(res.get("hint") or res.get("observation")
+                          or res.get("summary") or "").strip()
+            tip = (friendly_patrol_detail(raw_tip, fallback="画面暂时看不清")
+                   if raw_tip else "画面看不清")[:22]
             try:
                 ui.set_notice(f"画面核对：{tip}", seconds=4.0)
             except Exception:  # noqa: BLE001
@@ -5879,10 +5914,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _user_activity("patrol_failed")
                 _append_ui_event(ui_log, "patrol_failed", error=str(err)[:120])
                 _record_audit("patrol", "failed", title="巡检失败",
-                              summary=str(err)[:160],
+                              summary="巡检没成功，稍后会自动再确认",
                               photo=cap.frame or _audit_live_photo(),
                               meta={"error": str(err)[:240]})
-                ui.set_status(f"巡检失败：{str(err).split(':')[0]}")
+                ui.set_status("巡检暂时没成功，稍后会自动再确认")
                 done += 1
             else:
                 report = job["result"] or {}
@@ -6070,8 +6105,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 else:
                     ui.set_live_frame(None, now=time.time(), error="实时画面准备中…")
             except Exception as e:  # noqa: BLE001 — 抓帧失败保留上一帧、不崩循环
+                print(f"[kitchen] 实时抓帧失败：{type(e).__name__}: {e}",
+                      file=__import__("sys").stderr)
                 ui.set_live_frame(None, now=time.time(),
-                                  error=f"抓帧失败：{type(e).__name__}")
+                                  error="画面暂时不可用，稍后再看")
             # 抓帧/装帧期间如果用户已点屏，优先处理触摸，跳过本轮整屏重绘。
             if pt is None:
                 pt = ui.consume_touch()

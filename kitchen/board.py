@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import brand, settings
+from .user_text import friendly_patrol_alert, friendly_spoken_text
 
 DEFAULT_BUSY_LOCK = "/maixapp/modelbest/run/busy"
 BOARD_FONT = "/maixapp/share/font/SourceHanSansCN-Regular.otf"
@@ -201,6 +202,7 @@ class BoardScreen:
         self._canvas = image.Image(self._w, self._h, bg=image.Color.from_rgb(13, 18, 29))
 
     def show(self, text: str) -> bool:
+        text = friendly_patrol_alert(text)
         try:
             self._init()
             _, image = self._modules()
@@ -652,8 +654,10 @@ def make_push_sink():
             ch = notifier.normalize_channel() or "未设置"
             print(f"[kitchen] 推送未配置（通道 {ch} 凭据缺失），跳过", file=sys.stderr)
             return False
+        safe_msg = friendly_patrol_alert(msg)
         try:
-            return bool(notifier.send_wechat(msg))
+            # 修掉旧调用把正文当 channel 位置参数传的缺陷；标题/正文与 notifier.push_sink 对齐。
+            return bool(notifier.send_wechat(title=brand.BRAND_NAME, content=safe_msg))
         except Exception as e:  # noqa: BLE001
             print(f"[kitchen] 推送失败：{type(e).__name__}: {e}", file=sys.stderr)
             return False
@@ -669,19 +673,22 @@ def make_sinks(*, screen: BoardScreen | None = None,
     voc = voice if voice is not None else make_voice_sink()
 
     def screen_sink(msg: str) -> bool:
-        print(f"<screen_alert> {msg}")
-        return scr.show(msg)
+        safe_msg = friendly_patrol_alert(msg)
+        print(f"<screen_alert> {safe_msg}")
+        return scr.show(safe_msg)
 
     def voice_sink(msg: str) -> bool:
-        print(f"<voice_callout> {msg}")
+        safe_msg = friendly_spoken_text(msg)
+        print(f"<voice_callout> {safe_msg}")
         if isinstance(voc, VoiceSink):
             # 巡检/告警永远使用沉稳男声（与当前 UI 页面无关）
-            return bool(voc(msg, mode="patrol"))
-        return bool(voc(msg))
+            return bool(voc(safe_msg, mode="patrol"))
+        return bool(voc(safe_msg))
 
     def manual_sink(msg: str) -> bool:
-        print(f"<manual_confirm> {msg}")
-        return scr.show(f"请确认：{msg}")
+        safe_msg = friendly_patrol_alert(msg)
+        print(f"<manual_confirm> {safe_msg}")
+        return scr.show(f"请确认：{safe_msg}")
 
     def log_sink(msg: str) -> None:
         print(f"<log_only> {msg}")

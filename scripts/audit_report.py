@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from kitchen import audit_log as audit_mod  # noqa: E402
+from kitchen.user_text import friendly_patrol_summary  # noqa: E402
 
 KIND_ORDER = ("patrol", "pool", "select", "cook")
 KIND_COLORS = {
@@ -146,11 +147,13 @@ def build_markdown(audit_path: str | Path, *, limit: int = 0,
     for i, (line_no, e) in enumerate(shown_pairs, 1):
         kind = str(e.get("kind") or "patrol")
         klabel = audit_mod.KIND_LABELS.get(kind, kind)
-        lines.append(f"### {i}. {_fmt_ts(e.get('ts'))} · [{klabel}] "
-                     f"{e.get('title') or e.get('action') or '事件'}")
+        title = friendly_patrol_summary(
+            e.get('title') or e.get('action') or '事件', fallback='事件')
+        lines.append(f"### {i}. {_fmt_ts(e.get('ts'))} · [{klabel}] {title}")
         lines.append("")
-        if e.get("summary"):
-            lines.append(str(e.get("summary")))
+        summary = friendly_patrol_summary(e.get("summary") or "")
+        if summary:
+            lines.append(summary)
             lines.append("")
         photo_path, status, note = _photo_from_issues(e, audit_path, line_no, issues)
         rel = str(e.get("photo") or "")
@@ -256,8 +259,8 @@ def build_html(audit_path: str | Path, *, limit: int = 0,
           </div>
           <div class="card-body">
             <div class="card-top">{badge(klabel, kcolor)}<time>{esc(_fmt_ts(e.get('ts')))}</time></div>
-            <h2>{esc(str(e.get('title') or e.get('action') or '事件'))}</h2>
-            <p class="summary">{esc(str(e.get('summary') or ''))}</p>
+            <h2>{esc(friendly_patrol_summary(e.get('title') or e.get('action') or '事件', fallback='事件'))}</h2>
+            <p class="summary">{esc(friendly_patrol_summary(e.get('summary') or ''))}</p>
             {table_html}
             {details_html}
           </div>

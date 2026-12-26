@@ -189,3 +189,205 @@ def test_console_audit_summary_sanitized():
     }, 1, "none", "", {})
     assert "JSON" not in item["summary"]
     assert item["summary"]
+
+
+def test_generic_user_text_helpers_cover_all_error_shapes():
+    from kitchen.user_text import (friendly_live_error, friendly_notice,
+                                   friendly_omni_status, friendly_recipe_text,
+                                   friendly_spoken_text, friendly_status,
+                                   looks_technical)
+    for raw in (
+        "巡检失败：RuntimeError: boom",
+        "本机 Omni 服务启动异常：OSError: [Errno 2] ...",
+        "实时问答失败：InvalidStatus: HTTP 404",
+        "抓帧失败：CameraBusy",
+        "播放失败：TypeError: expected str",
+        "响应结构异常（ValueError）",
+        "Expecting value: line 1 column 1 (char 0)",
+    ):
+        assert looks_technical(raw), raw
+        for out in (friendly_status(raw), friendly_notice(raw),
+                    friendly_recipe_text(raw), friendly_spoken_text(raw),
+                    friendly_live_error(raw)):
+            assert out and not looks_technical(out), (raw, out)
+            assert not any(tok in out for tok in
+                           ("RuntimeError", "OSError", "InvalidStatus",
+                            "HTTP 404", "CameraBusy", "ValueError",
+                            "Expecting value", "Errno", "JSON")), out
+    # 正常的用户提示原样保留
+    assert friendly_status("语音识别失败——没听清，再说一次") == "语音识别失败——没听清，再说一次"
+    assert friendly_status("烹饪模式 · 第 2 步") == "烹饪模式 · 第 2 步"
+    assert friendly_live_error("画面暂时不可用") == "画面暂时不可用"
+    assert friendly_omni_status("正在听你说…") == "正在听你说…"
+    assert friendly_omni_status("实时问答失败：mock_omni_disconnected") == "实时问答失败，请稍后再试"
+    assert friendly_omni_status("实时问答不可用：RuntimeError") == "实时问答不可用，请稍后再试"
+
+
+def test_board_ui_all_error_fields_and_canvas_sanitized(tmp_path):
+    from tests.test_board_ui import _make_ui
+
+    ui, _fake = _make_ui(tmp_path)
+    ui.page = "recipe"
+    ui.set_status("巡检失败：RuntimeError: boom")
+    ui.set_notice("首问没自动送达：tts: URLError", seconds=10.0)
+    ui.set_dishes([], "推荐失败：ValueError: bad json")
+    ui.set_live_frame(None, now=time.time(), error="抓帧失败：CameraBusy")
+    ui.omni_state = "active"
+    ui.omni_status = "本机 Omni 服务启动异常：OSError: [Errno 2]"
+    ui.camera_message = "看台面失败：KeyError"
+    ui.voice_prompt = "语音识别失败：JSONDecodeError"
+    # 故意直接塞入历史遗留技术串：渲染层仍须守门
+    ui.recipe_status = "响应结构异常（TypeError）"
+    ui.alert = "[kitchen] 灶台判定失败转人工 (未知)"
+    ui.audit_entries = [{
+        "ts": time.time(), "kind": "patrol", "action": "round",
+        "title": "巡检 · JSON 损坏", "summary": "判定失败（RuntimeError），转人工",
+    }]
+    ui.audit_sel = 0
+    for page in ("recipe", "cooking", "recipe_home", "voice", "audit", "patrol", "omni"):
+        ui.page = page
+        ui.render()
+        joined = "\n".join(t[2] for t in ui._disp.last.texts)
+        for bad in ("RuntimeError", "OSError", "TypeError", "KeyError",
+                    "ValueError", "JSON", "解析", "判定失败", "转人工",
+                    "事件链", "InvalidStatus", "HTTP 404", "CameraBusy",
+                    "Errno", "播放失败"):
+            assert bad not in joined, (page, bad, joined)
+    assert "CameraBusy" in ui.live_error  # 原始诊断仍保留在状态变量/审计中
+    assert "RuntimeError" not in ui.status and "JSON" not in ui.notice
+
+
+def test_voice_callout_and_board_sinks_sanitize_technical_text(tmp_path):
+    from kitchen import board as board_mod
+    from tests.test_board_ui import _make_ui
+
+    ui, _fake = _make_ui(tmp_path)
+    calls = []
+    sinks = board_ui_build_sinks(ui, log_fn=calls.append)
+    assert sinks["voice_callout"]("播放失败：RuntimeError: boom") is True
+    assert any("<voice_callout>" in c and "RuntimeError" not in c for c in calls)
+
+    class _FakeScreen:
+        def __init__(self):
+            self.lines = []
+        def show(self, text):
+            self.lines.append(text)
+            return True
+    class _FakeVoice:
+        def __init__(self):
+            self.lines = []
+        def __call__(self, text, mode=None):
+            self.lines.append(text)
+            return True
+    scr, voc = _FakeScreen(), _FakeVoice()
+    board_sinks = board_mod.make_sinks(screen=scr, voice=voc, push=False)
+    assert board_sinks["screen_alert"]("[厨房] 灶台判定失败转人工 (未知)") is True
+    assert board_sinks["screen_alert"]("[厨房] 灶台明火 (高)") is True
+    assert "JSON" not in scr.lines[0] and "转人工" not in scr.lines[0]
+    assert scr.lines[1] == "[厨房] 灶台明火 (高)"
+    assert board_sinks["voice_callout"]("播放失败：OSError: boom") is True
+    assert "OSError" not in voc.lines[0] and "播放失败" not in voc.lines[0]
+
+
+def board_ui_build_sinks(ui, *, log_fn):
+    from kitchen import board_ui
+    return board_ui.build_sinks(ui, push=False, voice=False, log_fn=log_fn)
+
+
+def test_push_sinks_never_send_technical_hazard_text(monkeypatch):
+    from kitchen import board as board_mod, notifier
+
+    sent = []
+    monkeypatch.setattr(notifier, "channel_ready", lambda: True)
+    def fake_send(*a, **k):
+        content = k.get("content", a[2] if len(a) > 2 else "")
+        sent.append(content)
+        return True
+    monkeypatch.setattr(notifier, "send_wechat", fake_send)
+    for sink in (board_mod.make_push_sink(), notifier.push_sink()):
+        assert sink("[厨房] 灶台判定失败转人工 (未知)") is True
+        assert sink("[厨房] 灶台明火 (高)") is True
+    for i, text in enumerate(sent):
+        assert "JSON" not in text and "转人工" not in text and "判定失败" not in text
+        if i % 2 == 1:
+            assert text == "[厨房] 灶台明火 (高)"
+
+
+def test_diet_dialogue_exception_reply_has_no_class_name():
+    from kitchen.diet_dialogue import DietDialogue
+
+    class _BoomMemory:
+        def entries(self): return []
+    d = DietDialogue(_BoomMemory())
+    def boom(*a, **k):
+        raise RuntimeError("exploded")
+    d._handle = boom
+    r = d.handle("记一下这顿 西红柿炒鸡蛋 1人份")
+    assert r["intent"] == "diet_error"
+    assert "饮食记录这一步没成功" in r["reply"]
+    assert "RuntimeError" not in r["reply"] and "exploded" not in r["reply"]
+    assert r.get("error") == "RuntimeError"
+
+
+def test_photo_delete_failure_message_and_event(tmp_path, monkeypatch):
+    from kitchen.photo_inbox import PhotoInbox
+
+    inbox = PhotoInbox(tmp_path)
+    p = inbox.inbox_dir / "p.jpg"
+    p.write_bytes(b"x")
+    orig_unlink = Path.unlink
+    def fail_unlink(self, *a, **k):
+        if self == p:
+            raise OSError("disk full")
+        return orig_unlink(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    r = inbox.delete("p.jpg")
+    assert r["ok"] is False and r["reason"] == "delete_failed"
+    assert "OSError" not in r["message"] and "disk full" not in r["message"]
+    events = [json.loads(line) for line in inbox.events_path.read_text().splitlines() if line]
+    assert any(e.get("kind") == "upload_delete_failed" and e.get("error") == "OSError"
+               for e in events)
+
+
+def test_console_http_and_audit_meta_never_expose_internal_errors(tmp_path):
+    from kitchen import console as console_mod
+    from tests.test_unified_console_cro import _Server
+
+    assert "RuntimeError" not in console_mod._safe_error_message(
+        RuntimeError("boom"))
+    assert console_mod._safe_error_message(ValueError("食材名称不能为空")) == "食材名称不能为空"
+    assert "Expecting value" not in console_mod._safe_error_message(
+        ValueError("Expecting value: line 1 column 1 (char 0)"))
+    item = {
+        "ts": time.time(), "kind": "patrol", "action": "round",
+        "title": "巡检 · JSON 损坏",
+        "summary": "判定失败（RuntimeError），转人工",
+        "meta": {"detail": [{"target_label": "灶台", "normal": False,
+                             "summary": "JSON 损坏",
+                             "hazards": ["判定失败转人工"]}]},
+    }
+    c = object.__new__(console_mod.ConsoleApp)
+    out = c._audit_item(item, 1, "none", "", {})
+    for bad in ("JSON", "RuntimeError", "转人工", "判定失败", "事件链"):
+        assert bad not in out["title"] and bad not in out["summary"]
+        assert bad not in out["meta"]["detail"][0]["summary"]
+        assert all(bad not in h for h in out["meta"]["detail"][0]["hazards"])
+
+    srv = _Server(tmp_path, now_fn=lambda: 1766380000.0)
+    try:
+        srv.app.dashboard = boom_dashboard
+        st, _, body = srv.get("/api/dashboard")
+        data = json.loads(body.decode("utf-8"))
+        assert st == 500 and data["ok"] is False
+        assert "ZeroDivisionError" not in data["error"]
+        assert "division" not in data["error"]
+        assert "JSON" not in data["error"]
+        st, bad = srv.post_raw("/api/pantry/add", b"{bad", {"Content-Type": "application/json"})
+        assert st == 400 and bad["ok"] is False
+        assert "JSON" not in bad["error"] and "line 1" not in bad["error"]
+    finally:
+        srv.close()
+
+
+def boom_dashboard(*a, **k):
+    raise ZeroDivisionError("division by zero")

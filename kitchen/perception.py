@@ -126,7 +126,10 @@ def hazard_is_actionable(h) -> bool:
         return True
     evidence = str(h.get("evidence") or "").strip()
     conf = normalize_confidence(h.get("confidence", ""))
-    if conf not in ("高", "中") and not evidence:
+    # 明确的厨房安全词（干烧/明火/燃气…）即使模型置信度字段畸形也必须保守告警；
+    # 低置信且无依据只用来抑制非危险词的脑补（如药瓶杂物）。
+    danger = bool(_KITCHEN_DANGER_RE.search(item + " " + evidence))
+    if conf not in ("高", "中") and not evidence and not danger:
         return False
     if _CLUTTER_HAZARD_RE.search(item):
         blob = item + " " + evidence

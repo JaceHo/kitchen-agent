@@ -421,9 +421,9 @@ async function up(){
     }else{
       $('b').style.display='block';
       $('b').textContent='重新上传';
-      show('上传失败：'+(j.message||j.reason||'未知'),'err');
+      show('上传失败：'+(j.message||'请再试一次'),'err');
     }
-  }catch(e){$('b').style.display='block'; $('b').textContent='重新上传'; show('上传出错：'+e,'err')}
+  }catch(e){$('b').style.display='block'; $('b').textContent='重新上传'; show('上传没成功，请检查网络后再试','err')}
   finally{b.disabled=!(chosen||(inp&&inp.files&&inp.files[0]))}
 }
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeView()});
@@ -801,8 +801,12 @@ class PhotoInbox:
                 size = f.stat().st_size
                 f.unlink()
             except OSError as e:
+                _append_jsonl(self.events_path, {
+                    "ts": round(time.time(), 3), "kind": "upload_delete_failed",
+                    "name": safe, "error": type(e).__name__,
+                })
                 return {"ok": False, "reason": "delete_failed",
-                        "message": f"删除失败：{type(e).__name__}"}
+                        "message": "照片删除失败，请稍后再试"}
             _append_jsonl(self.events_path, {
                 "ts": round(time.time(), 3), "kind": "upload_deleted",
                 "name": safe, "bytes": size,

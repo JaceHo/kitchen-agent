@@ -1543,7 +1543,9 @@ class RealtimeEngine:
                         from . import local_omni
                         await asyncio.to_thread(local_omni.ensure_service)
                     except Exception as e:  # noqa: BLE001 — 起服务失败由建连报错兜底
-                        self._emit("status", {"text": f"本机 Omni 服务启动异常：{type(e).__name__}"})
+                        print(f"[kitchen] 本机 Omni 服务启动异常：{type(e).__name__}: {e}",
+                              file=__import__("sys").stderr)
+                        self._emit("status", {"text": "本机实时问答启动稍慢，正在重试…"})
                 self._emit("status", {"text": "连接本机 Omni…"})
             else:
                 self._emit("status", {"text": "连接 MAP…"})
