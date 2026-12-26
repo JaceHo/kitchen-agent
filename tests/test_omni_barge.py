@@ -287,7 +287,17 @@ def test_engine_barge_in_stops_playback_sends_fl_and_replays_user_speech():
         assert audio.stopped_speaker >= 1
         assert audio.started_speaker >= 2
         assert any(e[0] == "interrupted" for e in events)
-        # FL 后跟着重放的用户语音（非全零、非 FL）
+        # FL 后跟着重放的用户语音（非全零、非 FL）；现在 FL/listen 后要等 0.35s
+        # 收全用户话尾再取快照，重放会比 FL 晚到。
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
+            replay = ws.sent[fl_idx + 1:]
+            if any(
+                m.get("type") == "input.append" and not (m.get("input") or {}).get("force_listen")
+                and base64.b64decode((m.get("input") or {}).get("audio", "")) != b"\x00" * omni_realtime.MAX_AUDIO
+                for m in replay):
+                break
+            await asyncio.sleep(0.02)
         replay = ws.sent[fl_idx + 1:]
         assert replay and any(
             m.get("type") == "input.append" and not (m.get("input") or {}).get("force_listen")
