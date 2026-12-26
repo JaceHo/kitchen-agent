@@ -1723,6 +1723,31 @@ class RealtimeEngine:
         self._emit("initial_question", {
             "ok": False, "reason": str(reason or "failed")[:160]})
 
+    async def _far_clock_sync(self, audio) -> None:
+        """把 AEC 的 far 时钟追平 near（每 ~40ms 补推零静音）。
+
+        2026-12-26 真板实测：官方 Speaker 的 keepalive 在播放结束后要等
+        aplay 排水余量且把基准重置到当下，每说一句 far 就落后 near
+        0.2–0.35s；固定 160ms 延迟下 `_far_read(near_n-delay)` 越界返回
+        None，AEC 整段直通、far 门控恒为 0、TTS 回声反复误打断。
+        这里直接按两端的样本计数补零，让 far_n 持续贴合 near_n。
+        """
+        rate = 16000
+        margin = int(rate * 0.04)
+        while not self._stop.is_set():
+            await asyncio.sleep(0.04)
+            aec = getattr(audio, "_aec", None)
+            if aec is None:
+                continue
+            try:
+                near_n = int(getattr(aec, "_near_n", 0))
+                far_n = int(getattr(aec, "_far_n", 0))
+                gap = near_n - far_n
+                if gap > margin:
+                    aec.push_far(b"\x00\x00" * min(gap, rate * 2))
+            except Exception:
+                pass
+
     async def _wait_initial_output_settle(self, player) -> None:
         """等会话刚建立时的欢迎语/首答输出结束，再注入首问音频。
 
@@ -1992,6 +2017,7 @@ class RealtimeEngine:
         player: PacedSpeaker | None = None
         session: RealtimeSession | None = None
         recv_task: asyncio.Task | None = None
+        sync_task: asyncio.Task | None = None
         prep_task: asyncio.Future | None = None
         paused = False
         try:
@@ -2114,8 +2140,10 @@ class RealtimeEngine:
                         try:
                             n = max(1, int(nbytes) // 2)
                             near_n = int(getattr(_aec, "_near_n", 0))
+                            far_n = int(getattr(_aec, "_far_n", 0))
                             delay = int(getattr(_aec, "_delay", 0))
-                            seg = _aec._far_read(near_n - n - delay, n)
+                            start = min(near_n - n - delay, far_n - n)
+                            seg = _aec._far_read(max(0, start), n)
                             return far_ref_rms(seg)
                         except Exception:
                             return 0.0
@@ -2219,6 +2247,7 @@ class RealtimeEngine:
                 recv_task = asyncio.create_task(self._receive_loop(session, player))
                 self._emit("ready", {"mode": "inline"})
                 audio.start_mic()
+                sync_task = asyncio.create_task(self._far_clock_sync(audio))
                 if prep_task is not None:
                     await self._wait_initial_output_settle(player)
                     await self._deliver_initial_audio(prep_task, session, recv_task)
@@ -2235,6 +2264,10 @@ class RealtimeEngine:
             if not self._stop.is_set():
                 self._emit("error", {"error": f"{type(e).__name__}: {e}"})
         finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await sync_task
             if self._barge_task is not None:
                 if not self._barge_task.done():
                     self._barge_task.cancel()
