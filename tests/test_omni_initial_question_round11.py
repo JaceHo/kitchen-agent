@@ -88,6 +88,9 @@ class RecWS:
                 await self.incoming.put(json.dumps({
                     "type": "response.output.delta", "kind": "listen"}))
         elif msg.get("type") == "input.append":
+            # force_listen 静音帧只用于打断当前生成，不计入 turn 单元数。
+            if (msg.get("input") or {}).get("force_listen"):
+                return
             self.inputs += 1
             self.input_times.append(time.monotonic())
             if self.inputs == self.reply_at:
@@ -377,6 +380,7 @@ def test_engine_injects_tts_question_before_mic_then_plays_answer(protocol, url)
     # 首问 1s → 1s 音频 + 1s 尾部静音 = 2 个 input.append；
     # MAP 还要先送 MAP_FORCE_LISTEN_WARMUP_UNITS 个热身静音（服务端默认吞前 3 个 unit）。
     warmup = 0 if protocol == "local" else omni_realtime.MAP_FORCE_LISTEN_WARMUP_UNITS
+    fl = 0 if protocol == "local" else 1  # MAP 首问前先发 force_listen 静音帧
     reply_at = warmup + 3
     ws = RecWS(reply_at=reply_at, queue_done=(protocol != "local"))
     seen: list[str] = []
@@ -389,15 +393,18 @@ def test_engine_injects_tts_question_before_mic_then_plays_answer(protocol, url)
         cfg, ws, initial_audio_fn=fake_tts, reply_at=reply_at)
     assert seen == [QUESTION]
     inputs = [m for m in ws.sent if m.get("type") == "input.append"]
-    assert len(inputs) == warmup + 3, "应先发首问合成语音+静音，再发 1 条麦克风音频"
+    assert len(inputs) == fl + warmup + 3, "应先发首问合成语音+静音，再发 1 条麦克风音频"
     silence_unit = b"\x00" * omni_realtime.MAX_AUDIO
-    # 前 warmup 条 = MAP 热身静音；随后是首问音频 + 尾部静音
-    for m in inputs[:warmup]:
+    if fl:
+        assert inputs[0]["input"].get("force_listen") is True
+        assert base64.b64decode(inputs[0]["input"]["audio"]) == silence_unit
+    # 接着 warmup 条 = MAP 热身静音；随后是首问音频 + 尾部静音
+    for m in inputs[fl:fl + warmup]:
         assert base64.b64decode(m["input"]["audio"]) == silence_unit
-    assert base64.b64decode(inputs[warmup]["input"]["audio"]) == _f32_pcm(1)
-    assert base64.b64decode(inputs[warmup + 1]["input"]["audio"]) == silence_unit
+    assert base64.b64decode(inputs[fl + warmup]["input"]["audio"]) == _f32_pcm(1)
+    assert base64.b64decode(inputs[fl + warmup + 1]["input"]["audio"]) == silence_unit
     # 最后一条才是麦克风；帧一直带 JPEG
-    assert base64.b64decode(inputs[warmup + 2]["input"]["audio"]) == \
+    assert base64.b64decode(inputs[fl + warmup + 2]["input"]["audio"]) == \
         omni_realtime.pcm16_to_float16k(MIC_UNIT)
     assert all(base64.b64decode(m["input"]["video_frames"][0]) == JPEG for m in inputs)
     assert order.index("start_speaker") < order.index("start_mic") < order.index("initial_question")
@@ -560,7 +567,8 @@ def test_omni_mode_passes_initial_question_and_audio_fn():
     assert _wait_until(lambda: not mode._thread or not mode._thread.is_alive())
     assert seen_q == [QUESTION]
     inputs = [m for m in ws.sent if m.get("type") == "input.append"]
-    assert len(inputs) == 6
+    assert any(m["input"].get("force_listen") for m in inputs)
+    assert len([m for m in inputs if not m["input"].get("force_listen")]) == 6
     kinds = [k for _, k, _ in events]
     assert "error" not in kinds and "ready" in kinds and "text" in kinds
     iq = [p for _, k, p in events if k == "initial_question"][0]
