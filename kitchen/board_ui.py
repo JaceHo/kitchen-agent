@@ -3735,6 +3735,19 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.recipe_status = "已打断，请说新的问题"
                     _append_ui_event(ui_log, "omni_interrupted",
                                      reason=str(payload.get("reason") or "voice")[:40])
+            elif kind == "barge_confirmed":
+                if ui.omni_state:
+                    _append_ui_event(
+                        ui_log, "omni_barge_confirmed",
+                        source=str(payload.get("source") or "followup")[:40])
+            elif kind == "resumed":
+                if ui.omni_state:
+                    ui.omni_status = "继续刚才的回答…"
+                    _append_ui_event(
+                        ui_log, "omni_resumed",
+                        chunks=int(payload.get("chunks") or 0),
+                        reason=str(payload.get("reason") or "false_interruption")[:40])
+                    need_render = True
             elif kind == "initial_question":
                 if ui.omni_state:
                     ok_iq = bool(payload.get("ok"))
