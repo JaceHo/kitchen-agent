@@ -2174,13 +2174,11 @@ def _append_ui_event(path: str | None, event: str, **props) -> None:
 
 
 def notify_cook_reminders(cook, due_timers, push_fn, *, ui_log: str | None = None,
-                           async_send: bool = True,
-                           image_path: str | None = None) -> bool:
+                           async_send: bool = True) -> bool:
     """把做菜步骤计时/独立提醒到点经飞书等推送通道发出（不阻塞 UI 主循环）。
 
     - 只负责推送：语音/屏幕/审计仍由主循环既有路径处理；
-    - 推送内容含菜品与到点说明，可附当前台面实时帧（压缩小图）；成功/失败都写
-      ui_events.cook_notify 留证；
+    - 推送内容含菜品与到点说明；成功/失败都写 ui_events.cook_notify 留证；
     - async_send=True 时在 daemon 线程发送（HTTP 超时 5s 不能卡屏幕触摸）；
       测试或脚本可传 False 同步取结果。
     """
@@ -2205,11 +2203,7 @@ def notify_cook_reminders(cook, due_timers, push_fn, *, ui_log: str | None = Non
     def _send() -> bool:
         ok = False
         try:
-            send_with_image = getattr(push_fn, "send_with_image", None)
-            if callable(send_with_image):
-                ok = bool(send_with_image(content, image_path=image_path))
-            else:
-                ok = bool(push_fn(content))
+            ok = bool(push_fn(content))
         except Exception as e:  # noqa: BLE001 — 推送失败不影响已发生的语音/屏幕提醒
             print(f"[kitchen] 做菜提醒推送失败：{type(e).__name__}: {e}",
                   file=__import__("sys").stderr)
@@ -2397,14 +2391,20 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             return False
         _hh_watch["next"] = now_m + 1.0
         sig = _hh_file_sig()
-        if sig is None:
+        gone = sig is None
+        if gone:
+            # 文件被删除（例如管理台恢复上一套到「无预设」）：之前有预设才回落默认参数；
+            # 启动时本来就没有 household.json 的情况不重复处理。
+            had_file = _hh_watch["sig"] is not None
             _hh_watch["sig"] = None
-            return False
-        if sig == _hh_watch["sig"]:
-            return False
-        _hh_watch["sig"] = sig
-        if household_presets.load_active(d) is None:
-            return False
+            if not had_file:
+                return False
+        else:
+            if sig == _hh_watch["sig"]:
+                return False
+            _hh_watch["sig"] = sig
+            if household_presets.load_active(d) is None:
+                return False
         try:
             cfg = household_presets.runtime_settings(d)
             s = cfg["safety"]
@@ -2424,7 +2424,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             _append_ui_event(
                 ui_log, "household_reloaded",
                 preset=cfg.get("preset_id") or "",
-                label=cfg.get("label") or "",
+                label=cfg.get("label") or ("默认参数" if gone else ""),
                 stove_hot_threshold=s["stove_hot_threshold"],
                 person_grace_sec=s["person_grace_sec"],
                 away_return_grace_sec=s["away_return_grace_sec"],
@@ -6028,11 +6028,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                             "feedback": ui.feedback_meta(
                                                 "timer_due", source="cook_timer")})
                     _cook_push = (sinks or {}).get("cook_push") if isinstance(sinks, dict) else None
-                    _cook_img = (getattr(ui, "live_frame", None)
-                                 or getattr(ui, "recipe_frame", None)
-                                 or getattr(cap, "frame", None))
                     notify_cook_reminders(ui.cook, due_timers, _cook_push,
-                                          ui_log=ui_log, image_path=_cook_img)
+                                          ui_log=ui_log)
             except Exception as e:  # noqa: BLE001 — 脏计时/异常不能打崩 UI 主循环
                 _append_ui_event(ui_log, "cook_timer_error",
                                  error=f"{type(e).__name__}: {e}"[:120])

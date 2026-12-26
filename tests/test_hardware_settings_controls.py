@@ -352,3 +352,47 @@ def test_power_policy_reconfigure_and_board_ui_hot_reload(tmp_path):
     assert r["idle_dim_sec"] == 0.2 and r["idle_sleep_sec"] == 0.6
     assert r["voice_patrol"] == "浑厚男声" and r["voice_recipe"] == "清亮女声"
     assert any(e.get("event") == "power_sleep" for e in ev)
+
+
+def test_board_ui_hot_reload_falls_back_to_defaults_when_household_removed(tmp_path):
+    household_presets.save_hardware_settings(tmp_path, {
+        "safety": {"stove_hot_threshold": 0.71, "person_grace_sec": 45,
+                   "away_return_grace_sec": 22, "ack_sec": 100},
+        "power": {"idle_dim_sec": 20, "idle_sleep_sec": 60},
+    })
+    state_mod.apply_runtime_limits(stove_hot_threshold=0.71, person_grace_sec=45,
+                                   away_return_grace_sec=22, ack_sec=100)
+    ui, disp, touch = _make_ui()
+    frame = tmp_path / "f.jpg"
+    frame.write_bytes(b"fakejpeg")
+    t0 = time.time()
+
+    def remover():
+        time.sleep(0.25)
+        (tmp_path / "household.json").unlink()
+
+    th = threading.Thread(target=remover, daemon=True)
+    th.start()
+    try:
+        board_ui.run_ui_loop(
+            ui, lambda t: str(frame),
+            lambda p: {"normal": True, "hazards": [], "summary": "无异常",
+                       "confidence": "高", "person_present": True},
+            targets=[{"id": "stove", "label": "灶台"}],
+            log_path=str(tmp_path / "events.jsonl"),
+            state=KitchenState(mode="home"), mode="home", interval=999, rounds=0,
+            sinks={}, need_exit=lambda: time.time() - t0 > 1.4,
+            idle_dim_sec=20, idle_sleep_sec=60,
+        )
+    finally:
+        th.join(timeout=2)
+
+    lim = state_mod.runtime_limits()
+    assert lim == {"STOVE_HOT_THRESHOLD": 0.5, "PERSON_GRACE_SEC": 60.0,
+                   "AWAY_RETURN_GRACE_SEC": 30.0, "ACK_SEC": 90.0}
+    ev = _events(tmp_path / "ui_events.jsonl")
+    reloaded = [e for e in ev if e.get("event") == "household_reloaded"]
+    assert len(reloaded) == 1
+    assert reloaded[0]["label"] == "默认参数"
+    assert reloaded[0]["stove_hot_threshold"] == 0.5
+    assert reloaded[0]["idle_sleep_sec"] == 90.0
