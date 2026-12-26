@@ -368,3 +368,12 @@ def test_far_ref_rms_reads_normalized_float32_ring_segment():
     # 半幅 0.1 的块应读成 0.1 左右，而不是 astype("<i2") 后的 0
     seg2 = np.full(480, 0.1, np.float32)
     assert omni_realtime.far_ref_rms(seg2) > 0.09
+
+
+def test_board_ui_barge_probe_payload_does_not_collide_with_path_param():
+    import ast
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "kitchen" / "board_ui.py"
+    text = src.read_text()
+    assert '"probe": "aec" if raw is not None else "duck"' not in text
+    assert 'if k not in ("path", "event")' in text

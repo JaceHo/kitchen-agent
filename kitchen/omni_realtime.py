@@ -1224,6 +1224,7 @@ def _install_near_probe(audio, on_live) -> bool:
     aec = getattr(audio, "_aec", None)
     cancel = getattr(aec, "cancel", None) if aec is not None else None
     if callable(cancel):
+        _err_once = [False]
         def _wrapped_cancel(data):
             out = cancel(data)
             try:
@@ -1231,8 +1232,13 @@ def _install_near_probe(audio, on_live) -> bool:
                     on_live(bytes(out), bytes(out), False, bytes(data))
                 except TypeError:
                     on_live(bytes(out), bytes(out), False)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001
+                if not _err_once[0]:
+                    _err_once[0] = True
+                    import traceback
+                    print("[barge] near probe error: " + repr(e),
+                          file=sys.stderr, flush=True)
+                    traceback.print_exc()
             return out
         try:
             aec.cancel = _wrapped_cancel
@@ -1403,6 +1409,7 @@ class RealtimeEngine:
         self._backend = "本机 Omni" if self._protocol == "local" else "MAP"
         self._text_buf = ""
         self._speaking = False
+        self._last_output_ts = 0.0
         self.initial_question = str(initial_question or "").strip()[:160]
         self._initial_audio_fn = initial_audio_fn
         self._user_asr_fn = user_asr_fn if callable(user_asr_fn) else None
@@ -1553,6 +1560,7 @@ class RealtimeEngine:
                     continue
                 delta = str(event.get("text", "") or "")
                 if delta:
+                    self._last_output_ts = time.monotonic()
                     self._text_buf = (self._text_buf + delta)[-600:]
                     shown = (_local_display_text(self._text_buf)
                              if session.is_local else self._text_buf)
@@ -1586,6 +1594,7 @@ class RealtimeEngine:
                 except Exception:  # noqa: BLE001 — 单块坏音频跳过，不打断会话
                     continue
                 if pcm:
+                    self._last_output_ts = time.monotonic()
                     if not self._speaking:
                         self._speaking = True
                         self._emit("speaking", {"on": True})
@@ -1713,6 +1722,58 @@ class RealtimeEngine:
     def _emit_initial_fail(self, reason: str) -> None:
         self._emit("initial_question", {
             "ok": False, "reason": str(reason or "failed")[:160]})
+
+    async def _far_clock_sync(self, audio) -> None:
+        """把 AEC 的 far 时钟追平 near（每 ~40ms 补推零静音）。
+
+        2026-12-26 真板实测：官方 Speaker 的 keepalive 在播放结束后要等
+        aplay 排水余量且把基准重置到当下，每说一句 far 就落后 near
+        0.2–0.35s；固定 160ms 延迟下 `_far_read(near_n-delay)` 越界返回
+        None，AEC 整段直通、far 门控恒为 0、TTS 回声反复误打断。
+        这里直接按两端的样本计数补零，让 far_n 持续贴合 near_n。
+        """
+        rate = 16000
+        margin = int(rate * 0.04)
+        while not self._stop.is_set():
+            await asyncio.sleep(0.04)
+            aec = getattr(audio, "_aec", None)
+            if aec is None:
+                continue
+            try:
+                near_n = int(getattr(aec, "_near_n", 0))
+                far_n = int(getattr(aec, "_far_n", 0))
+                gap = near_n - far_n
+                if gap > margin:
+                    aec.push_far(b"\x00\x00" * min(gap, rate * 2))
+            except Exception:
+                pass
+
+    async def _wait_initial_output_settle(self, player) -> None:
+        """等会话刚建立时的欢迎语/首答输出结束，再注入首问音频。
+
+        2026-12-26 真板实测：MAP 在 session.created 后立即输出一小段欢迎/回应，
+        此时直接发首问会被服务端当成“回答中的普通 input”吞掉（无任何回答）。
+        先等首个输出出现（最多 1.2s）并静默 0.7s（且扬声器已排空），再注入首问。
+        """
+        start = time.monotonic()
+        seen = False
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if self._last_output_ts > 0:
+                seen = True
+            if seen:
+                quiet = now - self._last_output_ts
+                try:
+                    playing = bool(player.playing())
+                except Exception:
+                    playing = False
+                if quiet >= 0.7 and not playing:
+                    return
+                if now - start > 12.0:
+                    return
+            elif now - start > 1.2:
+                return
+            await asyncio.sleep(0.05)
 
     async def _deliver_initial_audio(self, prep_task: asyncio.Future,
                                      session: RealtimeSession,
@@ -1956,6 +2017,7 @@ class RealtimeEngine:
         player: PacedSpeaker | None = None
         session: RealtimeSession | None = None
         recv_task: asyncio.Task | None = None
+        sync_task: asyncio.Task | None = None
         prep_task: asyncio.Future | None = None
         paused = False
         try:
@@ -2048,7 +2110,7 @@ class RealtimeEngine:
                     ring = omni_barge.BargeAudioBuffer()
 
                     _aec_obj = getattr(audio, "_aec", None)
-                    _aec_cache = [0.0, True]
+                    _aec_cache = [0.0, True, {}]
 
                     def _aec_ready(now):
                         if _aec_obj is None or not bool(getattr(
@@ -2059,6 +2121,7 @@ class RealtimeEngine:
                         _aec_cache[0] = now
                         try:
                             st = _aec_obj.stats()
+                            _aec_cache[2] = st
                             min_sup = float(getattr(
                                 self.config, "barge_min_aec_suppress_db", 3.0))
                             sup = float(st.get("suppress_db", 999.0))
@@ -2077,8 +2140,10 @@ class RealtimeEngine:
                         try:
                             n = max(1, int(nbytes) // 2)
                             near_n = int(getattr(_aec, "_near_n", 0))
+                            far_n = int(getattr(_aec, "_far_n", 0))
                             delay = int(getattr(_aec, "_delay", 0))
-                            seg = _aec._far_read(near_n - n - delay, n)
+                            start = min(near_n - n - delay, far_n - n)
+                            seg = _aec._far_read(max(0, start), n)
                             return far_ref_rms(seg)
                         except Exception:
                             return 0.0
@@ -2089,8 +2154,10 @@ class RealtimeEngine:
                         # 重放用 post-AEC/pre-duck：post 在播放期被 duck 到 0.2，
                         # 重放给 MAP 会小 14dB，ASR 容易听错/听不到。
                         _ring.append(now, pre)
-                        playing = _player.playing()
-                        if playing and not _aec_ready(now):
+                        _speaking = _player.playing()
+                        playing = _speaking
+                        _aec_ok = _aec_ready(now)
+                        if playing and not _aec_ok:
                             # AEC 未锁定/未收敛时板端回声就是原始满幅麦克风信号，
                             # 纯能量 VAD 会把 TTS 回声当真打断；先只缓冲不触发。
                             playing = False
@@ -2124,7 +2191,7 @@ class RealtimeEngine:
                                 "far": round(float(far_rms), 4),
                                 "base": round(_base_now, 4),
                                 "thr": round(_thr_now, 4),
-                                "path": "aec" if raw is not None else "duck",
+                                "probe": "aec" if raw is not None else "duck",
                                 "aec_delay": _st.get("delay_ms"),
                                 "far_s": round(float(_st.get("far_s", 0.0)), 1),
                                 "near_s": round(float(_st.get("near_s", 0.0)), 1),
@@ -2137,28 +2204,35 @@ class RealtimeEngine:
                                 "t": 0.0, "n": 0, "max_rms": 0.0, "max_raw": 0.0,
                                 "max_far": 0.0, "max_thr": 0.0, "above": 0,
                             })
-                            if playing or self._await_false_check:
-                                _pr["n"] += 1
-                                _pr["max_rms"] = max(_pr["max_rms"], _rms_now)
-                                _pr["max_raw"] = max(_pr["max_raw"], _raw_now)
-                                _pr["max_far"] = max(_pr["max_far"], float(far_rms))
-                                _pr["max_thr"] = max(_pr["max_thr"], _thr_now)
-                                if _rms_now >= _thr_now:
-                                    _pr["above"] += 1
-                                if now - _pr["t"] >= 0.28:
-                                    _pr["t"] = now
-                                    self._emit("barge_probe", {
-                                        "rms": round(_pr["max_rms"], 3),
-                                        "raw": round(_pr["max_raw"], 3),
-                                        "far": round(_pr["max_far"], 3),
-                                        "thr": round(_pr["max_thr"], 3),
-                                        "above": _pr["above"], "n": _pr["n"],
-                                        "play": bool(playing),
-                                        "path": "aec" if raw is not None else "duck",
-                                    })
-                                    _pr.update({"n": 0, "max_rms": 0.0,
-                                                "max_raw": 0.0, "max_far": 0.0,
-                                                "max_thr": 0.0, "above": 0})
+                            _pr["n"] += 1
+                            _pr["max_rms"] = max(_pr["max_rms"], _rms_now)
+                            _pr["max_raw"] = max(_pr["max_raw"], _raw_now)
+                            _pr["max_far"] = max(_pr["max_far"], float(far_rms))
+                            _pr["max_thr"] = max(_pr["max_thr"], _thr_now)
+                            if _rms_now >= _thr_now:
+                                _pr["above"] += 1
+                            if now - _pr["t"] >= 0.28:
+                                _pr["t"] = now
+                                _st2 = _aec_cache[2] or {}
+                                self._emit("barge_probe", {
+                                    "rms": round(_pr["max_rms"], 3),
+                                    "raw": round(_pr["max_raw"], 3),
+                                    "far": round(_pr["max_far"], 3),
+                                    "thr": round(_pr["max_thr"], 3),
+                                    "above": _pr["above"], "n": _pr["n"],
+                                    "play": bool(playing),
+                                    "speak": bool(_speaking),
+                                    "ready": bool(_aec_ok),
+                                    "locked": _st2.get("locked"),
+                                    "adapted": _st2.get("adapted"),
+                                    "sup": round(float(_st2.get("suppress_db", 0.0)), 1),
+                                    "far_s": round(float(_st2.get("far_s", 0.0)), 1),
+                                    "near_s": round(float(_st2.get("near_s", 0.0)), 1),
+                                    "probe": "aec" if raw is not None else "duck",
+                                })
+                                _pr.update({"n": 0, "max_rms": 0.0,
+                                            "max_raw": 0.0, "max_far": 0.0,
+                                            "max_thr": 0.0, "above": 0})
                         except Exception:
                             pass
                         if onset is not None and not self._barge_pending:
@@ -2168,13 +2242,21 @@ class RealtimeEngine:
                                         o, session, _player, audio, _units, _ring,
                                         recv_task, vad=_vad))
                     _install_near_probe(audio, _on_live)
-                # 先启动接收协程，再注入「首问合成语音」，最后才开本机麦克风：
-                # 首轮问题不依赖用户重复，也不会被环境声/回声盖住。
+                # 先启动接收协程，再立刻开本机麦克风（首答播放期间就能被插话打断，
+                # AEC 也能在欢迎语/首答期间完成 far 自适应），最后再注入首问音频。
                 recv_task = asyncio.create_task(self._receive_loop(session, player))
                 self._emit("ready", {"mode": "inline"})
-                if prep_task is not None:
-                    await self._deliver_initial_audio(prep_task, session, recv_task)
                 audio.start_mic()
+                sync_task = asyncio.create_task(self._far_clock_sync(audio))
+                if prep_task is not None:
+                    await self._wait_initial_output_settle(player)
+                    await self._deliver_initial_audio(prep_task, session, recv_task)
+                    # 初始化期间麦克风已经开着，队列里的旧音频不能当新 turn 发出去。
+                    while True:
+                        try:
+                            units.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
                 await self._send_loop(session, audio, units, recv_task)
         except asyncio.CancelledError:
             raise
@@ -2182,6 +2264,10 @@ class RealtimeEngine:
             if not self._stop.is_set():
                 self._emit("error", {"error": f"{type(e).__name__}: {e}"})
         finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await sync_task
             if self._barge_task is not None:
                 if not self._barge_task.done():
                     self._barge_task.cancel()

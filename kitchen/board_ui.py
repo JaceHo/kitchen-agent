@@ -3744,8 +3744,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     ui.recipe_status = "已打断，请说新的问题"
                     _ev = {"reason": str(payload.get("reason") or "voice")[:40]}
                     for _k in ("rms", "raw", "far", "base", "thr", "deep",
-                               "path", "aec_delay", "far_s", "near_s",
-                               "locked", "adapted", "sup"):
+                               "probe", "aec_delay", "far_s", "near_s",
+                               "locked", "adapted", "sup", "speak", "far_s", "near_s"):
                         if _k in payload:
                             _ev[_k] = payload.get(_k)
                     _append_ui_event(ui_log, "omni_interrupted", **_ev)
@@ -3756,7 +3756,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         source=str(payload.get("source") or "followup")[:40])
             elif kind == "barge_probe":
                 if ui.omni_state:
-                    _append_ui_event(ui_log, "omni_barge_probe", **payload)
+                    _safe = {k: v for k, v in payload.items()
+                             if k not in ("path", "event")}
+                    _append_ui_event(ui_log, "omni_barge_probe", **_safe)
             elif kind == "resumed":
                 if ui.omni_state:
                     ui.omni_status = "继续刚才的回答…"
