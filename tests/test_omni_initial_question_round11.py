@@ -47,12 +47,17 @@ class RecWS:
     """收到 reply_at 个 input.append 后回一轮文本+音频，避免首问注入中途停掉。"""
 
     def __init__(self, reply_at: int = 3, text: str = "先炒鸡蛋更容易定型。",
-                 queue_done: bool = True):
+                 queue_done: bool = True, greeting_text: str | None = None,
+                 greeting_audio: bool = True):
         self.incoming: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict] = []
         self.reply_at = reply_at
         self.text = text
         self.queue_done = queue_done
+        self.greeting_text = greeting_text
+        self.greeting_audio = greeting_audio
+        self.greeting_ts: float | None = None
+        self.input_times: list[float] = []
         self.inputs = 0
         self.closed = False
         self._queue_done = False
@@ -70,8 +75,21 @@ class RecWS:
         if msg.get("type") == "session.init":
             await self.incoming.put(json.dumps({"type": "session.created",
                                                 "session_id": "s-iq"}))
+            if self.greeting_text:
+                self.greeting_ts = time.monotonic()
+                await self.incoming.put(json.dumps({
+                    "type": "response.output.delta", "kind": "text",
+                    "text": self.greeting_text}, ensure_ascii=False))
+                if self.greeting_audio:
+                    await self.incoming.put(json.dumps({
+                        "type": "response.output.delta", "kind": "audio",
+                        "audio": base64.b64encode(struct.pack("<4f", 0.2, 0.1, 0.0, 0.0))
+                        .decode("ascii")}))
+                await self.incoming.put(json.dumps({
+                    "type": "response.output.delta", "kind": "listen"}))
         elif msg.get("type") == "input.append":
             self.inputs += 1
+            self.input_times.append(time.monotonic())
             if self.inputs == self.reply_at:
                 await self.incoming.put(json.dumps({"type": "response.output.delta",
                                                     "kind": "listen"}))
@@ -99,11 +117,13 @@ class FakeSpeaker:
 
 
 class FakeAudio:
-    def __init__(self, unit=MIC_UNIT, on_put=None, order=None):
+    def __init__(self, unit=MIC_UNIT, on_put=None, order=None,
+                 later_mic_delay: float | None = None):
         self.unit = unit
         self.cb = None
         self.speaker = FakeSpeaker(on_put)
         self.started_mic = False
+        self.later_mic_delay = later_mic_delay
         self.order = order if order is not None else []
         self.speaker.order = self.order
 
@@ -119,6 +139,12 @@ class FakeAudio:
         self.order.append("start_mic")
         if self.cb:
             self.cb(self.unit, 0.0)
+        if self.later_mic_delay is not None and self.cb:
+            def _later():
+                time.sleep(float(self.later_mic_delay))
+                if self.started_mic and self.cb:
+                    self.cb(self.unit, 0.0)
+            threading.Thread(target=_later, daemon=True).start()
 
     def mic_healthy(self):
         return True
@@ -312,6 +338,12 @@ def _run_engine(cfg, ws, *, initial_question=QUESTION, initial_audio_fn=None,
             order.append("ready")
         if kind == "initial_question":
             order.append("initial_question")
+            # 首问初始化结束后（队列已清空）再送一条新的麦克风单元，模拟真板持续采集。
+            def _after_init():
+                time.sleep(0.08)
+                if audio.started_mic and audio.cb and not stop.is_set():
+                    audio.cb(audio.unit, 0.0)
+            threading.Thread(target=_after_init, daemon=True).start()
 
     def connect(_key, _url):
         return FakeConnect(ws)
@@ -366,7 +398,7 @@ def test_engine_injects_tts_question_before_mic_then_plays_answer(protocol, url)
     assert base64.b64decode(inputs[warmup + 2]["input"]["audio"]) == \
         omni_realtime.pcm16_to_float16k(MIC_UNIT)
     assert all(base64.b64decode(m["input"]["video_frames"][0]) == JPEG for m in inputs)
-    assert order.index("start_speaker") < order.index("initial_question") < order.index("start_mic")
+    assert order.index("start_speaker") < order.index("start_mic") < order.index("initial_question")
     kinds = [k for k, _ in events]
     assert "error" not in kinds and kinds[-1] == "stopped"
     iq = [p for k, p in events if k == "initial_question"]
@@ -377,6 +409,28 @@ def test_engine_injects_tts_question_before_mic_then_plays_answer(protocol, url)
     texts = [p.get("text") for k, p in events if k == "text"]
     assert texts and texts[-1] == "先炒鸡蛋更容易定型。"
     assert audio.speaker.puts, "模型回答音频应已播放"
+
+
+def test_engine_waits_for_greeting_output_before_injecting_initial_question():
+    """2026-12-26 真板：MAP 建连即输出欢迎语；首问必须等欢迎语静默后再注入，否则被吞。"""
+    cfg = omni_realtime.OmniConfig(
+        protocol="map", api_key="k", ready_timeout_s=1.0, poll_s=0.01,
+        audio_settle_s=0.0, initial_tts_timeout_s=3.0)
+    warmup = omni_realtime.MAP_FORCE_LISTEN_WARMUP_UNITS
+    ws = RecWS(reply_at=warmup + 3, greeting_text="我在，你说。",
+               greeting_audio=False)
+    audio, ws, events, order = _run_engine(
+        cfg, ws, initial_audio_fn=lambda q: _f32_pcm(1), reply_at=warmup + 3)
+    assert ws.greeting_ts is not None and ws.input_times
+    # 首问（含热身静音）在欢迎语输出后至少静默 0.6s 才注入
+    assert ws.input_times[0] - ws.greeting_ts >= 0.6, (
+        ws.input_times[0] - ws.greeting_ts)
+    assert order.index("start_mic") < order.index("initial_question")
+    iq = [p for k, p in events if k == "initial_question"]
+    assert len(iq) == 1 and iq[0]["ok"] is True
+    texts = [p.get("text") for k, p in events if k == "text"]
+    assert "先炒鸡蛋更容易定型。" in texts
+    assert audio.speaker.puts, "欢迎语之后的回答音频应正常播放"
 
 
 def test_engine_tts_failure_degrades_honestly_and_still_listens():
@@ -394,7 +448,7 @@ def test_engine_tts_failure_degrades_honestly_and_still_listens():
     assert len(inputs) == 1
     assert base64.b64decode(inputs[0]["input"]["audio"]) == \
         omni_realtime.pcm16_to_float16k(MIC_UNIT)
-    assert order.index("initial_question") < order.index("start_mic")
+    assert order.index("start_mic") < order.index("initial_question")
     iq = [p for k, p in events if k == "initial_question"]
     assert len(iq) == 1 and iq[0]["ok"] is False and "TTS 502" in iq[0]["reason"]
     kinds = [k for k, _ in events]
@@ -447,7 +501,7 @@ def test_engine_initial_tts_timeout_falls_back_and_cleans_task():
     t0 = time.time()
     audio, ws, events, _ = _run_engine(
         cfg, ws, initial_audio_fn=slow, reply_at=1)
-    assert time.time() - t0 < 4.0
+    assert time.time() - t0 < 5.5
     gate.set()
     iq = [p for k, p in events if k == "initial_question"]
     assert len(iq) == 1 and iq[0]["ok"] is False and iq[0]["reason"] == "tts_timeout"
@@ -463,7 +517,7 @@ def test_omni_mode_passes_initial_question_and_audio_fn():
     stop = threading.Event()
     events: list[tuple[int, str, dict]] = []
     seen_q: list[str] = []
-    audio = FakeAudio(on_put=stop.set)
+    audio = FakeAudio(on_put=stop.set, later_mic_delay=2.0)
 
     def fake_tts(q):
         seen_q.append(q)
