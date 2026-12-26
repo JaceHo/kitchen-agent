@@ -752,11 +752,11 @@ async def default_ws_connect(api_key: str, url: str):
         "max_size": 2 << 20,
         "open_timeout": 12,
     }
-    if loopback:
-        # 本机 llama-omni-server 推理可能阻塞同一事件循环数十秒；开启默认
-        # 20s 保活 ping 会被判 keepalive timeout 断开，只对回环关闭心跳。
-        # 云端 MAP 保持默认心跳不变。
-        options["ping_interval"] = None
+    # 关闭客户端主动 keepalive ping：websockets 默认 20s 发 ping + 20s 等 pong，
+    # 本机推理阻塞和云端 MAP 不回 pong 都会在约 40s 时抛 1011 keepalive ping
+    # timeout（2026-12-26 真板语音模式长回答后实测整段会话被判死、退回巡检）。
+    # 服务端发来的 ping 仍由 websockets 自动回 pong；断线由 recv/closed/error 处理。
+    options["ping_interval"] = None
     if api_key and not loopback:
         options[header_name] = {"Authorization": "Bearer " + str(api_key)}
     async with websockets.connect(url, **options) as ws:

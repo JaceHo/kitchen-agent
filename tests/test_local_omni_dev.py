@@ -220,6 +220,37 @@ def test_local_ws_connect_allows_loopback_without_api_key(monkeypatch):
         asyncio.run(bad())
 
 
+def test_map_ws_connect_disables_client_keepalive(monkeypatch):
+    """云端 MAP 不保证回 client ping；关闭默认 20s 心跳避免 1011 ping timeout 掐断会话。"""
+    seen = {}
+
+    class FakeWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    def connect(url, **kwargs):
+        seen["url"] = url
+        seen["kwargs"] = kwargs
+        return FakeWS()
+
+    fake = __import__("types").ModuleType("websockets")
+    fake.__version__ = "15.0"
+    fake.connect = connect
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+
+    async def go():
+        async with omni_realtime.default_ws_connect(
+                "k", "wss://api.modelbest.cn/v1/realtime"):
+            pass
+
+    asyncio.run(go())
+    assert seen["kwargs"].get("ping_interval") is None
+    assert "additional_headers" in seen["kwargs"]
+
+
 def test_local_engine_roundtrip_ready_text_audio(monkeypatch):
     monkeypatch.setenv("KITCHEN_DEV_AUTOSTART", "0")   # 单测不触发 lifecycle
     cfg = omni_realtime.OmniConfig(
