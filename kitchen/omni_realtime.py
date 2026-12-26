@@ -2126,7 +2126,7 @@ class RealtimeEngine:
                                 "far": round(float(far_rms), 4),
                                 "base": round(_base_now, 4),
                                 "thr": round(_thr_now, 4),
-                                "path": "aec" if raw is not None else "duck",
+                                "probe": "aec" if raw is not None else "duck",
                                 "aec_delay": _st.get("delay_ms"),
                                 "far_s": round(float(_st.get("far_s", 0.0)), 1),
                                 "near_s": round(float(_st.get("near_s", 0.0)), 1),
@@ -2160,7 +2160,7 @@ class RealtimeEngine:
                                     "locked": _st2.get("locked"),
                                     "adapted": _st2.get("adapted"),
                                     "sup": round(float(_st2.get("suppress_db", 0.0)), 1),
-                                    "path": "aec" if raw is not None else "duck",
+                                    "probe": "aec" if raw is not None else "duck",
                                 })
                                 _pr.update({"n": 0, "max_rms": 0.0,
                                             "max_raw": 0.0, "max_far": 0.0,
