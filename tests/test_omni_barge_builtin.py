@@ -171,7 +171,7 @@ def test_config_defaults_for_builtin_aec_and_barge():
     assert cfg.barge_min_speech_s >= 0.30
     assert cfg.barge_false_timeout_s >= 1.5
     assert cfg.barge_resume_false is True
-    assert 0.0 <= cfg.barge_far_ratio <= 3.0
+    assert 0.0 <= cfg.barge_far_ratio <= 6.0
 
 
 class FakeSpeaker:

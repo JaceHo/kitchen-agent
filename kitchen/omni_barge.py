@@ -50,7 +50,7 @@ class BargeVad:
     """
 
     def __init__(self, *, threshold: float = 0.06, max_threshold: float = 0.25,
-                 echo_ratio: float = 1.6, far_ratio: float = 1.45,
+                 echo_ratio: float = 1.6, far_ratio: float = 4.0,
                  min_speech_s: float = 0.40, gap_s: float = 0.20,
                  warmup_s: float = 0.35, cooldown_s: float = 1.2,
                  window_s: float = 2.5, followup_min_speech_s: float = 0.25):
