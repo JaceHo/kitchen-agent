@@ -908,8 +908,10 @@ class BoardVoiceInput:
 
     真机实测约束（2026-12-21，MaixCAM2）：
     - 模型 `/root/models/sensevoice-maixcam2/model.mud`（预装），stream=False
-      首次加载约 12s；`Sensevoice.start()` 必须在**主线程**调用（后台线程会抛
-      `ValueError: signal only works in main thread of the main interpreter`）；
+      首次加载约 12s；同步 `Sensevoice.start()` 必须在**主线程**调用（后台线程会抛
+      `ValueError: signal only works in main thread of the main interpreter`），
+      因此板端启动改走 `warmup_async()`：后台线程 POST 独立 sensevoice.service
+      `/start_model` 并等 `/status`，不阻塞 UI/触摸/语音模式；
     - 加载前把 `npu/ai_isp` 置 0，并且**保持 0**（直到 close() 才恢复）：ASR 持有时
       把 ai_isp 改回 1 会让相机 `engine init failed`；保持 0 时相机可正常打开，
       但 RealtimeCamera 必须先用 320×240 小口开一次，再开 640×480（见 preopen）；
@@ -924,6 +926,12 @@ class BoardVoiceInput:
         self._asr = None
         self._error = ""
         self._loading = False
+        self._ready = False
+        self._warming = False
+        self._warm_thread: threading.Thread | None = None
+        self._warm_stop = threading.Event()
+        self._warm_started_at = 0.0
+        self._warm_ready_ms: int | None = None
         self._lock = threading.Lock()
         self._mic_lock = threading.Lock()
         self._infer_lock = threading.Lock()
@@ -959,16 +967,139 @@ class BoardVoiceInput:
 
     @property
     def ready(self) -> bool:
-        return self._asr is not None
+        return self._ready or self._asr is not None
 
     @property
     def error(self) -> str:
         return self._error
 
-    def warmup_sync(self) -> bool:
-        """主线程同步加载模型（约 12s）；成功返回 True，失败记 error 返回 False。"""
+    def _prepare_ai_isp_off(self) -> None:
+        """加载 SenseVoice 前把 npu/ai_isp 置 0（与相机共存约束）。"""
+        if self._ai_isp_changed:
+            return
+        try:
+            from maix import app as maix_app  # type: ignore
+            prev = None
+            try:
+                prev = maix_app.get_sys_config_kv("npu", "ai_isp")
+            except Exception:  # noqa: BLE001
+                prev = None
+            if hasattr(maix_app, "set_sys_config_kv"):
+                try:
+                    maix_app.set_sys_config_kv("npu", "ai_isp", "0")
+                    self._ai_isp_prev = prev
+                    self._ai_isp_changed = True
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — 非板端/无 maix 时忽略
+            pass
+
+    def _restore_ai_isp(self) -> None:
+        if not self._ai_isp_changed:
+            return
+        try:
+            from maix import app as maix_app  # type: ignore
+            maix_app.set_sys_config_kv(
+                "npu", "ai_isp",
+                str(self._ai_isp_prev if self._ai_isp_prev is not None else "1"))
+        except Exception:  # noqa: BLE001
+            pass
+        self._ai_isp_changed = False
+
+    def _mark_ready(self, started: float | None = None) -> None:
+        self._ready = True
+        self._error = ""
+        if started:
+            self._warm_ready_ms = int((time.time() - started) * 1000)
+            print(f"[kitchen] SenseVoice 后台就绪（{self._warm_ready_ms / 1000:.1f}s）",
+                  file=sys.stderr, flush=True)
+        self._start_keepalive()
+
+    def warmup_async(self) -> bool:
+        """后台加载 SenseVoice（不阻塞 UI/触摸/语音模式）。
+
+        板端服务进程 /start_model 自身约 12s 加载模型，这里只把它放到后台线程；
+        主线程只负责把 npu/ai_isp 置 0 并入队，随后立即返回。语音模式（Omni）
+        走 MiniCPM-o 音频通道，不依赖本地 ASR，可在加载期间直接使用。
+        """
+        if self.ready:
+            return True
         with self._lock:
-            if self._asr is not None:
+            if self._warm_thread is not None and self._warm_thread.is_alive():
+                return True
+            self._error = ""
+            self._loading = True
+            self._warming = True
+            self._warm_stop.clear()
+            self._warm_started_at = time.time()
+            self._prepare_ai_isp_off()
+            t = threading.Thread(target=self._warmup_worker, name="kitchen-asr-warm",
+                                 daemon=True)
+            self._warm_thread = t
+        t.start()
+        return True
+
+    def _warmup_worker(self) -> None:
+        started = self._warm_started_at or time.time()
+        deadline = started + 35.0
+        service_tried = False
+        try:
+            while time.time() < deadline and not self._warm_stop.is_set():
+                st = self._sense_status()
+                if st == "loaded":
+                    self._mark_ready(started)
+                    return
+                if st == "unreachable":
+                    if not service_tried:
+                        service_tried = True
+                        try:
+                            subprocess.run(
+                                ["systemctl", "start", "sensevoice.service"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=8, check=False)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self._warm_stop.wait(0.25)
+                    continue
+                # not_loaded：POST /start_model 由独立服务进程加载（约 12s），
+                # 本线程阻塞等待，不占 UI 主线程。
+                if self._reload_model_http():
+                    self._mark_ready(started)
+                    return
+                self._warm_stop.wait(0.35)
+            if not self.ready and not self._warm_stop.is_set():
+                self._error = self._error or "语音模型后台加载超时"
+        finally:
+            with self._lock:
+                self._loading = False
+                self._warming = False
+
+    def _wait_ready(self, timeout: float = 25.0,
+                    on_tick: Callable[[str], None] | None = None) -> bool:
+        """等待后台预热完成（只在真正要录音/识别时阻塞，不在启动时阻塞 UI）。"""
+        if self.ready:
+            return True
+        if not (self._warming or (self._warm_thread is not None
+                                  and self._warm_thread.is_alive())):
+            self.warmup_async()
+        deadline = time.time() + max(0.1, float(timeout))
+        last_tick = 0.0
+        while time.time() < deadline:
+            if self.ready:
+                return True
+            if (self._error and not self._loading and not self._warming):
+                return False
+            now = time.time()
+            if on_tick and now - last_tick >= 0.8:
+                last_tick = now
+                on_tick("语音准备中…")
+            time.sleep(0.08)
+        return self.ready
+
+    def warmup_sync(self) -> bool:
+        """主线程同步加载模型（兼容旧入口/本地调试）；成功返回 True。"""
+        with self._lock:
+            if self.ready:
                 return True
             if self._loading:
                 return False
@@ -978,7 +1109,7 @@ class BoardVoiceInput:
         finally:
             with self._lock:
                 self._loading = False
-        return self._asr is not None
+        return self.ready
 
     def _load(self) -> None:
         maix_app = None
@@ -1014,6 +1145,7 @@ class BoardVoiceInput:
                     pass
                 raise RuntimeError("语音模型加载超时")
             self._asr = asr
+            self._ready = True
             # 成功：保持 ai_isp=0 让相机能与 ASR 共存；close() 时恢复。
             self._ai_isp_prev = prev
             self._ai_isp_changed = changed
@@ -1201,23 +1333,40 @@ class BoardVoiceInput:
         if len(pcm) < 3200:
             return ""
         with self._infer_lock:
-            if self._asr is None:
+            if not self.ready:
                 raise RuntimeError(f"语音识别不可用：{self._error or '未加载'}")
             # 不再每次 ASR 前都 GET /status：/asr_pcm 在模型未加载时会回 503，
-            # 落到旧 refer 路径后由下方空串检查触发重载；keepalive 仍定期核对。
+            # 优先走 /asr_pcm（避开 maix 客户端 float list 转换的 CPU 开销）；
+            # 旧服务端无此端点时再回退 maix.sensevoice 客户端。
             if self._pcm_endpoint is not False:
                 try:
                     out = self._transcribe_pcm(pcm)
                     self._pcm_endpoint = True
+                    self._ready = True
                     return out
                 except Exception as e:  # noqa: BLE001
                     if getattr(e, "code", None) in (404, 405):
                         # 旧版服务端：永久回退 maix.sensevoice 客户端
                         self._pcm_endpoint = False
                     else:
-                        # 服务端 5xx/超时：落回旧 refer 路径，保留原有
-                        # 「空串 + /status 确认未加载 → 自动重载重试」恢复语义。
+                        # 服务端 5xx/超时：落回旧 refer 路径或 HTTP 重载重试。
                         self._error = f"{type(e).__name__}: {e}"
+            if self._asr is None:
+                # 纯 HTTP 模式（后台预热不创建 maix.sensevoice 客户端）：
+                # 模型被心跳卸载/短暂不可用时同步重载一次再试。
+                if self._pcm_endpoint is False:
+                    raise RuntimeError("语音识别不可用：当前 SenseVoice 服务不支持 /asr_pcm")
+                if self._sense_status() == "not_loaded" and self._reload_model_http():
+                    try:
+                        out = self._transcribe_pcm(pcm)
+                        self._pcm_endpoint = True
+                        self._error = ""
+                        return out
+                    except Exception as e:  # noqa: BLE001
+                        self._error = f"{type(e).__name__}: {e}"
+                if self._error:
+                    raise RuntimeError(f"语音识别失败：{self._error}")
+                return ""
             try:
                 out = str(self._asr.refer(audio_data=pcm) or "").strip()
             except Exception as e:  # noqa: BLE001 — 尝试重载后重试一次
@@ -1234,12 +1383,10 @@ class BoardVoiceInput:
 
     def listen(self, on_tick: Callable[[str], None] | None = None) -> str:
         """按钮触发的「随口说 / 语音」：录一句并返回文本（与常驻监听互斥）。"""
-        if self._asr is None:
-            if self._error:
-                raise RuntimeError(f"语音识别不可用：{self._error}")
+        if not self.ready:
             if on_tick:
-                on_tick("语音准备中…（首次约 10–15 秒）")
-            if not self.warmup_sync():
+                on_tick("语音准备中…")
+            if not self._wait_ready(timeout=25.0, on_tick=on_tick):
                 raise RuntimeError(f"语音识别不可用：{self._error or '加载失败'}")
         self._watch_pause.set()
         try:
@@ -1266,15 +1413,19 @@ class BoardVoiceInput:
 
     def start_watch(self, on_text: Callable[[str], None], *,
                     seconds: float = 3.5) -> bool:
-        """启动常驻模式口令监听（只在 ASR 已加载时可用）。
+        """启动常驻模式口令监听（ASR 后台预热中也可先启动，就绪后自动识别）。
 
         双线程避免死区：录音线程持续写环形缓冲（不因 ASR 推理停录），识别线程
         每 ~seconds/2 秒取最近一段 ~seconds 窗口做重叠识别（一句话不会被窗口
         边界切断，也不会掉进「识别那 1.2s」之后的空窗）。非空文本交 `on_text`
         （线程回调，只做入队列，不要直接改 UI）。与相机实时预览并存。
         """
-        if self._asr is None:
-            return False
+        if not self.ready and not (self._warming or self._loading
+                                   or (self._warm_thread is not None
+                                       and self._warm_thread.is_alive())):
+            # 后台预热尚未启动（例如启动顺序变化/测试）：补一次异步预热；
+            # 监听线程先起，等模型就绪后自动开始识别。
+            self.warmup_async()
         if self._watch_thread is not None and self._watch_thread.is_alive():
             return True
         self._watch_stop.clear()
@@ -1362,6 +1513,15 @@ class BoardVoiceInput:
             if self._watch_pause.is_set():
                 time.sleep(0.05)
                 continue
+            if not self.ready:
+                # 后台预热中：先不跑 ASR，就绪后自动接上；失败则慢速等待，
+                # 不刷错误日志（手动「语音」会跑 _wait_ready 并给出错误提示）。
+                if self._warming or self._loading:
+                    time.sleep(0.05)
+                    continue
+                if self._error:
+                    time.sleep(0.2)
+                    continue
             with self._ring_lock:
                 if len(self._watch_ring) < self._watch_window_bytes:
                     pcm = b""
@@ -1441,28 +1601,46 @@ class BoardVoiceInput:
         self._watch_thread = None
         self._watch_rec_thread = None
 
-    def close(self) -> None:
-        """停止监听并释放 ASR；恢复进入前的 ai_isp 配置。"""
+    def close(self, *, stop_service: bool = True) -> None:
+        """停止监听并释放 ASR；恢复进入前的 ai_isp 配置。
+
+        ``stop_service=False`` 时只卸载模型（/stop_model）保留 sensevoice.service
+        进程，下一次 App 启动可省去 systemctl 冷启动并直接后台加载模型。
+        """
         self.stop_watch(timeout=4.0)
+        self._warm_stop.set()
         self._keepalive_stop.set()
         t = self._keepalive_thread
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=2.0)
         self._keepalive_thread = None
         asr, self._asr = self._asr, None
+        self._ready = False
         if asr is not None:
+            if stop_service:
+                try:
+                    asr.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                try:
+                    self._local_http("/stop_model", method="POST", timeout=1.0)
+                except Exception:  # noqa: BLE001
+                    pass
+        elif self._warm_thread is not None or self._warm_ready_ms is not None:
             try:
-                asr.stop()
+                self._local_http("/stop_model", method="POST", timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
-        if self._ai_isp_changed:
-            try:
-                from maix import app as maix_app  # type: ignore
-                maix_app.set_sys_config_kv(
-                    "npu", "ai_isp", str(self._ai_isp_prev if self._ai_isp_prev is not None else "1"))
-            except Exception:  # noqa: BLE001
-                pass
-            self._ai_isp_changed = False
+            if stop_service:
+                try:
+                    subprocess.run(["systemctl", "stop", "sensevoice.service"],
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,
+                                   timeout=8, check=False)
+                except Exception:  # noqa: BLE001
+                    pass
+        self._restore_ai_isp()
 
 class LiveFrameGrabber:
     """后台实时抓帧器：抓帧/预热在独立线程，主 UI 触摸循环不被 1.8s 预热卡住。

@@ -345,6 +345,7 @@ def _run(args) -> int:
         voice_input = None
         voice_queue: queue.Queue = queue.Queue()
         preview_ready = False
+        run_result = None
         try:
             if args.live_interval > 0:
                 # 首帧预览前置：ASR 首次 warmup ~15s，若先等 ASR 再开相机，屏上要空 18s。
@@ -382,12 +383,13 @@ def _run(args) -> int:
                         seconds=args.voice_seconds, preload=False)
                     tip = "语音准备中…（Mac 本地 SenseVoice）"
                 else:
-                    # v2a：ASR 必须在主线程同步加载（后台线程 start() 会报 signal 错），
-                    # 且加载后保持 ai_isp=0 让常驻相机与 ASR 共存；启动约 12s 先给屏上提示。
+                    # 板端：SenseVoice 模型加载（约 12–15s）放到后台线程，
+                    # 主线程只把 npu/ai_isp 置 0 并入队后立即返回——UI/触摸/语音模式
+                    # （Omni 走 MiniCPM-o 音频通道）都不再等本地 ASR 冷加载。
                     voice_input = board.BoardVoiceInput(
                         seconds=args.voice_seconds, preload=False)
-                    tip = "画面已就绪 · 语音准备中…（首次约 15 秒）" if preview_ready \
-                        else "语音准备中…（首次约 15 秒）"
+                    tip = "画面已就绪 · 语音后台加载中（可直接点「语音」）" if preview_ready \
+                        else "语音后台加载中（可直接点「语音」）"
                 try:
                     ui.set_status(tip)
                     ui.render()
@@ -396,13 +398,17 @@ def _run(args) -> int:
                           file=sys.stderr)
                 if exit_event.is_set():
                     pass
-                elif voice_input.warmup_sync():
-                    print("[kitchen] 常驻语音模型已就绪" if local_dev
-                          else "[kitchen] 常驻语音模型已就绪（主线程加载，相机可共存）",
-                          flush=True)
-                    _greet_ready(ui)
+                elif local_dev:
+                    if voice_input.warmup_sync():
+                        print("[kitchen] 常驻语音模型已就绪", flush=True)
+                        _greet_ready(ui)
+                    else:
+                        print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
+                elif voice_input.warmup_async():
+                    print("[kitchen] 语音模型后台预热中（不阻塞 UI/触摸/语音模式）", flush=True)
                 else:
-                    print(f"[kitchen] 语音模型加载失败：{voice_input.error}", file=sys.stderr)
+                    print(f"[kitchen] 语音模型后台预热启动失败：{voice_input.error}",
+                          file=sys.stderr)
                 if local_dev and not args.no_voice:
                     # 后台预加载 VoxCPM2（约 20s+），避免第一条告警播报卡住
                     local_voice.preload_tts_async()
@@ -481,7 +487,9 @@ def _run(args) -> int:
                 })
             if voice_input is not None:
                 upload_kwargs["listen_fn"] = voice_input.listen
-                if voice_input.ready and not exit_event.is_set():
+                if not exit_event.is_set():
+                    # 板端后台预热中也可先启动监听：_watch_loop 在模型就绪前只等不跑 ASR，
+                    # 就绪后自动开始识别；本地/dev 预热已完成，行为不变。
                     # QA 追踪：给 ambient ASR 入队文本带上识别时间，便于与 Mac 扬声器
                     # 语音起止日志做实时对账；未开启 QA 追踪时保持旧的纯文本入队。
                     try:
@@ -562,7 +570,6 @@ def _run(args) -> int:
                       f" · 夜间 {args.night_start}–{args.night_end} {night_patrol:g}s"
                       f" · 暗光(≤{dark_threshold:g}) {dark_patrol:g}s；触摸/语音/画面变化即时恢复",
                       flush=True)
-            run_result = None
             with board.busy_lock(args.lock or None):
                 run_result = board_ui.run_ui_loop(
                     ui, capture_fn, analyze_fn, targets=targets, log_path=log_path,
@@ -593,7 +600,11 @@ def _run(args) -> int:
             if realtime_cam is not None:
                 realtime_cam.stop()
             if voice_input is not None:
-                voice_input.close()
+                _handoff_planned = ((run_result or {}).get("handoff_app")
+                                    if isinstance(run_result, dict) else None)
+                # 正常退出（回 launcher/看门狗重启）保留 sensevoice.service 进程只卸载模型，
+                # 下次启动无需 systemctl 冷启动；要交接到官方应用时彻底停服务释放内存。
+                voice_input.close(stop_service=bool(_handoff_planned))
         # P0：主循环已退出并在 finally 释放相机/麦克风/屏幕渲染，再切官方应用
         handoff = (run_result or {}).get("handoff_app") if isinstance(run_result, dict) else None
         if handoff:
