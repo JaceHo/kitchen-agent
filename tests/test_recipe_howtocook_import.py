@@ -1,7 +1,7 @@
 """HowToCook 主更新源导入后的数据契约（2026-12-26）。
 
 锁定三件事：
-1. 40 道已升级菜谱带统一、可追溯的 HowToCook 来源字段（Unlicense）；
+1. 44 道已升级菜谱带统一、可追溯的 HowToCook 来源字段（Unlicense）；
 2. 其余无来源菜谱诚实标 legacy-unknown，不再有空的来源标签；
 3. 升级后的步骤满足板端 2.4" 窄栏可读上限，并保留至少一处用量与时间/火候。
 """
@@ -31,7 +31,7 @@ def test_every_recipe_has_explicit_source_tag():
 
 def test_howtocook_upgrades_have_traceable_unlicense_source():
     upgraded = [r for r in RECIPES if r.get("_src") == "howtocook"]
-    assert len(upgraded) == 40
+    assert len(upgraded) == 44
     for r in upgraded:
         assert r["source"].startswith(
             "https://github.com/Anduin2017/HowToCook/blob/master/dishes/"
@@ -88,11 +88,22 @@ def test_alias_and_ingredient_patch_semantics():
     assert "网图" not in " ".join(by_name["西红柿鸡蛋面"]["steps"])
     assert "猪肉末" in by_name["肉末蒸蛋"]["needs"]
     assert "鸡蛋" in by_name["肉末蒸蛋"]["needs"]
+    # 第四批：缺食材的同名菜按 Unlicense 改编，保留上游步骤并补回本库食材，写改编说明
+    adapted = ["凉拌木耳", "凉拌金针菇", "凉拌鸡丝", "红烧冬瓜"]
+    for name in adapted:
+        assert by_name[name]["_src"] == "howtocook"
+        assert by_name[name].get("source_adaptation"), name
+        assert not check(by_name[name]), (name, check(by_name[name]))
+    assert "黄瓜" in " ".join(by_name["凉拌木耳"]["steps"])
+    assert "黄瓜" in " ".join(by_name["凉拌金针菇"]["steps"])
+    assert "黄瓜" in " ".join(by_name["凉拌鸡丝"]["steps"])
+    assert "胡萝卜" in " ".join(by_name["凉拌鸡丝"]["steps"])
+    assert "香菇" in " ".join(by_name["红烧冬瓜"]["steps"])
 
 
 def test_legacy_unknown_recipes_do_not_fake_a_source_url():
     legacy = [r for r in RECIPES if r.get("_src") == "legacy-unknown"]
-    assert len(legacy) == 17
+    assert len(legacy) == 16
     for r in legacy:
         assert not r.get("source"), f"{r['name']} 不应伪造 source"
         assert not check(r), (r["name"], check(r))

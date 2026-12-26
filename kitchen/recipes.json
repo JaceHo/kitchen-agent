@@ -321,7 +321,13 @@
         "加可乐、生抽、姜片",
         "小火烧25分钟收汁"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 1500
+        }
+      ]
     },
     {
       "name": "糖醋排骨",
@@ -882,12 +888,24 @@
       ],
       "mins": 10,
       "steps": [
-        "木耳泡发焯水2分钟",
-        "过凉水沥干",
-        "加黄瓜丝、蒜末、醋、生抽、香油",
-        "拌匀"
+        "干木耳加约 400毫升水泡发 45 分钟（湿木耳跳过）；黄瓜洗净拍碎切块备用",
+        "将泡发好的木耳去根处理，并彻底洗净",
+        "起锅烧水，水开后放入木耳，大火煮 1.5-2 分钟",
+        "将蒜瓣、小米辣切碎放入碗中，依次加入盐、糖、生抽、醋、香油和少许芥末，调成料汁",
+        "木耳捞出沥水，和黄瓜一起放入料汁碗中",
+        "充分拌匀，让黄瓜木耳裹上料汁，端盘"
       ],
-      "_src": "legacy-unknown"
+      "_src": "howtocook",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 120
+        }
+      ],
+      "source": "https://github.com/Anduin2017/HowToCook/blob/master/dishes/vegetable_dish/%E5%87%89%E6%8B%8C%E6%9C%A8%E8%80%B3/%E5%87%89%E6%8B%8C%E6%9C%A8%E8%80%B3.md",
+      "source_type": "open-unlicense",
+      "license": "Unlicense",
+      "source_adaptation": "基于 HowToCook 凉拌木耳步骤，补回本库所需的黄瓜（拍碎切块同拌）"
     },
     {
       "name": "蚝油生菜",
@@ -1100,7 +1118,13 @@
         "中小火煎到两面焦黄",
         "撒椒盐或蘸香醋"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "番茄龙利鱼",
@@ -1120,7 +1144,13 @@
         "下鱼块小火煮5分钟",
         "加盐和香菜"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 300
+        }
+      ]
     },
     {
       "name": "香葱煎豆腐",
@@ -1174,7 +1204,17 @@
       "tags": [
         "家常"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 300
+        },
+        {
+          "at": 3,
+          "sec": 300
+        }
+      ]
     },
     {
       "name": "肉末蒸蛋",
@@ -1331,7 +1371,17 @@
         "加冬瓜再炖10分钟",
         "加盐和胡椒粉"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 1800
+        },
+        {
+          "at": 3,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "玉米排骨汤",
@@ -1378,7 +1428,13 @@
         "加香菇姜片炖40分钟",
         "加盐和枸杞"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 2400
+        }
+      ]
     },
     {
       "name": "土豆烧鸡块",
@@ -1397,7 +1453,17 @@
         "加生抽料酒热水烧15分钟",
         "加土豆再烧10分钟收汁"
       ],
-      "_src": "legacy-unknown"
+      "_src": "legacy-unknown",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 900
+        },
+        {
+          "at": 4,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "西红柿鸡蛋面",
@@ -1643,7 +1709,13 @@
         "家常",
         "下饭"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 1200
+        }
+      ]
     },
     {
       "name": "炒蒜苗",
@@ -1667,6 +1739,12 @@
       "_src": "cookery1.csv",
       "extra_needs": [
         "蒜苗"
+      ],
+      "timers": [
+        {
+          "at": 2,
+          "sec": 600
+        }
       ]
     },
     {
@@ -1688,7 +1766,21 @@
         "家常",
         "快"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 600
+        },
+        {
+          "at": 4,
+          "sec": 300
+        },
+        {
+          "at": 5,
+          "sec": 240
+        }
+      ]
     },
     {
       "name": "焖牛腩",
@@ -1770,6 +1862,12 @@
       "extra_needs": [
         "鱼",
         "面粉"
+      ],
+      "timers": [
+        {
+          "at": 2,
+          "sec": 600
+        }
       ]
     },
     {
@@ -1791,7 +1889,13 @@
       "tags": [
         "家常"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "白灼菜心",
@@ -1949,6 +2053,12 @@
       "_src": "cookery1.csv",
       "extra_needs": [
         "粉丝"
+      ],
+      "timers": [
+        {
+          "at": 2,
+          "sec": 120
+        }
       ]
     },
     {
@@ -1994,7 +2104,13 @@
         "家常",
         "下饭"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "辣炒鱿鱼",
@@ -2044,6 +2160,12 @@
       "_src": "cookery1.csv",
       "extra_needs": [
         "酒酿"
+      ],
+      "timers": [
+        {
+          "at": 2,
+          "sec": 180
+        }
       ]
     },
     {
@@ -2098,7 +2220,13 @@
         "家常",
         "快"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 60
+        }
+      ]
     },
     {
       "name": "青椒塞肉",
@@ -2120,7 +2248,13 @@
         "家常",
         "下饭"
       ],
-      "_src": "cookery1.csv"
+      "_src": "cookery1.csv",
+      "timers": [
+        {
+          "at": 5,
+          "sec": 480
+        }
+      ]
     },
     {
       "name": "白菜炖粉条",
@@ -2157,23 +2291,26 @@
         "黄瓜"
       ],
       "steps": [
-        "金针菇剪去根部，撕开洗净",
-        "沸水焯两分钟，捞出过凉水沥干",
-        "黄瓜切丝，加蒜末、生抽、香醋、少许糖和香油",
-        "拌匀后静置三分钟更入味"
+        "将金针菇根部切除，用清水冲洗干净，黄瓜洗净切丝备用",
+        "小葱洗净切葱花；大蒜去皮切蒜末，备用",
+        "锅中加入 1000毫升饮用水，大火烧开",
+        "放入金针菇，煮 1-2 分钟，至金针菇变软",
+        "将煮好的金针菇捞出，沥干水分，和黄瓜丝一起放入大碗",
+        "另取小碗，加入 15毫升生抽、10毫升醋、3克白糖（可选）、5毫升香油（可选）",
+        "加入蒜末搅拌均匀，使白糖充分溶解，将酱汁均匀淋在金针菇上",
+        "撒上葱花，按喜好淋 5毫升辣椒油（可选），用筷子轻轻拌匀即可食用"
       ],
-      "mins": 12,
+      "mins": 10,
       "tags": [
         "家常",
         "凉菜"
       ],
-      "timers": [
-        {
-          "at": 2,
-          "sec": 120
-        }
-      ],
-      "_src": "curated-gap"
+      "timers": [],
+      "_src": "howtocook",
+      "source": "https://github.com/Anduin2017/HowToCook/blob/master/dishes/vegetable_dish/%E5%87%89%E6%8B%8C%E9%87%91%E9%92%88%E8%8F%87.md",
+      "source_type": "open-unlicense",
+      "license": "Unlicense",
+      "source_adaptation": "基于 HowToCook 凉拌金针菇步骤，补回本库所需的黄瓜丝"
     },
     {
       "name": "金针菇炒肉丝",
@@ -2255,18 +2392,31 @@
         "香菇"
       ],
       "steps": [
-        "冬瓜去皮去瓤，切成4-5厘米方块，外皮切十字花刀；香菇泡发切块",
-        "葱姜切好，将酱油、盐、八角加少量水调匀成料汁",
-        "锅预热入油，下冬瓜块煎至表面微黄",
-        "倒入料汁和香菇，翻炒均匀后加少量热水",
-        "盖盖中小火焖至冬瓜软糯，收汁后出锅"
+        "冬瓜去皮切边长不超过 2厘米小块；香菇泡发后切块",
+        "起锅烧油，放入冬瓜，缓缓翻滚煎炸 2 分钟，直至表面泛金黄色",
+        "取出冬瓜，放入大碗备用",
+        "利用锅中余油，放入姜末、香菇、生抽、蚝油，翻炒 15秒",
+        "重新倒入冬瓜，翻炒 30秒后加开水没过冬瓜，大火煮 10 分钟",
+        "加入老抽上色，继续煮至冬瓜软糯，筷子能轻松插透",
+        "加入鸡精、料酒、香葱翻炒 30 秒，把冬瓜盛出到大碗",
+        "锅中汤汁保留，倒入水淀粉，煮开后浇在冬瓜表面即可"
       ],
-      "mins": 15,
+      "mins": 25,
       "tags": [
         "家常",
         "素"
       ],
-      "source": "https://www.maigoo.com/tuku/464068.html"
+      "source": "https://github.com/Anduin2017/HowToCook/blob/master/dishes/vegetable_dish/%E7%BA%A2%E7%83%A7%E5%86%AC%E7%93%9C/%E7%BA%A2%E7%83%A7%E5%86%AC%E7%93%9C.md",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 120
+        }
+      ],
+      "_src": "howtocook",
+      "source_type": "open-unlicense",
+      "license": "Unlicense",
+      "source_adaptation": "基于 HowToCook 红烧冬瓜步骤，补回本库所需的香菇（泡发切块同烧）"
     },
     {
       "name": "青椒炒腐竹",
@@ -2286,7 +2436,13 @@
         "家常",
         "快"
       ],
-      "source": "https://m.meishichina.com/recipe/435949/"
+      "source": "https://m.meishichina.com/recipe/435949/",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 60
+        }
+      ]
     },
     {
       "name": "尖椒炒莲藕",
@@ -2347,7 +2503,13 @@
         "家常",
         "炖菜"
       ],
-      "source": "https://m.meishichina.com/recipe/433563/"
+      "source": "https://m.meishichina.com/recipe/433563/",
+      "timers": [
+        {
+          "at": 5,
+          "sec": 1200
+        }
+      ]
     },
     {
       "name": "咸蛋黄焗南瓜",
@@ -2416,7 +2578,13 @@
         "家常",
         "汤"
       ],
-      "source": "https://m.meishichina.com/recipe/59946/"
+      "source": "https://m.meishichina.com/recipe/59946/",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 2400
+        }
+      ]
     },
     {
       "name": "冬瓜烧山药",
@@ -2524,7 +2692,17 @@
         "家常",
         "汤"
       ],
-      "source": "https://m.meishichina.com/recipe/393185/"
+      "source": "https://m.meishichina.com/recipe/393185/",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 2400
+        },
+        {
+          "at": 4,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "爆炒猪肝",
@@ -2605,7 +2783,13 @@
         "家常",
         "汤"
       ],
-      "source": "https://m.meishichina.com/recipe/61499/"
+      "source": "https://m.meishichina.com/recipe/61499/",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 900
+        }
+      ]
     },
     {
       "name": "红烧带鱼",
@@ -2710,7 +2894,13 @@
         "家常",
         "快"
       ],
-      "source": "https://m.meishichina.com/recipe/302018/"
+      "source": "https://m.meishichina.com/recipe/302018/",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "红烧千张结",
@@ -2793,7 +2983,13 @@
         "家常",
         "凉菜"
       ],
-      "source": "https://m.meishichina.com/recipe/279613/"
+      "source": "https://m.meishichina.com/recipe/279613/",
+      "timers": [
+        {
+          "at": 2,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "干煸豇豆",
@@ -3117,7 +3313,13 @@
         "家常",
         "汤"
       ],
-      "source": "https://m.meishichina.com/recipe/574283/"
+      "source": "https://m.meishichina.com/recipe/574283/",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 3600
+        }
+      ]
     },
     {
       "name": "干炸黄花鱼",
@@ -3136,7 +3338,13 @@
       "tags": [
         "家常"
       ],
-      "source": "https://m.meishichina.com/recipe/243419/"
+      "source": "https://m.meishichina.com/recipe/243419/",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 1200
+        }
+      ]
     },
     {
       "name": "清蒸龙利鱼片",
@@ -3156,7 +3364,13 @@
         "家常",
         "蒸"
       ],
-      "source": "https://m.meishichina.com/recipe/231512/"
+      "source": "https://m.meishichina.com/recipe/231512/",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 360
+        }
+      ]
     },
     {
       "name": "家常版黄焖鸡腿",
@@ -3345,7 +3559,13 @@
         "家常",
         "汤"
       ],
-      "source": "https://m.meishichina.com/recipe/593910/"
+      "source": "https://m.meishichina.com/recipe/593910/",
+      "timers": [
+        {
+          "at": 5,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "山药排骨汤",
@@ -3367,7 +3587,17 @@
         "汤",
         "炖菜"
       ],
-      "source": "https://m.meishichina.com/recipe/527560/"
+      "source": "https://m.meishichina.com/recipe/527560/",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 3600
+        },
+        {
+          "at": 5,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "清炒平菇",
@@ -3386,7 +3616,13 @@
         "家常",
         "素"
       ],
-      "source": "https://m.meishichina.com/recipe/167229/"
+      "source": "https://m.meishichina.com/recipe/167229/",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "蚝油口蘑",
@@ -3516,22 +3752,34 @@
         "胡萝卜"
       ],
       "steps": [
-        "鸡脯肉去除筋膜，锅里加水放葱姜、大料、花椒，大火烧开转小火煮至鸡肉熟，浸入冷开水至凉沥水",
-        "黄瓜和胡萝卜切丝",
-        "用刀背把煮熟的鸡脯肉敲散，撕成丝",
-        "鸡丝、胡萝卜丝、黄瓜丝混合",
-        "碗中生抽、白糖、芝麻油、辣椒油混合成汁",
-        "淋入汁水拌匀即可"
+        "姜切片备用；锅中倒入 4 升水，加入鸡胸肉、姜片",
+        "倒入 20 毫升料酒，开大火不盖盖将水烧开",
+        "水开后转中火，用勺子将浮沫撇干净",
+        "继续煮 5-7 分钟：非冷冻肉煮 5 分钟，冷冻肉煮 7 分钟",
+        "用筷子插入鸡胸肉，能轻松插入代表熟了；不熟就延长煮制时间",
+        "捞出鸡胸肉，用凉白开水冲泡降温至室温；黄瓜、胡萝卜切丝备用",
+        "顺着鸡胸肉纹理撕成细丝；碗中加生抽、香醋、白糖、盐、麻油调成料汁",
+        "将料汁倒入鸡丝、黄瓜丝、胡萝卜丝中，充分搅拌均匀即可"
       ],
-      "mins": 20,
+      "mins": 30,
       "tags": [
         "家常",
         "凉菜"
       ],
-      "source": "https://m.meishichina.com/recipe/313557/",
+      "source": "https://github.com/Anduin2017/HowToCook/blob/master/dishes/meat_dish/%E5%87%89%E6%8B%8C%E9%B8%A1%E4%B8%9D/%E5%87%89%E6%8B%8C%E9%B8%A1%E4%B8%9D.md",
       "primary_ingredients": [
         "鸡胸肉"
-      ]
+      ],
+      "timers": [
+        {
+          "at": 4,
+          "sec": 300
+        }
+      ],
+      "_src": "howtocook",
+      "source_type": "open-unlicense",
+      "license": "Unlicense",
+      "source_adaptation": "基于 HowToCook 凉拌鸡丝步骤，补回本库所需的黄瓜丝、胡萝卜丝"
     },
     {
       "name": "红烧鲈鱼",
@@ -3571,7 +3819,13 @@
         "家常",
         "蒸"
       ],
-      "source": "https://m.meishichina.com/recipe/574813/"
+      "source": "https://m.meishichina.com/recipe/574813/",
+      "timers": [
+        {
+          "at": 3,
+          "sec": 480
+        }
+      ]
     },
     {
       "name": "香椿炒鸭蛋",
@@ -3632,7 +3886,17 @@
         "家常",
         "蒸"
       ],
-      "source": "https://m.meishichina.com/recipe/477591/"
+      "source": "https://m.meishichina.com/recipe/477591/",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 420
+        },
+        {
+          "at": 5,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "西葫芦鸡蛋饼",
@@ -3657,6 +3921,12 @@
       "source": "https://m.meishichina.com/recipe/357272/",
       "extra_needs": [
         "面粉"
+      ],
+      "timers": [
+        {
+          "at": 2,
+          "sec": 1800
+        }
       ]
     },
     {
@@ -3722,7 +3992,13 @@
         "家常",
         "主食"
       ],
-      "source": "https://m.meishichina.com/recipe/265741/"
+      "source": "https://m.meishichina.com/recipe/265741/",
+      "timers": [
+        {
+          "at": 6,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "紫菜虾皮汤",
@@ -3744,6 +4020,12 @@
       "source": "https://m.meishichina.com/recipe/647265/",
       "extra_needs": [
         "虾皮"
+      ],
+      "timers": [
+        {
+          "at": 3,
+          "sec": 600
+        }
       ]
     },
     {
@@ -3858,7 +4140,13 @@
         "快"
       ],
       "source": "https://hanwuji.xiachufang.com/recipe/107637390/",
-      "_src": "curated-2026-12-22"
+      "_src": "curated-2026-12-22",
+      "timers": [
+        {
+          "at": 4,
+          "sec": 60
+        }
+      ]
     },
     {
       "name": "凉拌洋葱",
@@ -3878,7 +4166,13 @@
         "凉菜"
       ],
       "source": "https://www.xiachufang.com/recipe/103412177/",
-      "_src": "curated-2026-12-22"
+      "_src": "curated-2026-12-22",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 120
+        }
+      ]
     },
     {
       "name": "洋葱炒肉",
@@ -3900,7 +4194,13 @@
         "下饭"
       ],
       "source": "https://mip.xiachufang.com/recipe/1043847/",
-      "_src": "curated-2026-12-22"
+      "_src": "curated-2026-12-22",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 600
+        }
+      ]
     },
     {
       "name": "玉米炒虾仁",
@@ -3922,7 +4222,17 @@
         "快"
       ],
       "source": "https://www.xiachufang.com/recipe/104071909/",
-      "_src": "curated-2026-12-22"
+      "_src": "curated-2026-12-22",
+      "timers": [
+        {
+          "at": 1,
+          "sec": 300
+        },
+        {
+          "at": 4,
+          "sec": 120
+        }
+      ]
     }
   ]
 }
