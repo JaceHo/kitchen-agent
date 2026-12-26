@@ -101,9 +101,31 @@ def test_alias_and_ingredient_patch_semantics():
     assert "香菇" in " ".join(by_name["红烧冬瓜"]["steps"])
 
 
-def test_legacy_unknown_recipes_do_not_fake_a_source_url():
+def test_zero_legacy_unknown_and_zero_ugc_url():
     legacy = [r for r in RECIPES if r.get("_src") == "legacy-unknown"]
-    assert len(legacy) == 16
-    for r in legacy:
-        assert not r.get("source"), f"{r['name']} 不应伪造 source"
+    assert legacy == []
+    ugc = [r for r in RECIPES if isinstance(r.get("source"), str)
+           and r["source"].startswith("http") and r.get("_src") != "howtocook"]
+    assert ugc == []
+    # 163 道 = 44 道 HowToCook(Unlicense) + 119 道 ZaoLing clean-room 原创
+    originals = [r for r in RECIPES if r.get("_src") == "zaoling-original"]
+    assert len(originals) == 119
+    for r in originals:
+        assert not r.get("source"), f"{r['name']} 不应伪造外部来源"
+        assert r.get("source_type") == "project-original"
+        assert r.get("license") == "ZaoLing-Original-1.0"
         assert not check(r), (r["name"], check(r))
+
+
+def test_original_rewrite_script_is_idempotent_and_has_no_third_party_text():
+    from scripts import rebuild_original_recipes as ror
+
+    doc = json.loads((ROOT / "kitchen/recipes.json").read_text(encoding="utf-8"))
+    out = ror.apply(doc, write=False)
+    assert out["changed"] == []
+    assert out["original"] == 119 and out["recipes"] == 163
+    # clean-room 步骤不得包含旧 UGC/抓取来源域名或典型网页残余
+    banned = ("meishichina", "xiachufang", "douguo", "baidu", "下厨房", "美食天下")
+    joined = " ".join(" ".join(r["steps"]) for r in RECIPES
+                      if r.get("_src") == "zaoling-original")
+    assert not any(b in joined for b in banned)

@@ -301,12 +301,12 @@ def test_m4_done_before_timer_due_does_not_urge_next_step():
 
 
 def test_m4_real_dish_kele_jichi_timer_uses_recipe_say():
-    """真实菜谱：可乐鸡翅最后一步计时 900s，自带 say「该收汁了」。"""
+    """真实菜谱：可乐鸡翅第 6 步计时 900s，自带 say「该收汁了」。"""
     from kitchen.cooking import load_recipes
     dish = next(r for r in load_recipes() if r["name"] == "可乐鸡翅")
     s = CookSession(dish, {"voice": lambda m: None, "screen": lambda m: None})
     s.start(now=0)
-    for _ in range(4):
+    for _ in range(6):
         s.next(now=0)
     assert s.tick(now=899) == []
     due = s.tick(now=900)

@@ -2,7 +2,7 @@
 """菜谱数据质量审计（只读；不修改 recipes.json）。
 
 输出：
-  - 覆盖/来源：HowToCook、URL、cookery1.csv、curated、legacy-unknown
+  - 覆盖/来源：HowToCook(Unlicense)、zaoling-original(clean-room 原创)、无来源=0
   - 步骤丰富度：步数、字数、量化分量、时间/火候、模糊词、短步骤/元步骤
   - 与 HowToCook（Unlicense，社区精确量化菜谱库）的菜名重合度（可选 --howtocook-tree）
   - 步骤提及但 needs/extra_needs 未列的食材候选（启发式，需人工消歧）
@@ -46,6 +46,8 @@ def _provenance(r: dict) -> tuple[str, str]:
         return "howtocook", "github.com/Anduin2017/HowToCook"
     if legacy == "legacy-unknown":
         return "legacy_unknown", "legacy-unknown"
+    if legacy == "zaoling-original":
+        return "zaoling_original", "project-original"
     if isinstance(src, str) and src.startswith("http"):
         m = _DOMAIN_RE.match(src)
         return "url", m.group(1) if m else src
@@ -211,9 +213,8 @@ def main() -> int:
             f"(每道 {out['steps_per_recipe']['min']}-{out['steps_per_recipe']['max']} 步, "
             f"均值 {out['steps_per_recipe']['avg']})",
             f"来源: HowToCook={p['counts'].get('howtocook', 0)} · "
+            f"zaoling-original={p['counts'].get('zaoling_original', 0)} · "
             f"URL={p['counts'].get('url', 0)} ({p['url_pct']}%) · "
-            f"cookery1.csv={p['counts'].get('cookery', 0)} · "
-            f"curated={p['counts'].get('curated', 0)} · "
             f"legacy-unknown={p['counts'].get('legacy_unknown', 0)} · "
             f"无来源合计={p['no_source']} ({p['no_source_pct']}%)",
             f"量化分量: {r['steps_with_qty']}/{out['steps']} 步 ({r['steps_with_qty_pct']}%), "

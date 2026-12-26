@@ -126,7 +126,9 @@ def test_curated_carrot_onion_recipes_validator_and_sources():
     for name in ("清炒胡萝卜丝", "胡萝卜炒鸡蛋", "凉拌洋葱", "洋葱炒肉"):
         r = by[name]
         assert vr.check(r) == "", (name, vr.check(r))
-        assert isinstance(r.get("source"), str) and r["source"].startswith("https://"), r
+        assert r.get("_src") == "zaoling-original", r
+        assert r.get("license") == "ZaoLing-Original-1.0", r
+        assert not r.get("source"), r
     assert by["清炒胡萝卜丝"]["needs"] == ["胡萝卜"]       # 单品菜
     assert by["凉拌洋葱"]["needs"] == ["洋葱"]             # 单品菜
 

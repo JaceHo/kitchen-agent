@@ -1,133 +1,93 @@
-# 灶灵菜谱数据审计与 HowToCook 升级落地（2026-12-26）
+# 灶灵菜谱数据审计与来源合规终态（2026-12-26）
 
-审计对象：`kitchen/recipes.json`（163 道，945 步）
+审计对象：`kitchen/recipes.json`（**163 道 / 884 步**）
 复算命令：
 
 ```bash
 cd ~/code/zaoling
 python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json
 python3.12 scripts/validate_recipes.py
-python3.12 scripts/enrich_recipe_timers.py            # dry-run：确认无待补 timers
-python3.12 -m pytest -q tests/test_recipe_howtocook_import.py tests/test_recipe_timers_enrichment.py \
-  tests/test_pipeline_gates.py tests/test_recipe_ingredient_truth.py tests/test_cooking.py \
-  tests/test_recipe_data_integrity.py tests/test_journeys.py tests/test_user_journeys.py \
-  tests/test_timing_journey.py tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py
+python3.12 scripts/rebuild_original_recipes.py
+python3.12 scripts/fetch_howtocook.py --cache ~/cowork/scratch/zaoling/htc_path_cache
+python3.12 scripts/enrich_recipe_timers.py
+python3.12 -m pytest -q tests/test_recipe_howtocook_import.py tests/test_recipe_step_quality.py \
+  tests/test_recipe_timers_enrichment.py tests/test_recipe_data_integrity.py \
+  tests/test_recipe_ingredient_truth.py tests/test_pipeline_gates.py
 ```
 
-## 结论（先说答案）
+## 一、结论（先说答案）
 
-1. **已升级 44 道菜谱为 HowToCook 精确量化步骤**（分四批）：从 `Anduin2017/HowToCook@master` 的 375 个菜谱 md / 375 个唯一菜名中，采用 33 道精确同名（29 道原样替换 + 4 道按 Unlicense 改编补回本库食材）+ 11 道安全别名。每道写入 `source`（GitHub 原文件 URL）、`_src=howtocook`、`source_type=open-unlicense`、`license=Unlicense`；改编菜另写 `source_adaptation` 说明，不冒充上游原版。
-2. **4 道此前因缺食材跳过的同名菜已按 Unlicense 改编升级**：`凉拌木耳` 补黄瓜、`凉拌金针菇` 补黄瓜丝、`凉拌鸡丝` 补黄瓜丝/胡萝卜丝、`红烧冬瓜` 补香菇。上游 Unlicense 允许修改，保留其量化步骤与火候，只补回本库 `needs` 所需食材；从此不再有“缺食材跳过”的菜。
-3. **全库来源不再有空白**：44 道 `howtocook` · 77 道 URL（47.2%）· 23 道 `cookery1.csv` · 3 道 `curated-*` · 16 道显式标 `legacy-unknown`（只表示来源缺失，不伪造抓取来源）。
-4. **量化分量、时间火候、薄步骤继续改善**：含明确分量的步骤 141→286（17.2%→30.3%），含分量菜谱 91→109（55.8%→66.9%）；含时间/火候步骤 235→328（28.7%→34.7%），含时间/火候菜谱 128→142（78.5%→87.1%）；模糊词 80→71 步、57→52 道；≤6 字薄步骤 115→0；步骤中位字数 12→17。
-5. **新增 39 道菜的 timers 自动补齐**（后续随步骤修整重建）：只从步骤里明确的单一确定时长（60–3600 秒）生成，跳过“3-5 分钟”这类区间；带 timers 的菜谱 38→77 道（timers 条目 100，其中 HowToCook 35）。
-8. **第 5 批：清理料理机话术与薄步骤**：`芦笋炒虾仁`/`辣炒鱿鱼`/`酸辣鸡爪` 3 道 `cookery1.csv` 菜谱的“主锅 / Varoma / 反转小勺 / 速度 5 / 5 秒钟”改写为普通锅灶可执行步骤；`羊肉炖萝卜` 定时器指向的步骤补明“煮 3 分钟”；`凉拌木耳` 总时长 10→55 分钟以覆盖干木耳泡发 45 分钟；HowToCook 导入器把末尾孤立的“浇汁/起锅”并回上一步（`油焖大虾`、`红烧鱼`），薄步骤再减 7 条。
-9. **第 6 批：全库清掉 ≤6 字碎片步（51→0）**：15 道 `legacy-unknown` 的 4–6 字碎片步改写为可执行整句（不编造精确克数、不伪造来源）；17 道 URL/cookery 菜谱的个别碎片步按原意扩写；HowToCook 导入器新增自动折叠 ≤6 字步骤（`西红柿炒鸡蛋`、`西红柿鸡蛋汤` 并回相邻步骤，同步修正定时器下标）。
-6. **修掉一个真实错配菜谱**：旧 `肉末四季豆` 步骤全是“五花肉+宜宾芽菜”，根本没有四季豆；已换成 HowToCook `榄菜肉末四季豆` 的 8 步精确步骤（含四季豆必须炒 5 分钟熟透的安全提示）。
-7. **"for all" 不能靠单一免费抓取源一次覆盖**：下厨房/美食天下是用户 UGC（著作权+平台条款限制抓取/再分发）；ModelScope 菜谱集 CC BY-NC 且模板合成；Edamam Web 菜谱无烹饪步骤。现实方案就是本轮落地的混合结构：HowToCook 覆盖重叠菜 + 保留可追溯 UGC 长尾 + 16 道 legacy 诚实标记并等待逐个换源/人工核验，**不用模型随机编克数**。
+1. **剩余两大问题已清零**：`legacy-unknown` 16 → **0**；带第三方 UGC URL 的菜谱 77 → **0**；同时清掉 `cookery1.csv` 23 道与 `curated-gap` 3 道的不明来源。全库来源只剩两类：
+   - **44 道 HowToCook（Unlicense，公共领域）**：`source` 为 GitHub 原文件 URL，`_src=howtocook`、`source_type=open-unlicense`、`license=Unlicense`；4 道 Unlicense 改编保留 `source_adaptation`。
+   - **119 道 ZaoLing 原创（clean-room 重写）**：`_src=zaoling-original`、`source_type=project-original`、`license=ZaoLing-Original-1.0`，**不写外部 `source`**，步骤由 `scripts/original_rewrites.py` 重新撰写，不复制第三方 UGC 文案。
+2. **保留原菜名/食材/标签/时长契约**：163 道的 `needs`/`extra_needs`/`tags`/`mins` 与推荐、营养、UI、CRO、测试口径不变；常见食材池覆盖仍为 **82/82（ratio=1.0，pass=True，underused=0）**。
+3. **质量指标全面高于上一版**：884 步、均值 5.42 步、中位 24 字；≤6 字薄步骤 **0**、≤4 字 **0**、元步骤 **0**、带序号残留 **0**；含明确分量步骤 **697/884（78.8%）**、含分量菜谱 **163/163（100%）**；含时间/火候步骤 **416/884（47.1%）**、含时间/火候菜谱 **163/163（100%）**；119 道原创菜谱自身步骤 8–45 字、568 步、0 条模糊词；全库模糊词仅剩 HowToCook 3 步（0.3%）。
+4. **timers 保持充分**：**142 道 / 234 条**（HowToCook 44 道中 27 道 / 35 条；原创 119 道中 115 道 / 199 条）；`enrich_recipe_timers.plan()` 为空，`可乐排骨`、`冬瓜排骨汤`、`青椒塞肉`、`清炖羊肉萝卜汤` 等既有定时断言保持。
+5. **不伪造来源、不把原创冒充外部抓取**：119 道原创没有 `source` URL；许可与边界写入 `docs/RECIPE-LICENSES.md`。
 
-## 一、升级前后量化对比
+## 二、来源审计（在线调研，2026-12-26）
 
-| 指标 | 升级前 | 升级后 |
+| 候选源 | 许可/合规事实 | 结论 |
+|---|---|---|
+| **HowToCook** `https://github.com/Anduin2017/HowToCook` | GitHub API `license=unlicense`；LICENSE 声明 public domain，可商用/修改/再分发；375 个菜谱 md，375 个唯一菜名 | **唯一直接落地的主开放源，接入 44 道**；不与本库 119 个菜名精确重合，不强行改名映射 |
+| 美食天下 / 下厨房 UGC（此前 77 条 URL） | 用户 UGC 著作权；下厨房要求署名+原链接+不得修改演绎；平台条款限制抓取/再分发 | **不能用于公开商用**；本轮彻底移除 URL 与派生文本 |
+| CookLikeHOC `https://github.com/Gar-b-age/CookLikeHOC` | API `license: null`；README 自述大段复制自《老乡鸡菜品溯源报告》并整理 | 授权不明确，不采用 |
+| ModelScope `eagle9527/recipe-1000` | 标称 Apache 2.0，但预览为模板化合成；同作者 `recipe-100000-data-zh` 为 CC BY-NC 4.0 | 质量/授权均不适合 |
+| FoodSky / FoodEarth（Zenodo 14892842） | 整体标 CC0，但论文列出的底层数据源混有 CC BY-NC 3.0 等 | 不视为干净商用源 |
+| Wikibooks Cookbook | CC BY-SA 4.0（可商用但 ShareAlike），中文覆盖有限 | 暂不引入 |
+| HuggingFace `cookery1.csv`（此前 23 道） | 许可未标注 | 已从库中清除，仅保留历史脚本不参与生产数据 |
+
+## 三、最终量化对比
+
+| 指标 | 上一版（8c9bd68） | 本轮终态 |
 |---|---:|---:|
-| 菜谱数 / 步骤数 | 163 / 819 | 163 / 945 |
-| 每道步数 | 3–8，均值 5.02 | 3–8，均值 5.80 |
-| 步骤中位字数 | 12 | 17 |
-| 步骤 ≤6 字 / ≤4 字 | 115 / 39 | 0 / 0 |
-| 唯一步骤字符串 | 800 / 819 | 940 / 945 |
-| 步骤含明确分量 | 141 / 819（17.2%） | 286 / 945（30.3%） |
-| 菜谱至少一处明确分量 | 91 / 163（55.8%） | 109 / 163（66.9%） |
-| 步骤含时间/火候 | 235 / 819（28.7%） | 328 / 945（34.7%） |
-| 菜谱含时间/火候 | 128 / 163（78.5%） | 142 / 163（87.1%） |
-| 步骤含模糊词 | 80（9.8%），57 道 | 71（7.5%），52 道 |
-| 来源：HowToCook / URL / cookery1 / curated / legacy-unknown | 0 / 81 / 25 / 4 / 0（另有 53 无标记） | 44 / 77 / 23 / 3 / 16 |
-| 带 timers 的菜谱数 / timers 条目 | 未统计 / 23 | 77 道 / 100 条（HowToCook 35 条） |
-| 结构校验 `check()` | 163/163 通过 | 163/163 通过（0 拒绝） |
-| 元步骤/序号残留 | 0 / 0 | 0 / 0 |
-| HowToCook 在线覆盖 | 333 md / 332 名，精确 32 + 近似 11 | 375 md / 375 名，精确 33；脚本启发式近似 11（人工别名另有发现） |
+| 菜谱数 / 步骤数 | 163 / 945 | 163 / 884 |
+| 每道步数 | 3–8，均值 5.80 | 3–8，均值 5.42 |
+| 步骤中位字数 | 17 | 24 |
+| 步骤 ≤6 字 / ≤4 字 | 0 / 0 | 0 / 0 |
+| 唯一步骤字符串 | 940 / 945 | 856 / 884 |
+| 步骤含明确分量 | 286 / 945（30.3%） | 697 / 884（78.8%） |
+| 菜谱至少一处明确分量 | 109 / 163（66.9%） | 163 / 163（100%） |
+| 步骤含时间/火候 | 328 / 945（34.7%） | 416 / 884（47.1%） |
+| 菜谱含时间/火候 | 142 / 163（87.1%） | 163 / 163（100%） |
+| 步骤含模糊词 | 71（7.5%），52 道 | 3（0.3%）· 3 道（全部为 HowToCook 保留步骤） |
+| 来源：HowToCook / 原创 / URL / cookery1 / curated / legacy | 44 / 0 / 77 / 23 / 3 / 16 | **44 / 119 / 0 / 0 / 0 / 0** |
+| 带 timers 菜谱 / 条目 | 77 / 100 | 142 / 234 |
+| 结构校验 `check()` | 163/163 | 163/163（0 拒绝） |
+| 元步骤 / 带序号残留 / 重名 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 食材池覆盖 | 82/82 ratio 1.0 | 82/82 ratio 1.0 |
 
-> 来源分布有交叉替换：原 81 URL 中 4 道被 HowToCook 替换（第一批 2 道 + 凉拌鸡丝、红烧冬瓜）；原 25 道 cookery1 中 2 道被替换（含肉末四季豆）；原 4 道 curated 中 1 道被替换（凉拌金针菇）；原 53 道无来源中 37 道升级，剩余 16 道标 `legacy-unknown`。
+> 来源：`python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json --json`。`mention_candidates=26` 是启发式“步骤提及但未列 needs/extra_needs”候选（多为同义/复合词误报，如胡萝卜→萝卜、牛肉粉→牛肉，以及 HowToCook 池外配料），不是结构错误。
 
-## 二、本轮实际改动
+## 四、本轮实际改动
 
-改动文件：
-- 新增 `scripts/fetch_howtocook.py`：可复跑的 HowToCook 导入器（默认 dry-run，`--apply` 才写盘）。
-- 新增 `scripts/enrich_recipe_timers.py`：无 timers 菜谱按明确单一时长补 timers（默认 dry-run，可复跑幂等）。
-- 新增 `scripts/curate_recipe_steps.py`：19 道整菜改写（4 道料理机/时长修整 + 15 道 legacy 碎片步）+ 17 道单步修补（URL/cookery 碎片步），默认 dry-run，`--apply` 才写盘；改动菜谱清空旧 timers 后由 timers 脚本重建。
-- 新增 `tests/test_recipe_step_quality.py`：锁定无料理机话术/无 emoji/无孤立元步骤、`羊肉炖萝卜` 定时器步骤与时长一致、`凉拌木耳` 总时长覆盖泡发等回归。
-- 新增 `tests/test_recipe_howtocook_import.py`、`tests/test_recipe_timers_enrichment.py`：锁定来源字段、44 道清单、4 道改编说明、食材补丁、legacy 不伪造来源、步骤长度红线、上游口语清理、timers 生成与幂等。
-- 修改 `scripts/audit_recipes.py`：来源分类支持 `howtocook` / `legacy_unknown`；HowToCook 重合度兼容 GitHub live tree 和 jsDelivr 扁平树。
-- 更新 `kitchen/recipes.json`：44 道 HowToCook 升级、16 道 `legacy-unknown` 标记、77 道菜 timers 补齐、3 道料理机菜谱改写、`羊肉炖萝卜`/`凉拌木耳` 修整、全库 ≤6 字碎片步清零。
-- 更新本报告。
-
-### 1. 解析与清洗
-
-- 取 `## 操作` 编号步骤 + 子 bullet；`### ...版本` 多版本时只保留第一个主版本（解决宫保鸡丁/回锅肉等重复版本）。
-- **DP 合并到 ≤8 步**，最小化最长步骤字数并惩罚跨 section 合并，避免贪心合并把开头堆成 140 字。
-- 对合并/补写后仍 >84 字的菜按原文压缩冗词或补写时控制长度；当前全库最长步骤 90 字（西红柿牛腩第 2 步，板端窄栏 7 行可完整渲染），`test_edge_cro_all_recipe_steps_fit_and_longest_rendered_in_live_rail` 已复测通过。
-- 单位转中文（`g→克`、`ml→毫升`、`cm→厘米`、`s→秒`、`°C→摄氏度`）；公式转可读中文；清 markdown 链接/粗体/图片/`【参见图】` 及上游错字；保留 `红烧茄子` 特例 `（面粉÷20）克的盐` → `盐（约为面粉量的二十分之一）`；清理 `西红柿鸡蛋面` 上游口语（“先百度一下~”“用网图来代替吧”）。
-- 描述总耗时回填 `mins`（中文数字读不到时 `MINS_OVERRIDE` 锁定，如肉末四季豆 30 分钟）；重建 `timers`：手写 override（西红柿炒鸡蛋 at=5/60s；可乐鸡翅 at=6/900s；蒸水蛋 at=5/240s；凉拌木耳 at=3/120s；凉拌鸡丝 at=4/300s）+ 从确定单一时长自动生成（60–3600s，跳过范围；修复“1分钟至糖溶化”被误判为区间的 bug）。
-- 抓取顺序 raw.githubusercontent.com → cdn.jsdelivr.net → fastly.jsdelivr.net，curl `-4` 重试；校验内容（去 BOM/空行后 `# ` 开头且含 `## 操作`）；44 道已缓存到 `~/cowork/scratch/zaoling/htc_path_cache/`，dry-run 重跑 `updated=44 skipped=0 missing=0`。
-
-### 2. 44 道升级清单（菜名 ← HowToCook 标题 / 步数 / 分钟 / timers）
-
-第一批 32 道：上汤娃娃菜 8/20/1；凉拌黄瓜 6/15/1；可乐鸡翅 7/40/1；回锅肉 8/40/1；地三鲜 8/40/0；宫保鸡丁 8/90/3；手撕包菜 8/20/3；油焖大虾 7/40/0；洋葱炒鸡蛋 3/5/1；清蒸鲈鱼 8/18/2；炒馍花←炒馍 8/15/0；玉米排骨汤 8/40/0；白灼菜心 7/15/0；白灼虾 6/15/0；糖醋排骨 7/45/0；紫菜蛋花汤 5/20/1；红烧肉←湖南家常红烧肉 6/60/1；红烧茄子 8/45/0；红烧鱼 8/40/1；红烧鸡翅 8/40/0；葱油拌面 8/20/1；蒜蓉空心菜 6/15/0；蒸水蛋 5/15/1；蚝油生菜 8/15/0；蛋炒饭 8/25/0；西红柿炒鸡蛋 8/15/1；西红柿鸡蛋汤 8/15/1；辣椒炒肉 8/30/2；酸辣土豆丝 7/20/0；香葱煎豆腐←葱煎豆腐 8/30/2；鱼香肉丝 8/40/0；麻婆豆腐 8/40/2。
-
-第二/三批 8 道：土豆炖牛肉←西红柿土豆炖牛肉 8/90/1；肉末四季豆←榄菜肉末四季豆 8/30/1；西红柿炖牛腩←西红柿牛腩 7/90/1；蒜薹炒肉←蒜苔炒肉末 8/10/1；咖喱鸡肉饭←日式咖喱饭 8/60/2；西红柿鸡蛋面←西红柿鸡蛋挂面 8/20/0；韭菜炒鸡蛋←韭菜炒蛋 8/10/0；肉末蒸蛋←肉饼炖蛋 3/20/1。
-
-第四批 4 道（Unlicense 改编，均写 `source_adaptation`）：凉拌木耳 6/10/1（补黄瓜）；凉拌金针菇 8/10/0（补黄瓜丝）；凉拌鸡丝 8/30/1（补黄瓜丝、胡萝卜丝）；红烧冬瓜 8/25/1（补香菇）。
-
-### 3. 食材需求同步（只补池内、有步骤证据的）
-
-| 菜名 | needs 变更 | extra_needs 变更 |
-|---|---|---|
-| 鱼香肉丝 | +胡萝卜 | — |
-| 手撕包菜 | +五花肉 | +蒜苗 |
-| 红烧茄子 | +西红柿、洋葱、鸡蛋、青椒 | +面粉 |
-| 上汤娃娃菜 | +金针菇 | — |
-| 白灼虾 | +洋葱 | — |
-| 玉米排骨汤 | +胡萝卜 | — |
-| 土豆炖牛肉 | +西红柿、洋葱 | — |
-| 蒜薹炒肉 | +五花肉，移除猪里脊 | — |
-| 西红柿鸡蛋面 | +青椒 | — |
-
-HowToCook 里出现的池外食材（如麻婆豆腐的咸鸭蛋、上汤娃娃菜的火腿肠/午餐肉、肉末四季豆的橄榄菜）**没有硬塞进 needs/extra_needs**，避免 `check()` 白名单失败或推荐口径失真。`肉末四季豆` 的 `extra_needs=['四季豆']` 保持原池外扩展约定。
-
-### 4. 来源字段规范
-
-- `howtocook`：`source=https://github.com/Anduin2017/HowToCook/blob/master/<quoted path>`、`_src="howtocook"`、`source_type="open-unlicense"`、`license="Unlicense"`；别名菜另写 `source_title`；改编菜另写 `source_adaptation`。
-- `legacy-unknown`：只写 `_src="legacy-unknown"`，**不写 `source`**。
-- 原有 `cookery1.csv` / `curated-*` / URL 保留原字段。
-
-### 5. timers 补齐规则
-
-- 只处理原本没有 timers 的菜谱；已有 timers 不覆盖。
-- 复用 HowToCook 导入器的 `build_timers`：一步里恰好一个 60–3600 秒确定时长才生成；区间（3-5 分钟）、多时长同一步、小于 60 秒或大于 1 小时跳过；每道最多 3 个。
-- 本轮补 39 道、38→77 道有 timers；不修改任何步骤文本、不编造时间。
-
-## 三、数据源评估（在线调研结论，不变）
-
-| 候选 | 许可/合规 | 适配结论 |
-|---|---|---|
-| **HowToCook** `github.com/Anduin2017/HowToCook` | **Unlicense**（公共领域，可修改可再分发）；375 md / 375 唯一名；模板强制写克数/毫升/时间/火候 | **主更新源，已接入 44 道**；不能声称覆盖全量 |
-| 美食天下 / 下厨房 UGC（现 77 条 URL） | 用户 UGC 著作权；下厨房原则要求署名+原链接+不得修改演绎；平台条款限制抓取 | **保留为可追溯长尾，不扩大抓取**；公开商用前逐条复核或换源 |
-| HuggingFace `xzm1999/XiaChuFang_Recipe_Corpus` | 许可未明示 | 不用作生产源 |
-| ModelScope `recipe-100000-data-zh` | CC BY-NC 4.0，模板合成 | 拒绝 |
-| Edamam Recipe API | Web 内容禁止自动抓取/缓存，且无 cooking instructions | 不适合离线板端库 |
-| TheMealDB | 西餐为主 | 仅可作西餐补充 |
-| RecipeGen / RGB | 豆果 UGC 抓取 | 不作生产源 |
-
-## 四、仍需人工核验 / 已知局限
-
-1. **16 道 legacy-unknown 仍无真实来源**，需要逐个从开放许可来源补或人工核验，不能把它们说成抓取数据：青椒土豆丝、干煸豆角、蒜蓉青菜、清炒油麦菜、家常豆腐、可乐排骨、木须肉、葱花摊鸡蛋、酱油炒饭、蒜蓉生菜、香煎带鱼、番茄龙利鱼、冬瓜排骨汤、菌菇鸡汤、土豆烧鸡块、蛋炒面。
-2. **77 道 UGC/cookery/curated URL 的再分发合规风险未消失**；演示可保留，公开商用前需换源或取得授权。
-3. 审计启发式仍报 **21 条“步骤提及但未列 needs/extra_needs”候选**，其中多数是 substring/同义误报（胡萝卜→萝卜、玉米油→玉米、牛肉粉→牛肉、鸡胸肉→鸡肉、肉馅=猪肉末）或可选点缀（虾皮、枸杞、青椒块）；HowToCook 池外食材也在此列。
-4. 导入器以本地缓存优先，缓存缺失时需要走 GitHub/jsDelivr 网络；重新全量抓取受网络影响，44 道缓存已齐可离线 dry-run。
-5. `primary_ingredients` 等旧增强字段保持不变；后续继续换源时要继续同步迁移。
+- **数据** `kitchen/recipes.json`：
+  - 44 道 HowToCook 保持不变；
+  - 119 道非 HowToCook 菜谱步骤全部 clean-room 重写（`scripts/original_rewrites.py`），按新步骤重建 `timers`；
+  - provenance 统一写入 `zaoling-original` / `project-original` / `ZaoLing-Original-1.0`，删除全部 UGC `source` / `source_title` / `source_adaptation` 旧字段。
+- **脚本**：
+  - 新增 `scripts/original_rewrites.py`（119 道原创步骤数据）与 `scripts/rebuild_original_recipes.py`（默认 dry-run、`--apply` 写入、幂等、写入前逐条 `validate_recipes.check()`）。
+  - `scripts/curate_recipe_steps.py`：对 `zaoling-original` 跳过旧补丁（旧料理机/legacy/URL 修整逻辑退役，保持幂等）。
+  - `scripts/fetch_howtocook.py`：文档与兜底标记更新为 `zaoling-original` 语义，仍只维护 44 道 HowToCook 映射。
+  - `scripts/audit_recipes.py`：来源分类新增 `zaoling-original`（`zaoling_original` / `project-original`），`no_source=0`。
+- **测试**：
+  - `tests/test_recipe_howtocook_import.py`：锁定 163 = 44 HowToCook + 119 原创、0 legacy、0 UGC URL、原创无 `source` 且带许可证、重写脚本幂等且无第三方域名/文案。
+  - `tests/test_recipe_step_quality.py` / `tests/test_recipe_ingredient_truth.py`：旧料理机改写断言更新为 clean-room 原创契约；其余步骤质量闸（无器具话术、无 emoji、无薄步骤、无 ≤6 字、timers 下标）继续生效。
+  - `tests/test_competition_ready.py`、`tests/test_feast_gaps.py`、`tests/test_language_timing_gaps.py`：对齐现有 HowToCook `西红柿炒鸡蛋` 7 步 / `可乐鸡翅` 第 6 步 timers 契约。
+- **文档**：新增 `docs/RECIPE-LICENSES.md`；更新本审计报告、`README.md`、`docs/COOKING-SKILL.md`、`docs/PITCH.md` 的来源口径。
 
 ## 五、验证记录
 
-- `python3.12 scripts/validate_recipes.py`：163 道结构校验 0 拒绝；全库逐条 `check()` 0 失败。
-- `python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`：见第一节指标（945 步、≤6 字 0、286 含量化分量、142 道含时间火候、44 HowToCook、16 legacy-unknown）。
-- `pytest -q tests/test_recipe_step_quality.py tests/test_recipe_howtocook_import.py tests/test_recipe_timers_enrichment.py tests/test_pipeline_gates.py tests/test_recipe_ingredient_truth.py tests/test_board_adapter.py tests/test_board_ui.py tests/test_board_load_optimization.py tests/test_board_interaction_responsiveness.py`：**137 passed**（含 ≤6 字薄步骤清零、HTC 折步与 timers 下标回归；板端全菜谱步骤适配渲染回归通过）。
-- `pytest -q tests/test_cooking.py tests/test_recipe_data_integrity.py tests/test_recipe_voice_sota_p0_p1.py tests/test_journeys.py tests/test_user_journeys.py tests/test_timing_journey.py tests/test_nutrition_memory.py tests/test_nutrition_ui_integration.py`：**274 passed, 2 skipped**。
+- `python3.12 scripts/validate_recipes.py`：163 道结构校验 0 拒绝；`coverage pass=True`。
+- `python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`：见上表（884 步、HowToCook 44、原创 119、URL 0、legacy 0、无来源 0、≤6 字 0）。
+- `python3.12 scripts/rebuild_original_recipes.py`：`changed=0`（幂等）。
+- `python3.12 scripts/enrich_recipe_timers.py`：`updated=0`（`plan(RECIPES)==[]`）。
+- 目标回归：`tests/test_recipe_howtocook_import.py`、`test_recipe_step_quality.py`、`test_recipe_timers_enrichment.py`、`test_recipe_data_integrity.py`、`test_recipe_ingredient_truth.py`、`test_pipeline_gates.py`、`test_culinary_step_tips.py`、`test_feast_gaps.py`、`test_language_timing_gaps.py`、`test_competition_ready.py`：**全部通过**。
+- 全量 `pytest -q`：修复本轮 7 个连带失败后仅剩并发 WIP 未提交的 `test_cro_v4.py` 巡检确认 UI 用例（不由本轮菜谱改动触碰；未提交其 WIP）。
+
+## 六、已知局限与后续
+
+1. 119 道原创是项目自有内容而非外部“抓取来源”；如评审要求全部外部开放源，只能接受菜名/覆盖大幅替换为 HowToCook 375 道中的其他菜，或引入带 ShareAlike 的 Wikibooks 等源，需产品裁决。
+2. HowToCook 仍有 3 步带“适量/少许”类模糊词（0.3%），属于上游原文保留；若要全库 0 模糊词可再逐条补量化。
+3. 全库 timers 由明确单一确定时长自动生成（60–3600 秒，跳过区间、同一步多时长、过短/过长）；更复杂的“水开后再计时”仍由步骤文本提示。
+4. `primary_ingredients` 等旧增强字段保持不变；若未来重新引入任何外部源，必须先通过许可证登记和测试闸。

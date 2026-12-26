@@ -15,7 +15,7 @@
    recipes.json 反查「已见食材还缺什么」，无线索时主材优先）
    → 用户口头回答 → ASR → merge_inventory
   ↓ （低置信/罕见食材 → 屏幕请确认；复用三级处置哲学）
-③ 推荐：本地 recipes.json（163 道，真实 UGC 结构化 + 人工策展，来源见 §九）按库存交集确定性检索 top2
+③ 推荐：本地 recipes.json（163 道 = 44 道 HowToCook Unlicense + 119 道 ZaoLing 原创，来源见 §九）按库存交集确定性检索 top2
   ↓
 ④ 用户按推荐拿菜备菜 ←—— 决策在这一刻才落地为动作
   ↓
@@ -47,7 +47,7 @@
 | 文件 | 职责 |
 |---|---|
 | `kitchen/cooking.py` | 识别 prompt、`parse_json_loose` 容错、`recommend` 检索、`CookSession` 交互状态机 |
-| `kitchen/recipes.json` | 163 道家常菜单（needs/tags/mins/steps/timers），来源：真实 UGC 文本结构化 + 人工策展（§九） |
+| `kitchen/recipes.json` | 163 道家常菜单（needs/tags/mins/steps/timers），来源：44 道 HowToCook Unlicense + 119 道 ZaoLing clean-room 原创（§九 / `docs/RECIPE-LICENSES.md`） |
 | `tests/test_cooking.py` | 解析容错、检索、会话流单测 |
 | `tests/fixtures/ingredients*.jpg` | 识别评测夹具（公开图库，板到后补真实机位样张） |
 
@@ -103,31 +103,20 @@
 
 一句话口径：**SOTA 家电做「连续库存」，我们做「决策时序」——前者是感知密度问题，后者是产品定义问题；在 4–12s/帧的算力现实里，后者才是能被家庭每天用起来的那个。**
 
-## 九、菜谱来源与合法性（2026-12-18 用户裁决后重立）
+## 九、菜谱来源与合法性（2026-12-26 终态）
 
-**裁决：不做「模型随机生成菜谱」。** 原 `gen_recipes.py` 路线（凭空编菜 + 模板骨架合成步骤）
-已弃用——步骤可信度不足，教错菜比不教更糟。改为**真实文本来源化**：
+**裁决：不抓 UGC 文本、不伪造成品来源。** 全库 163 道 / 884 步只保留两类干净来源（详见 `docs/RECIPE-LICENSES.md`）：
 
-| 环节 | 做法 |
-|---|---|
-| 源①（2026-12-18） | HuggingFace `wh1223/Chinese_Recipe_small`（`cookery1.csv`：菜名 + UGC 一段式做法，2501 行 / 50 道唯一菜，同菜约 50 条变体）；经 hf-mirror 镜像拉取。**已榨干**（28 道全合入） |
-| 源②（2026-12-19） | 美食天下 `m.meishichina.com` UGC 烹饪页 + 网易号美食号（真实 UGC 文本，逐页抓取当日在线版本）。选页标准：主料/辅料明细表完整、步骤编号清晰；只对原文做压缩转录（不改写做法），每道的来源 URL 记在 `~/cowork/scratch/zaoling/candidates.web*.jsonl` |
-| 源③（2026-12-22） | 下厨房 UGC 烹饪页补齐胡萝卜/洋葱主菜与单品菜：清炒胡萝卜丝 `https://m.xiachufang.com/recipe/107637872/`、胡萝卜炒鸡蛋 `https://hanwuji.xiachufang.com/recipe/107637390/`、凉拌洋葱 `https://www.xiachufang.com/recipe/103412177/`、洋葱炒肉 `https://mip.xiachufang.com/recipe/1043847/`；每道 `source` 入库。同步把 `泡椒凤爪` 步骤改写到逐项写明胡萝卜、青椒、莴笋、洋葱，保证 needs 与步骤可核对；2026-12-22 全面数据真值修复：按 `cookery1.csv` 原始文本重写 麻辣豆腐/酒酿蛋/凉拌苦菊/白灼菜心/排骨豆角焖面/羊肉炖萝卜/蒜蓉金针菇/蒜蓉粉丝娃娃菜/辣炒年糕/炒蒜苗/炒牛肉/炖蛋/焖牛腩/焖鸡/煎鱼/爆炒牛肉/青椒塞肉/醋溜白菜/冰糖雪梨/紫菜蛋花汤 的截断或错菜步骤，`炒牛肉` 移除由「玉米淀粉」误识别的 `玉米`，`焖牛腩` 去重 `牛肉/牛腩`，并补 `玉米炒虾仁`（下厨房 `https://www.xiachufang.com/recipe/104071909/`）；`validate_recipes.py` 新增 needs 文本证据、主料字段、步骤质量闸 |
-| 选本 | 同一菜名的多条文本确定性选一条（数字/量词信号最强、长度居中），规则可复算 |
-| 结构化 | **needs 不经模型**（实测小模型会虚构食材）：本地关键词命中（文本∪菜名 ∩ 常见食材池），子串去重、别名显式归一（`ALIAS` 表）；模型只把文本拆成步骤 + 估时 + 打标签，并有「与原文大字节重合度 ≥0.2」的漂移防线 |
-| 守门 | 合入走 `validate_recipes.py`：结构规则硬拒（needs⊆池、steps 3~8、mins/tags 合法）；coverage 默认软警告（`--require-coverage` 恢复硬拒绝），`--write` 才落盘 |
-| 工具 | `scripts/fetch_recipes.py`（弃用件 `gen_recipes.py` 保留仅作覆盖算法参考） |
+| 来源 | 数量 | 许可证与字段 |
+|---|---:|---|
+| **HowToCook**（`Anduin2017/HowToCook@master`） | 44 | **Unlicense**（公共领域，可商用/修改/再分发）；`source`=GitHub 原文件 URL、`_src=howtocook`、`source_type=open-unlicense`、`license=Unlicense`；4 道 Unlicense 改编带 `source_adaptation` |
+| **ZaoLing 原创**（clean-room 重写） | 119 | `license=ZaoLing-Original-1.0`、`_src=zaoling-original`、`source_type=project-original`；步骤由 `scripts/original_rewrites.py` 重新撰写、不复制第三方 UGC 文本、不写外部 `source` |
 
-**交互能力（回答「can interact??」）**：能。`CookSession` 支持全双工语音命令
-「下一步 / 重复 / 换第N步 / 做到哪了」，计时器从步骤文本里的「X分钟」自动提取（`timers`）。
-
-**覆盖现状（2026-12-22）**：163 道，常见食材池 82/82（ratio 1.0，underused=0），覆盖率闸门 pass；数据由 `scripts/coverage_report.py` 复算、`tests/test_pipeline_gates.py` P6 回归锁定。
-
-**诚实边界**：
-- 源数据集 **license 未标注** → 仅作本作品开发/演示用途；来源、取用日期与过滤规则全部记录在案（可审计）。
-  若评审对合规敏感，备选干净源 = `open-data-benchmarks/chinese-historical-recipes-corpus`
-  （CC-BY-4.0，但内容为公有领域历史菜谱，需改写为现代家常版，成本另计）。
-- UGC 文本水平参差：结构化后仍可能有「勾芡失灵」类口语细节，靠步骤数/长度校验兜底，不承诺每道都是教科书。
+- 2026-12-26 已清除此前 77 条美食天下/下厨房 UGC URL、23 道 `cookery1.csv`（许可未标注）与 3 道 `curated-gap`，`legacy-unknown` 16 → **0**、无来源 **0**。
+- 原菜名/`needs`/`extra_needs`/`tags`/`mins` 契约保留，常见食材池覆盖 **82/82（ratio=1.0）**；163 道全部通过 `validate_recipes.check()`，质量审计：884 步、均值 5.42、≤6 字薄步骤 0、100% 菜谱含用量与时间/火候、模糊词仅 HowToCook 残留 3 步（0.3%）。
+- 复算：`python3.12 scripts/validate_recipes.py`、`python3.12 scripts/audit_recipes.py --howtocook-tree /tmp/htc_tree_live.json`、`python3.12 scripts/rebuild_original_recipes.py`；测试见 `tests/test_recipe_howtocook_import.py`、`test_recipe_step_quality.py`、`test_recipe_data_integrity.py`、`test_recipe_ingredient_truth.py`。
+- 在线源审计结论：HowToCook（Unlicense）是唯一可直接全量落地的中文量化开放源；CookLikeHOC 无 license、recipe-1000 为模板合成、FoodSky/FoodEarth 底层许可混杂（含 CC BY-NC 3.0）、Wikibooks 为 CC BY-SA（ShareAlike），均不采用。
+- 后续如需重新引入外部源，必须先登记许可证并加测试闸；不允许静默混入 UGC。
 
 ## 十、板端触屏入口（2026-12-21 统一食材池重构）
 

@@ -44,7 +44,7 @@ def test_c1_golden_path_end_to_end_evidence(tmp_path):
     c = r["cook"]
     assert c["dish"] == "西红柿炒鸡蛋"
     assert c["inventory"] == ["西红柿", "鸡蛋", "土豆"]
-    assert c["servings"] == 2 and c["steps_total"] == 4 and c["completed"]
+    assert c["servings"] == 2 and c["steps_total"] == 7 and c["completed"]
     assert c["debounce_deduped"] and c["negated_ok"]
     assert c["timers_total"] >= 1 and c["timers_fired"] == c["timers_total"]
     assert c["tick_idempotent"] and c["saving_note"]

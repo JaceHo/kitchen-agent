@@ -107,7 +107,7 @@
 | `docs/HARNESS-MEMORY.md` | Harness、四类记忆、按需视觉验证的架构/边界/dev 验证 |
 | `docs/NUTRITION-MEMORY.md` | 饮食记忆数据来源、估算边界、隐私/非医疗声明与验证状态 |
 | `docs/CRO-AUDIT-2026-12-22-NUTRITION-MEMORY.md` | 营养记忆 UI 的 CRO 审计、修复与埋点计划 |
-| `kitchen/recipes.json` | 本地菜谱库（163 道真实 UGC 结构化 + 人工策展；确定性检索；抓取脚本 `scripts/fetch_recipes.py`） |
+| `kitchen/recipes.json` | 本地菜谱库（163 道：44 道 HowToCook Unlicense + 119 道 ZaoLing clean-room 原创；确定性检索；无 UGC URL；来源见 `docs/RECIPE-LICENSES.md`） |
 | `kitchen/camera.py` | 采集抽象层：统一压缩至 max_side≤800（红线，哈希缓存幂等） |
 | `kitchen/briefing.py` | 每日安全简报聚合与语音脚本 |
 | `docs/PITCH.md` | 申报/投稿口径文案（隐私精确口径以此为准） |

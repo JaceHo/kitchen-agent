@@ -46,28 +46,34 @@ def test_dangling_tail_steps_merged_into_previous():
         assert len(last) > 10 and "；" in last
 
 
-def test_legacy_appliance_recipes_rewritten_for_stovetop():
+def test_original_rewrites_are_stovetop_clean_and_timed():
+    for name in ("芦笋炒虾仁", "辣炒鱿鱼", "酸辣鸡爪", "羊肉炖萝卜"):
+        r = BY_NAME[name]
+        assert r["_src"] == "zaoling-original"
+        assert r.get("license") == "ZaoLing-Original-1.0"
+        assert not r.get("source")
+        assert not APPLIANCE_RE.search(" ".join(r["steps"]))
+
     shrimp = BY_NAME["芦笋炒虾仁"]
     assert len(shrimp["steps"]) == 5
     assert shrimp["mins"] == 15
-    assert [(t["at"], t["sec"]) for t in shrimp["timers"]] == [(3, 120), (4, 120)]
+    assert [(t["at"], t["sec"]) for t in shrimp["timers"]] == [(1, 300), (3, 120), (4, 120)]
 
     squid = BY_NAME["辣炒鱿鱼"]
-    assert len(squid["steps"]) == 7
-    assert "盛盘，撒上香菜即可" in squid["steps"][-1]
+    assert len(squid["steps"]) == 5
+    assert "出锅" in squid["steps"][-1]
 
     feet = BY_NAME["酸辣鸡爪"]
     assert len(feet["steps"]) == 6
-    assert "小米辣" not in feet["steps"][0]
-    assert [(t["at"], t["sec"]) for t in feet["timers"]] == [(5, 900), (6, 900)]
-    assert feet["timers"][-1]["at"] == len(feet["steps"])
+    assert "鸡爪" in feet["steps"][0]
+    assert all(1 <= t["at"] <= len(feet["steps"]) for t in feet["timers"])
 
 
 def test_mutton_timer_step_declares_duration():
     r = BY_NAME["羊肉炖萝卜"]
     assert "3 分钟" in r["steps"][5]
     assert {"at": 6, "sec": 180} in r["timers"]
-    assert r["steps"][6].startswith("关火")
+    assert r["steps"][6].endswith("出锅")
 
 
 def test_wood_ear_total_minutes_cover_soaking_step():

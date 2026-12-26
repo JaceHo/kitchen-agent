@@ -127,8 +127,8 @@ def test_l3_timer_announcement_names_dish_and_uses_say():
     voices: list[str] = []
     s = CookSession(_recipe("西红柿炒鸡蛋"), _sinks(voices))
     s.start(now=100.0)
-    s.next(now=100.0)                    # 第1步
-    s.next(now=100.0)                    # 第2步，timer at=2 sec=60 say=鸡蛋该盛出来了
+    for _ in range(4):
+        s.next(now=100.0)                # 第4步，timer at=4 sec=60 say=鸡蛋该盛出来了
     assert s.tick(now=159.0) == []       # 未到点
     fired = s.tick(now=160.0)
     assert len(fired) == 1
@@ -171,11 +171,11 @@ def test_l3_two_dishes_firing_together_are_distinguishable():
     vb: list[str] = []
     sa = CookSession(_recipe("西红柿炒鸡蛋"), _sinks(va))
     sa.start(now=0.0)
-    sa.next(now=0.0)
-    sa.next(now=0.0)
-    sb = CookSession(_recipe("可乐鸡翅"), _sinks(vb))   # timer at=4 sec=900 say=该收汁了
-    sb.start(now=0.0)
     for _ in range(4):
+        sa.next(now=0.0)
+    sb = CookSession(_recipe("可乐鸡翅"), _sinks(vb))   # timer at=6 sec=900 say=该收汁了
+    sb.start(now=0.0)
+    for _ in range(6):
         sb.next(now=0.0)
     fa = sa.tick(now=60.0)
     fb = sb.tick(now=900.0)

@@ -7,7 +7,9 @@
   只替换 `steps`（3–8 步，保留克数/毫升/时间/火候），并按新步骤重建 `timers`。
 - 记录来源：`source`=GitHub blob URL、`_src=howtocook`、`source_type=open-unlicense`、
   `license=Unlicense`；来源标题不同时写 `source_title`。
-- 剩余无来源菜谱统一标 `_src=legacy-unknown`（诚实标记来源缺失，不冒充抓取）。
+- 其余菜谱由 `scripts/original_rewrites.py` clean-room 重写并标
+  `_src=zaoling-original` / `source_type=project-original` / `license=ZaoLing-Original-1.0`
+  （0 legacy-unknown、0 UGC URL）；本脚本只维护 44 道 HowToCook 映射。
 - 首次导入前请备份/提交；默认只预览，`--apply` 才写入 `kitchen/recipes.json`。
 
 Usage:
@@ -584,7 +586,9 @@ def apply(recipes: list[dict], cache_dir: Path) -> tuple[list[dict], list[dict],
             skipped.append({"name": ours, "why": str(e)})
     for r in recipes:
         if not r.get("source") and not r.get("_src"):
-            r["_src"] = "legacy-unknown"
+            r["_src"] = "zaoling-original"
+            r["source_type"] = "project-original"
+            r["license"] = "ZaoLing-Original-1.0"
     return updated, skipped, missing
 
 
@@ -606,6 +610,7 @@ def main() -> int:
         "howtocook_steps_total": sum(u["steps"] for u in updated),
         "timers_total": sum(u["timers"] for u in updated),
         "legacy_unknown": sum(1 for r in doc["recipes"] if r.get("_src") == "legacy-unknown"),
+        "zaoling_original": sum(1 for r in doc["recipes"] if r.get("_src") == "zaoling-original"),
         "updated_detail": updated,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2) if args.json else

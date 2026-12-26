@@ -173,6 +173,8 @@ def apply(recipes_path: Path = RECIPES, write: bool = False) -> dict:
     changed = []
     for name, steps in STEP_REWRITES.items():
         recipe = recipes[name]
+        if recipe.get("_src") == "zaoling-original":
+            continue  # 2026-12-26：119 道已 clean-room 重写，旧补丁退役
         if recipe["steps"] != steps:
             recipe["steps"] = steps
             # 旧 timers 的下标基于旧步骤，清空后由 enrich_recipe_timers.py 重建
@@ -184,7 +186,7 @@ def apply(recipes_path: Path = RECIPES, write: bool = False) -> dict:
                 changed.append(name)
     for name, patches in STEP_PATCHES.items():
         recipe = recipes.get(name)
-        if not recipe:
+        if not recipe or recipe.get("_src") == "zaoling-original":
             continue
         steps = list(recipe["steps"])
         touched = False
