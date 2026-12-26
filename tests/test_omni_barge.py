@@ -268,10 +268,11 @@ def test_engine_barge_in_stops_playback_sends_fl_and_replays_user_speech():
         for _ in range(10):
             audio.emit_near(LOUD, POST_LOUD)
             await asyncio.sleep(0.05)
-        # 等 FL 发出
+        # 等 FL 发出；停播后需要用户继续说 ~0.25s 才会确认打断，所以这里持续喂语音
         deadline = time.monotonic() + 2.0
         fl_idx = None
         while time.monotonic() < deadline:
+            audio.emit_near(LOUD, POST_LOUD)
             for i, m in enumerate(ws.sent):
                 if m.get("type") == "input.append" and (m.get("input") or {}).get("force_listen"):
                     fl_idx = i

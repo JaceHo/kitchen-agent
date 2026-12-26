@@ -1928,15 +1928,15 @@ class RealtimeEngine:
 
     async def _handle_barge(self, onset, session, player, audio, units, ring,
                             vad=None) -> None:
-        """近端 VAD 触发：本地立即停播清队列 → 发 force_listen → 等 listen → 实时节奏重放用户话头。
+        """近端 VAD 触发：先本地停播 → 等用户继续说确认（~0.9s）→ FL/listen → 重放用户话头。
 
-        MAP 的输入是流式的：force_listen 之后若把重放音频瞬间灌完，服务端会把它们
-        当成打断之前的旧帧丢掉/合并（真板 12-23 实测只续答旧问题）。协议探针
-        （map_fl_interrupt_probe）的通过姿态是 FL 静音帧 → 约 0.35s/listen → 每秒
-        1 个 1s 音频单元；这里沿用同一节奏并等待服务端 listen 事件。
+        2026-12-26 真板实测：AEC 残余回声在句尾/换句瞬间仍可能瞬间超过能量门限并
+        维持 0.4s，若立刻发 FL 会把长回答打断并让服务端听到重放的 TTS 残片。
+        因此停播后先用 post-AEC 跟随 VAD 确认用户确实在继续说：确认才发 FL 与重放；
+        若是回声/咳嗽/短噪声，停播后信号立刻消失，1.6s 假打断恢复直接续播，不发 FL。
         """
         try:
-            self._drop_until_listen = True
+            self._drop_until_listen = False
             self._text_buf = ""
             self._barge_user_spoke = False
             self._await_false_check = False
@@ -1952,6 +1952,33 @@ class RealtimeEngine:
             if vad is not None:
                 vad.reset_followup()
                 self._await_false_check = True
+            confirm_s = float(getattr(self.config, "barge_confirm_s", 0.9) or 0.0)
+            resume_false = bool(getattr(self.config, "barge_resume_false", True))
+            deadline = time.monotonic() + confirm_s
+            while (vad is not None
+                   and not self._stop.is_set()
+                   and not self._barge_user_spoke
+                   and time.monotonic() < deadline):
+                await asyncio.sleep(0.03)
+            confirmed = bool(self._barge_user_spoke) or vad is None
+            self._await_false_check = False
+            if not confirmed and resume_false:
+                self._drop_until_listen = False
+                resumed = player.resume_suspended()
+                self._emit("resumed", {"chunks": resumed, "reason": "false_interruption"})
+                if resumed:
+                    self._speaking = True
+                    self._emit("speaking", {"on": True})
+                    self._emit("status", {"text": "继续刚才的回答…"})
+                else:
+                    self._emit("status", {"text": "请继续说吧…"})
+                return
+            # 真打断：丢弃暂存旧回答，发 FL → 等 listen → 重放（含确认期收全的话头）
+            self._drop_until_listen = True
+            player.discard_suspended()
+            if not self._barge_user_spoke:
+                self._barge_user_spoke = True
+                self._emit("barge_confirmed", {"source": "followup"})
             jpeg = self._latest_jpeg() or self._last_jpeg
             if jpeg is None:
                 await asyncio.sleep(0.15)
@@ -1971,40 +1998,6 @@ class RealtimeEngine:
                 if gen == self._barge_gen:
                     self._drop_until_listen = False
             asyncio.create_task(_release_later())
-            # 假打断恢复：1.5–2s 内用户没有继续说话（本地 post-AEC VAD 未确认，
-            # 服务端也没回新回答），就把暂存的剩余 TTS 从断点续播，避免咳嗽/
-            # 短噪声/回声把长回答直接掐断。
-            timeout = float(getattr(self.config, "barge_false_timeout_s", 1.6) or 0.0)
-            if (bool(getattr(self.config, "barge_resume_false", True))
-                    and timeout > 0 and vad is not None):
-                deadline = time.monotonic() + timeout
-                while (not self._stop.is_set()
-                       and gen == self._barge_gen
-                       and not self._barge_user_spoke
-                       and time.monotonic() < deadline):
-                    await asyncio.sleep(0.05)
-                if gen == self._barge_gen:
-                    self._await_false_check = False
-                    if self._barge_user_spoke:
-                        player.discard_suspended()
-                        self._emit("barge_confirmed", {"source": "followup"})
-                    else:
-                        self._drop_until_listen = False
-                        resumed = player.resume_suspended()
-                        self._emit("resumed", {
-                            "chunks": resumed, "reason": "false_interruption"})
-                        if resumed:
-                            self._speaking = True
-                            self._emit("speaking", {"on": True})
-                            self._emit("status", {"text": "继续刚才的回答…"})
-                        else:
-                            self._emit("status", {"text": "请继续说吧…"})
-                else:
-                    self._await_false_check = False
-                    player.discard_suspended()
-            else:
-                self._await_false_check = False
-                player.discard_suspended()
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
