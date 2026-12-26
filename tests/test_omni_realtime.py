@@ -598,15 +598,16 @@ def test_ui_single_voice_entry_and_active_layout():
     ui.omni_reply = "先热锅再倒油。"
     ui.omni_status = "正在回答…"
     rects2 = ui.button_rects()
-    assert set(rects2) == {"omni_stop"}
+    # 语音模式保留三模式顶栏直切 + 底部一键返回进入前的模式
+    assert {"omni_stop", "tab_patrol", "tab_recipe", "voice_btn"} <= set(rects2)
     assert rects2["omni_stop"][3] >= 74
     ui.render()
     texts = [t[2] for t in ui._disp.last.texts]
-    # 用户语言标题，不暴露内部模型名；底部是操作提示而不是重复状态
-    assert "边做边问" in texts and "结束实时问答" in texts
-    assert "AI 回答" in texts
+    # 语音模式是临时助手：左画面不变，右栏是「你问 / 灶灵回答 / 记忆」实时助手
+    assert any("语音模式" in t for t in texts)
+    assert any("你问" in t for t in texts) and any("灶灵回答" in t for t in texts)
     assert not any("MiniCPM" in t for t in texts)
-    assert any("直接说话" in t for t in texts)
+    assert any("返回" in t for t in texts)
     assert any("先热锅" in t for t in texts)
 
 

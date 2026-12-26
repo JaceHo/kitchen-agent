@@ -1,4 +1,4 @@
-# MiniCPM-o 实时问答接入（P0 + P1，2026-12-21）
+# MiniCPM-o 实时问答接入（P0 + P1，2026-12-21；2026-12-26 升级为三模式之「语音模式」）
 
 目标：在**不破坏巡检/做菜状态机**的前提下，把官方最亮的「看 / 听 / 说」实时双向对话接进
 松果CAM 厨房助手，用于竞赛现场演示；核心安全与步骤执行仍走本地确定性链路。
@@ -9,7 +9,7 @@
 |---|---|---|
 | P1 进程内实时会话（主路径） | `kitchen/omni_realtime.py` | 复用预装官方协议与 `device.o5_vendor.audio_io.AudioIO`；画面复用 `RealtimeCamera.latest_jpeg()`，不二次开相机 |
 | P0 官方应用交接（已关闭） | `OmniMode` + `switch_app` | 2026-12-24 起 qa/prod `handoff_app: ""`：预装 `map_omni_cam2` 硬编码 4.5 已 404；失败留在灶灵 UI，自动升级(voice_auto)禁止交接 |
-| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-23 起顶栏只保留「语音」：说「问AI / 教学模式」或开放问题自动升级；实时态全屏只保留「结束实时问答」；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭 |
+| 设备入口 | `kitchen/board_ui.py` / `scripts/board_run.py` | 2026-12-26 起为三模式之「语音模式」：顶栏常驻「语音」直进（可同时直切巡检/烹饪），也可说「问AI / 小灵…」进入；主屏左侧保持实时画面，右栏实时助手（你问 / 灶灵回答 / 提示 / 记忆）；一键返回或空闲约 25s 自动回进入前模式；`--no-omni` / `KITCHEN_NO_OMNI=1` 可关闭；详见 `docs/THREE-MODES.md` |
 | 配置 | `env/qa.yaml` / `env/prod.yaml` 的 `omni:` 段 | 模型、URL、交接 app、AEC/ducking、超时均可配 |
 
 ### P1 会话流程
@@ -31,8 +31,7 @@
    `max_delay_ms`，让 near 窗包含完整未来回声；② `resync` 只补到 far 时钟，防止 near 被
    推成超前 far 后 `far_read` 全失败、AEC 整段直通。
    麦克风无数据/会话断开/超时都会结构化报错并清理音频。
-6. 实时态 UI：左侧实时台面预览，右侧当前回复文本；触摸只命中「结束实时问答」，
-   不会被底层食材池热区截胡。巡检、相机识别、语音队列在该模式下暂停/丢弃。
+6. 语音模式 UI：左侧实时台面预览（与巡检/烹饪页一致），右侧栏 = 状态 + 识别文本「你问」 + 实时「灶灵回答」 + 可问提示 + 底部记忆摘要；顶栏三模式可直切，底部大按钮返回进入前的巡检/烹饪模式；问完空闲约 25s 自动返回。巡检、相机识别、语音队列在该模式下暂停/丢弃。
 
 ### P0 交接触发条件
 
@@ -73,8 +72,8 @@
   从主机开始播报到首段文本约 4.2s（含约 1.5s 播报时长，未做声学回声/打断盲测）。
 - **真板 QA UI 全流程（停 launcher 后真实 640×480 显示 + 真实相机 + SenseVoice 常驻
   + AudioIO 同跑，脚本注入触摸）**：点「问AI」→ `omni_start` → `omni_ready`（1.79s）
-  → 主机播报「这一步煎多久」→ 回复「煎到鸡蛋表面凝固变色，大…」→ 点「结束实时问答」
-  → `omni_stop`，返回烹饪页且状态栏显示「已结束实时问答」；期间本地监听暂停，
+  → 主机播报「这一步煎多久」→ 回复「煎到鸡蛋表面凝固变色，大…」→ 点底部返回按钮
+  → `omni_stop(reason=button, returned_to=recipe)` → `voice_mode_return`，返回烹饪页；期间本地监听暂停，
   结束后 `watch_paused=False` 且监听线程存活；相机识别结果在 omni 态被丢弃
   （`camera_result_discarded`），扬声器 30 分片 / 144000 B。
 - **真板 P0 交接实测与修复**：通过 launcher 子进程探针触发 `switch_app` 时，launcher
@@ -118,8 +117,12 @@
 ## 运维开关
 
 ```sh
-# 关闭整个实时问答入口（巡检/本地语音不受影响）
+# 关闭整个语音模式入口（巡检/本地语音不受影响）
 KITCHEN_NO_OMNI=1
+# 语音模式空闲自动返回秒数（默认 25；0 关闭自动返回）
+KITCHEN_OMNI_AUTO_RETURN_SEC=25
+# 强制重看一次首用三模式引导卡
+KITCHEN_FIRST_USE=1
 # 或用 --no-omni；或在 map.env 设置 KITCHEN_OMNI=off
 
 # 调模型 / 端点

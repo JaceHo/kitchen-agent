@@ -1,11 +1,11 @@
 id: kitchen_agent
 name: ZaoLing
 name[zh]: 灶灵
-version: 0.2.5
+version: 0.2.6
 icon: icon.json
 author: Jace / ZaoLing
-desc: "ZaoLing - dual-skill kitchen agent: Stove Sentinel for safety and Kitchen Private Chef for cooking (MiniCPM-V + MAP)"
-desc[zh]: "厨房双技能智能体：灶台哨兵（安全盯防）+ 灶台私厨（料理教学）"
+desc: "ZaoLing - three-mode kitchen agent: Patrol Mode (Stove Sentinel safety), Cooking Mode (Kitchen Private Chef), and Voice Mode (ask anytime; auto-returns to the previous mode) (MiniCPM-V + MAP)"
+desc[zh]: "厨房三模式智能体：巡检模式（灶台哨兵·安全盯防）+ 烹饪模式（灶台私厨·料理教学）+ 语音模式（随时问灶灵，问完自动回原模式）"
 files:
   - app.yaml
   - main.py

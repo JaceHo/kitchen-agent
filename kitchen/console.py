@@ -2335,7 +2335,7 @@ footer{margin-top:22px;color:#7fa29c;font-size:11.5px;line-height:1.6;text-align
       <div class="logo"><img id="brandLogo" src="__ZAOLING_LOGO_DATA_URI__" alt="灶灵 ZaoLing"></div>
       <div>
         <h1>灶灵 ZaoLing <span>管理台</span></h1>
-        <p>灶台哨兵（巡检）+ 灶台私厨（烹饪） & 后台 / 接口 / 数据 / 多端页面（手机补拍）· 同一个入口</p>
+        <p>巡检模式（灶台哨兵）+ 烹饪模式（灶台私厨）+ 语音模式（临时问灶灵） & 后台 / 接口 / 数据 / 多端页面（手机补拍）· 同一个入口</p>
       </div>
     </div>
     <div class="top-actions">
