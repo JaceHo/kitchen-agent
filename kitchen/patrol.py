@@ -16,7 +16,7 @@ import time
 
 from .actions import run
 from .events import Event
-from .perception import fuse, to_state_inputs
+from .perception import fuse, is_placeholder_hazard, repair_hazard_item, to_state_inputs
 from .state import KitchenState, risk_level, update_state
 
 
@@ -363,6 +363,17 @@ def patrol(capture_fn, analyze_fn, sinks, log_path=None, targets=None,
                 clean_hazards.append(hc)
             elif isinstance(h, str):
                 clean_hazards.append({"item": h, "confidence": "低", "score": 0})
+        # 兜底（即使分析层来自别的 provider/旧缓存）：占位隐患词不得进入事件与播报
+        for hc in clean_hazards:
+            if is_placeholder_hazard(hc.get("item", "")):
+                new_item, _ = repair_hazard_item(
+                    hc.get("item", ""), hc.get("evidence", ""),
+                    hc.get("action", ""), v.get("summary", ""))
+                hc["item"] = new_item
+                hc["item_repaired"] = True
+                if not new_item:
+                    hc["confidence"] = "低"
+                    hc["score"] = 0.0
         v["hazards"] = clean_hazards
         if prefilter is not None and prefilter_reuse is None:
             prefilter.save(tid or label, v)

@@ -12,6 +12,8 @@ import math
 import sys
 from typing import Callable
 
+from .perception import is_placeholder_hazard, repair_hazard_item
+
 HIGH, MID, LOW = 0.75, 0.40, 0.0
 
 
@@ -48,7 +50,12 @@ ACTIONS = {
 
 def spoken_alert_text(event) -> str:
     """给 TTS 的自然中文告警文案：不念 [kitchen] 调试前缀和“(高)”置信后缀。"""
-    hazard = str(getattr(event, "hazard", "") or "").strip() or "发现异常"
+    hazard = str(getattr(event, "hazard", "") or "").strip()
+    if is_placeholder_hazard(hazard):
+        v = getattr(event, "verdict", None)
+        summary = v.get("summary", "") if isinstance(v, dict) else ""
+        hazard, _ = repair_hazard_item(hazard, summary=summary)
+    hazard = hazard or "发现异常"
     conf = str(getattr(event, "confidence", "") or "").strip()
     if conf in ("未知", "unknown") or "判定失败" in hazard or "转人工" in hazard:
         return f"巡检异常：{hazard}，请人工确认。"

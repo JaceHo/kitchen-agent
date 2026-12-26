@@ -20,6 +20,8 @@
 """
 from __future__ import annotations
 
+import re
+
 _STATE_SCORE = {"running": 0.95, "warm": 0.70, "off": 0.0}
 _STATE_RANK = {"off": 0, "unknown": 1, "warm": 2, "running": 3}
 # 弱模型状态词漂移（同置信度漂移 M1）：实测网关/提示漂移会把 running 写成
@@ -51,6 +53,53 @@ _CONF_ALIASES = {
     "medium": "中", "mid": "中", "med": "中", "normal": "中",
     "low": "低", "l": "低",
 }
+
+
+_PLACEHOLDER_HAZARDS = {
+    "隐患名", "具体隐患", "隐患", "隐患名称", "隐患描述", "hazard", "hazard_name",
+    "item", "name", "示例", "占位符", "待填写", "待补充", "xxx", "...", "…",
+    "无", "无危险", "无隐患", "none", "null", "n/a", "na",
+}
+
+
+def is_placeholder_hazard(item):
+    """模型把提示词示例词（如「隐患名」）当成真实隐患返回：识别占位/空泛词。"""
+    if not isinstance(item, str):
+        return False
+    s = item.strip().strip("<>《》【】[]（）()\"'“”‘’ :：")
+    if not s:
+        return False
+    low = "".join(s.split()).lower()
+    if low in _PLACEHOLDER_HAZARDS:
+        return True
+    if low.startswith(("具体隐患", "隐患名", "隐患描述", "占位")):
+        return True
+    # 模板残留：<隐患> / {item} / 待填写...
+    if (s[0], s[-1]) in (("<", ">"), ("{", "}"), ("[", "]")):
+        return True
+    return False
+
+
+def repair_hazard_item(item, evidence="", action="", summary=""):
+    """占位隐患项修复成可朗读的具体描述。
+
+    优先用模型给的 evidence（画面依据），其次 action / summary；
+    返回 (修复后的 item, 是否发生修复)。修不出来时返回 ("", True)，由调用方降级为低分。
+    """
+    if not is_placeholder_hazard(item):
+        return (item.strip() if isinstance(item, str) else "", False)
+    for cand in (evidence, action, summary):
+        if not isinstance(cand, str):
+            continue
+        c = cand.strip().strip("<>《》【】[]（）()\"'“”‘’ :：")
+        if not c or is_placeholder_hazard(c):
+            continue
+        c = re.split(r"[。；;\n]", c)[0].strip("，, ")
+        if len(c) > 28:
+            c = c[:28].rstrip("，,；; ")
+        if c and not is_placeholder_hazard(c):
+            return c, True
+    return "", True
 
 
 def normalize_confidence(conf):

@@ -17,7 +17,7 @@ import urllib.request
 
 from . import settings
 from .camera import image_data_url
-from .perception import normalize_confidence
+from .perception import normalize_confidence, repair_hazard_item
 
 DEFAULT_API = "http://127.0.0.1:8081/v1/chat/completions"
 DEFAULT_MODEL = "MiniCPM-V-4_7-1B-Q4_K_M.gguf"
@@ -71,7 +71,7 @@ PROMPT = (
     '"appliances":[{"name":"燃气灶|电炉盘|电磁炉|微波炉|空气炸锅|none",'
     '"state":"running|warm|off|unknown","evidence":"可见依据",'
     '"confidence":"高/中/低"}],'
-    '"hazards":[{"item":"隐患名","confidence":"高/中/低",'
+    '"hazards":[{"item":"具体隐患（如：药品瓶罐/明火离人/电线杂乱）",'
     '"evidence":"画面依据","action":"处置建议"}], "normal":true/false,'
     '"summary":"一句话结论"}。'
     "【判定纪律】① state 只看可见证据，**禁止由器具名称推断状态**"
@@ -79,7 +79,9 @@ PROMPT = (
     "② 电磁炉/电陶炉没有火焰，正在加热的证据 = 锅内沸腾 / 大量蒸汽 / "
     "面板灯或数码管亮起；"
     "③ 器具名只是辅助提示，拿不准 name 就填 none，不要为填名而编造；"
-    "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空。"
+    "④ 看不清就报 unknown，不要猜。一切正常则 normal=true 且 hazards 为空；"
+    "⑤ hazards 的 item 必须写画面里真实看到的具体隐患，禁止原样输出"
+    "「隐患名」「具体隐患」等示例/占位词。"
 )
 
 def _safe_retry_count(raw, default: int = 1) -> int:
@@ -238,8 +240,21 @@ def _normalize_verdict(d: dict) -> dict:
                        if isinstance(a, dict) and a.get("name")]
     for h in d["hazards"]:
         h.setdefault("item", "")
+        if isinstance(h.get("item"), str):
+            h["item"] = h["item"].strip()
+        repaired_item, repaired = repair_hazard_item(
+            h.get("item", ""), h.get("evidence", ""), h.get("action", ""),
+            d.get("summary", ""))
+        if repaired:
+            h["item"] = repaired_item
+            h["item_repaired"] = True
         h["confidence"] = normalize_confidence(h.get("confidence", ""))
-        h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
+        if repaired and not h["item"]:
+            # 只有占位词且无任何可用的画面依据：降为低分，绝不触发语音误报
+            h["confidence"] = "低"
+            h["score"] = 0.0
+        else:
+            h["score"] = _CONF_MAP.get(h.get("confidence", ""), 0.0)
     for a in d["appliances"]:
         a["confidence"] = normalize_confidence(a.get("confidence", ""))
         if isinstance(a.get("state"), str):
