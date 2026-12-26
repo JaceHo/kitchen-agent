@@ -3745,7 +3745,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _ev = {"reason": str(payload.get("reason") or "voice")[:40]}
                     for _k in ("rms", "raw", "far", "base", "thr", "deep",
                                "probe", "aec_delay", "far_s", "near_s",
-                               "locked", "adapted", "sup", "speak", "far_s", "near_s"):
+                               "locked", "adapted", "sup", "speak"):
                         if _k in payload:
                             _ev[_k] = payload.get(_k)
                     _append_ui_event(ui_log, "omni_interrupted", **_ev)
