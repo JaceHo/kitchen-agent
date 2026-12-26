@@ -23,8 +23,7 @@ omni:
   url: ${KITCHEN_OMNI_URL:-}                 # 空则由远程 MAP_API_BASE 推导；显式可覆盖
   handoff_app: ""                           # 关闭自动交接：预装 map_omni_cam2 硬编码 4.5 已 404，失败留在灶灵 UI 提示
   apps_dir: /maixapp/apps
-  output_volume: 30  # 避免板载扬声器回声饱和（线性 AEC 失效）
-  aec_fixed_delay_ms: 240
+  output_volume: 50  # 板载扬声器软件音量（30 实测 AEC 抑制更差，恢复 50）
   aec_mode: subband                          # 复用预装 AudioIO 子带回声抑制
   mic_duck: 0.2                              # 播放期间麦克风压制系数（保留打断可能）
   ready_timeout_s: 60
