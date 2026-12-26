@@ -105,6 +105,10 @@ RISK_TEXT = {
 }
 MODE_TEXT = {"home": "在家", "away": "离开厨房"}
 LAYOUT_VERSION = "edge-camera-first-v5"
+# 常驻 ASR 可能把「语音模式，<问题>」按逗号/停顿拆成两条（先「语音模式。」，
+# 1.7–2.5s 后才识别出问题窗口）。裸唤醒后保留这段等待窗，把拆出来的问题作为
+# 首问一起送入 Omni，避免只回一句「我在，你说」就把后半句丢掉。
+OMNI_WAKE_FOLLOWUP_GRACE_S = 3.2
 # 三种主模式（对外统一命名；记录页是复盘辅助页，不算主模式）
 MODE_PATROL = "巡检模式"
 MODE_COOKING = "烹饪模式"
@@ -1095,7 +1099,7 @@ class KitchenUI:
             })
         if self.omni_state:
             # 语音模式（全屏实时助手）：顶栏保持与主界面一致（巡检/烹饪/[记录]/
-            # 退出，语音按钮留在原始次级位置并高亮带 ON 指示）；底部大按钮一键
+            # 退出，语音按钮留在原始次级位置、仅高亮不带角标）；底部大按钮一键
             # 返回进入前的模式，避免误触底层食材池/巡检热区。
             out = {
                 "omni_stop": (16, y, w - 32, 74),
@@ -1413,9 +1417,6 @@ class KitchenUI:
             c.draw_rect(vx, vy, vw, vh, self._color(image, vbg), thickness=-1)
             tx = self._centered_x(vx, vw, vlabel, 0.64)
             c.draw_string(tx, vy + 12, vlabel, self._color(image, vfg), scale=0.64)
-            if omni:
-                c.draw_string(vx + vw - 18, vy + 3, "ON",
-                              self._color(image, vfg), scale=0.36)
         if "tab_audit" in rects:
             draw_tab("tab_audit", "记录", self.page == "audit")
         if "exit" in rects:
@@ -1679,7 +1680,7 @@ class KitchenUI:
     def _render_omni(self, c, image, w, h):
         """语音模式（带上下文的 AI 自由问答）：左侧 368×276 实时台面画面与巡检/烹饪页一致，
         右侧 228px 上下显示「你问」（用户）与「灶灵回答」（AI），可问提示与记忆摘要；
-        顶栏保持主界面布局，语音按钮在原始次级位置并高亮 + ON 指示，底部一键返回进入前的模式。"""
+        顶栏保持主界面布局，语音按钮在原始次级位置并仅高亮（无角标），底部一键返回进入前的模式。"""
         self._draw_topbar(c, image, self._main_topbar_title(), omni=True)
         top = 58
         btn_y = h - 98
@@ -2575,6 +2576,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     omni_session: dict = {"id": None, "trigger": "", "return_page": "patrol",
                           "started_at": 0.0, "last_activity": 0.0,
                           "turn_seq": 0, "turn_done": False, "question": ""}
+    pending_omni_wake: dict = {"active": False, "until": 0.0, "wake": "",
+                               "source": "", "text": ""}
     handoff_req: dict = {"app": None}
     cap = _RoundCapture(capture_fn)
     need_exit = need_exit or (lambda: False)
@@ -3472,6 +3475,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             except Exception:  # noqa: BLE001 — 队列异常/空都不崩
                 break
 
+    def _clear_pending_omni_wake() -> None:
+        """取消「裸唤醒等 ASR 后半句」的短暂等待窗。"""
+        pending_omni_wake.update(active=False, until=0.0, wake="",
+                                 source="", text="")
+
     def _omni_hint(msg: str) -> None:
         """空闲态也把实时问答结果写回页面状态栏，避免错误只藏在隐藏变量里。"""
         msg = friendly_omni_status(msg)
@@ -3646,6 +3654,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                 target_page: str | None = None,
                                 quiet: bool = False) -> None:
         """退出语音模式：清会话/旧事件/旧语音，自动回到进入前的主模式并提示。"""
+        _clear_pending_omni_wake()
         was_omni = bool(ui.omni_state)
         if call_stop and omni_session["id"] is not None and callable(omni_stop_fn):
             try:
@@ -3852,6 +3861,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
     def _start_omni_session(reason: str = "voice", text: str = "",
                             wake_label: str = "小灵") -> bool:
         """进入「问AI/教学模式」：显式语音口令、开放问题升级与「小灵/语音模式」唤醒共用入口。"""
+        _clear_pending_omni_wake()
         voice_triggered = reason in ("voice", "voice_auto", "voice_wake")
         patrol_alive = (patrol_job["thread"] is not None
                         and patrol_job["thread"].is_alive())
@@ -4021,23 +4031,60 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             ui.snapshot(snapshot_path)
         return False
 
-    def _handle_omni_wake(text: str, source: str) -> bool:
-        """「小灵」是 Omni 双向实时会话的专用唤醒词（类似主界面「语音」入口）。
+    def _complete_omni_wake_start(orig_text: str, source: str, wake_label: str,
+                                  followup: str) -> bool:
+        """把唤醒（及可能拆出来的后续问题）真正送进 Omni。"""
+        q = str(followup or "").strip()
+        # 裸唤醒词后如果只剩「问AI」这类显式口令，不算首问；避免让模型回答「问AI」。
+        if q and recipe_qa.is_explicit_ai_request(q) and len(q) <= 12:
+            q = ""
+        _clear_pending_omni_wake()
+        _ok = _start_omni_session("voice_wake", q, wake_label=wake_label)
+        _append_ui_event(ui_log, "voice_ai_request", text=str(orig_text or ""),
+                         source=source, trigger="wake", wake=wake_label,
+                         has_followup=bool(q), ok=bool(_ok))
+        return bool(_ok)
 
-        - 「小灵」：直接开启 Omni 实时聆听，模型用一句短回应确认「我在」后等用户提问；
-        - 「小灵，<问题/请求>」：直接把后续话语作为 initial_question 连同当前
-          厨房上下文（菜品/步骤/食材/计时/偏好）送进 Omni，用户不用重复第二遍。
+    def _tick_pending_omni_wake() -> None:
+        """裸唤醒等待窗到点仍没有后续语音：按原行为启动 Omni 实时聆听。"""
+        if not pending_omni_wake.get("active"):
+            return
+        if time.monotonic() < float(pending_omni_wake.get("until") or 0.0):
+            return
+        if ui.omni_state or ui.voice_state:
+            _clear_pending_omni_wake()
+            return
+        info = dict(pending_omni_wake)
+        _clear_pending_omni_wake()
+        _append_ui_event(ui_log, "voice_wake_timeout",
+                         wake=str(info.get("wake") or ""),
+                         grace_s=OMNI_WAKE_FOLLOWUP_GRACE_S)
+        _complete_omni_wake_start(
+            str(info.get("text") or ""), str(info.get("source") or "ambient"),
+            str(info.get("wake") or "小灵"), "")
+
+    def _handle_omni_wake(text: str, source: str) -> bool:
+        """「小灵」/「语音模式」是 Omni 双向实时会话的唤醒入口。
+
+        - 「小灵，<问题>」/「语音模式，<问题>」：把后续话语作为 initial_question
+          连同当前厨房上下文直接送进 Omni，用户不用重复第二遍；
+        - 裸「小灵」/「语音模式」：常驻 ASR 常把带逗号的句子拆成两段（先只识别出
+          唤醒词，1.7–2.5s 后才来问题窗口）。ambient 来源先等一个短窗
+          OMNI_WAKE_FOLLOWUP_GRACE_S，把拆出来的问题合并成首问再启动；超时无后续
+          才按裸唤醒启动（模型回「我在，你说」并保持聆听）。
+        - 手动按钮/触摸来源不等待（一次 listen 已结束），直接启动。
         未命中/「灶灵」唤醒不走此函数，仍由原有本地确定性路由处理。
         """
-        woke, rest = voice_attention.strip_omni_wake_word(text)
+        wake_text = str(text or "")
+        woke, rest = voice_attention.strip_omni_wake_word(wake_text)
         wake_label = "小灵"
         if not woke:
-            woke, rest = voice_attention.strip_voice_mode_wake(text)
+            woke, rest = voice_attention.strip_voice_mode_wake(wake_text)
             wake_label = "语音模式"
         if not woke:
             return False
         rest = str(rest or "").strip()
-        _append_ui_event(ui_log, "voice_wake", text=str(text or ""),
+        _append_ui_event(ui_log, "voice_wake", text=wake_text,
                          source=source, ok=True, wake=wake_label,
                          has_followup=bool(rest))
         _user_activity("voice")
@@ -4050,15 +4097,28 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
             if snapshot_path:
                 ui.snapshot(snapshot_path)
             return True
-        # 裸唤醒词后如果只剩「问AI」这类显式口令，不算首问；避免让模型回答「问AI」。
         q = rest
         if q and recipe_qa.is_explicit_ai_request(q) and len(q) <= 12:
             q = ""
-        _ok = _start_omni_session("voice_wake", q, wake_label=wake_label)
-        _append_ui_event(ui_log, "voice_ai_request", text=str(text or ""),
-                         source=source, trigger="wake", wake=wake_label,
-                         has_followup=bool(q), ok=bool(_ok))
-        return True
+        if (not q and source == "ambient" and voice_queue is not None
+                and OMNI_WAKE_FOLLOWUP_GRACE_S > 0):
+            pending_omni_wake.update(
+                active=True,
+                until=time.monotonic() + OMNI_WAKE_FOLLOWUP_GRACE_S,
+                wake=wake_label, source=source, text=wake_text)
+            msg = ("语音模式：在听，请接着说…" if wake_label == "语音模式"
+                   else f"{wake_label}：在听，请说问题…")
+            ui.set_status(msg)
+            if ui.page == "recipe":
+                ui.recipe_status = msg
+            _append_ui_event(ui_log, "voice_wake_pending", text=wake_text,
+                             source=source, wake=wake_label,
+                             grace_s=OMNI_WAKE_FOLLOWUP_GRACE_S)
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            return True
+        return _complete_omni_wake_start(wake_text, source, wake_label, q)
 
     def _live_grab() -> str | None:
         """实时抓一帧：优先用注入的轻量抓帧器，否则复用台面目标抓帧。"""
@@ -5901,6 +5961,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         if voice_queue is None:
             return
         if ui.omni_state:
+            _clear_pending_omni_wake()
             _flush_voice_queue()
             return
         while True:
@@ -5941,6 +6002,37 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 _append_ui_event(ui_log, "voice_echo_dropped", text=text[:60],
                                  source="ambient")
                 qa_trace.emit("flow.echo_dropped", text=text[:60], page=ui.page)
+                continue
+            if pending_omni_wake.get("active"):
+                # 刚识别到裸「语音模式/小灵」，这条是 ASR 拆出来的后续问题窗口：
+                # 合并成首问直接启动 Omni，不再先回一句「我在，你说」再丢问题。
+                _pw = str(pending_omni_wake.get("wake") or "语音模式")
+                _p_orig = str(pending_omni_wake.get("text") or text)
+                _pw_o, _pr_o = voice_attention.strip_omni_wake_word(text)
+                _pw_v, _pr_v = voice_attention.strip_voice_mode_wake(text)
+                if _pw_o or _pw_v:
+                    _wl = "小灵" if _pw_o else "语音模式"
+                    _wr = str((_pr_o if _pw_o else _pr_v) or "").strip()
+                    if not _wr:
+                        # 重叠窗口再次识别到同一个裸唤醒词：只顺延等待窗。
+                        pending_omni_wake["until"] = (
+                            time.monotonic() + OMNI_WAKE_FOLLOWUP_GRACE_S)
+                        continue
+                    _clear_pending_omni_wake()
+                    _append_ui_event(ui_log, "voice_wake_followup",
+                                     text=_wr[:80], source="ambient", wake=_wl,
+                                     wake_text=_p_orig[:40])
+                    _ok_f = _complete_omni_wake_start(_p_orig, "ambient", _wl, _wr)
+                    qa_trace.emit("flow.branch", branch="voice_mode_followup",
+                                  text=text, wake=_wl, ok=bool(_ok_f), page=ui.page)
+                    continue
+                _clear_pending_omni_wake()
+                _append_ui_event(ui_log, "voice_wake_followup", text=text[:80],
+                                 source="ambient", wake=_pw,
+                                 wake_text=_p_orig[:40])
+                _ok_f = _complete_omni_wake_start(_p_orig, "ambient", _pw, text)
+                qa_trace.emit("flow.branch", branch="voice_mode_followup",
+                              text=text, wake=_pw, ok=bool(_ok_f), page=ui.page)
                 continue
             if voice_attention.is_omni_wake_word(text):
                 _q_ok = _handle_omni_wake(text, "ambient")
@@ -6498,6 +6590,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         _poll_cam_result()
         _drain_visual_verify_results()
         _drain_voice_queue()
+        _tick_pending_omni_wake()
         _drain_omni_events()
         if (ui.omni_state and omni_session["id"] is not None
                 and ui.omni_auto_return_sec > 0 and not handoff_req["app"]):
@@ -6528,6 +6621,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         # 先取触摸：有输入时跳过本轮巡检派发/实时预览整屏重绘，按压反馈直接落地，
         # 不再等 0.5s 预览节拍（板端按钮响应从 ~250–370ms 降到约 100–160ms）。
         pt = ui.consume_touch()
+        if pt:
+            _clear_pending_omni_wake()
         if pt and power_state != "active":
             _user_activity("touch")
             continue
