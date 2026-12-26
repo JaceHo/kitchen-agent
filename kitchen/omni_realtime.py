@@ -2109,12 +2109,21 @@ class RealtimeEngine:
                         onset = _vad.feed(pre, now, playing=playing,
                                           deep=bool(deep), far_rms=far_rms)
                         try:
+                            _st = _aec_obj.stats() if _aec_obj is not None else {}
                             self._barge_debug = {
                                 "rms": round(omni_barge.pcm16_rms(pre), 4),
+                                "raw": round(omni_barge.pcm16_rms(raw), 4) if raw else 0.0,
                                 "far": round(float(far_rms), 4),
                                 "base": round(float(_vad._baseline(now)), 4),
                                 "thr": round(float(_vad._threshold(
                                     _vad._baseline(now), far_rms, bool(deep))), 4),
+                                "path": "aec" if raw is not None else "duck",
+                                "aec_delay": _st.get("delay_ms"),
+                                "far_s": round(float(_st.get("far_s", 0.0)), 1),
+                                "near_s": round(float(_st.get("near_s", 0.0)), 1),
+                                "locked": _st.get("locked"),
+                                "adapted": _st.get("adapted"),
+                                "sup": round(float(_st.get("suppress_db", 0.0)), 1),
                                 "deep": bool(deep),
                             }
                         except Exception:
