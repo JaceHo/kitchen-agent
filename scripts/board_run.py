@@ -481,6 +481,10 @@ def _run(args) -> int:
                 })
             if voice_input is not None:
                 upload_kwargs["listen_fn"] = voice_input.listen
+                # 语音模式（Omni）期间常驻监听暂停；把 Omni 麦克风整句交给本地 ASR，
+                # 识别结果上屏到右侧「你问」（失败自动静默，不影响实时问答）。
+                if hasattr(voice_input, "transcribe"):
+                    upload_kwargs["omni_user_asr_fn"] = voice_input.transcribe
                 if voice_input.ready and not exit_event.is_set():
                     # QA 追踪：给 ambient ASR 入队文本带上识别时间，便于与 Mac 扬声器
                     # 语音起止日志做实时对账；未开启 QA 追踪时保持旧的纯文本入队。

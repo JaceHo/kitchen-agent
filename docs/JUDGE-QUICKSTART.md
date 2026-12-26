@@ -33,7 +33,7 @@ ssh camai 'cd /maixapp/zaoling && KITCHEN_ENV=qa \
   --rounds 1 --targets stove,person --no-push --json-out /tmp/judge_report.json'
 ```
 
-或直接看板端 launcher：`kitchen_agent` 触屏 UI（巡检 / 灶台私厨 / 边做边问）。
+或直接看板端 launcher：`kitchen_agent` 触屏 UI（巡检模式 / 烹饪模式 / 语音模式·带上下文的 AI 自由问答）。
 
 ## 4. 证据文件索引
 

@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | 灶台/水槽异常判定 | **MiniCPM-V 4.7-1B Q4**（dev 默认/可选 LAN 模式；早期 4.6 真机证据见下方说明） | Mac mini 局域网 | 结构化判定 → 状态机 → 屏幕/语音/推送/证据链 | `data/lan_local_vlm_board.json`（4.6 真实厨房帧历史证据，chain ok；有结构化漂移，见 EVAL） |
 | 同上（qa 默认低延迟） | **MiniCPM-V-4.7-1B**（官方 MAP API） | 云端 | 3 目标同帧判定 → 状态机/事件 | `data/map_latency.json`：3/3，p50 1.29s、max 1.62s |
-| 实时问答/边做边问 | **MiniCPM-o 4.5 Realtime**（MAP）或 **MiniCPM-o 4.5 GGUF**（dev 本机 llama.cpp-omni） | 板端进程内 WebSocket / Mac 本地 | 语音问答 → 屏幕对话卡/语音播报 → 回烹饪页 | `docs/EVAL.md` Omni 实测；`./misc_service/dev.sh mimic check --services` |
+| 语音模式 / 带上下文的 AI 自由问答 | **MiniCPM-o 4.5 Realtime**（MAP）或 **MiniCPM-o 4.5 GGUF**（dev 本机 llama.cpp-omni） | 板端进程内 WebSocket / Mac 本地 | 自由问答 → 主屏右栏对话/语音播报 → 返回进入前模式 | `docs/EVAL.md` Omni 实测；`./misc_service/dev.sh mimic check --services` |
 | 食材识别（灶台私厨） | **MiniCPM-V**（本地 :8081 或 MAP） | Mac/云端 | 识别结果 → 统一食材池 → 用户确认 → 本地菜谱检索推荐 | `docs/EVAL.md`；`tests/eval_ingredients.py` |
 | 安全语音输入 | SenseVoiceSmall ONNX / 板端 `maix.sensevoice` | 板端本地 | 语音口令 → 模式切换/食材入池/CookSession/“我在这里”确认 | `tests/test_voice_flow.py`、`docs/EVAL.md`、真机六角度测试 |
 | 人在场旁证 | YOLO11 Pose（`yolo11s_pose.mud`） | 板端本地 NPU | VLM 漏字段/失败时补 `person_present`；冲突只记 `local_person_conflict`，不覆盖云判定 | `data/board_offline_failure.json`（真实厨房断网：local_yolo 补字段，risk=unknown，manual_confirm） |

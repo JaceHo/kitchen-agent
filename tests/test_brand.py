@@ -22,6 +22,9 @@ def test_brand_constants():
     assert "今晚吃什么" in brand.SKILL_COOKING_ALIASES
     assert "安全" in brand.BRAND_DESC_ZH and "料理" in brand.BRAND_DESC_ZH
     assert "灶台私厨" in brand.BRAND_DESC_ZH and "今晚吃什么" not in brand.BRAND_DESC_ZH
+    assert brand.SKILL_VOICE_NAME == "语音模式"
+    assert brand.SKILL_VOICE_DESC == "带上下文的 AI 自由问答"
+    assert "语音模式（带上下文的 AI 自由问答）" in brand.BRAND_DESC_ZH
 
 
 def test_app_yaml_brand_and_compatibility_id():
@@ -33,6 +36,8 @@ def test_app_yaml_brand_and_compatibility_id():
     assert "ZaoLing" in cfg["desc"]
     assert "Stove Sentinel" in cfg["desc"] and "Kitchen Private Chef" in cfg["desc"]
     assert "灶台哨兵" in cfg["desc[zh]"] and "灶台私厨" in cfg["desc[zh]"]
+    assert "语音模式（带上下文的 AI 自由问答）" in cfg["desc[zh]"]
+    assert "Voice Mode" in cfg["desc"] and "contextual AI free Q&A" in cfg["desc"]
     assert "今晚吃什么" not in cfg["desc[zh]"]
 
 

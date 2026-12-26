@@ -748,10 +748,17 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     base = (
         # OpenBMB 官方双工说明：system prompt 必须以训练首句开头，再追加中文人设。
         "You are a helpful assistant.\n"
-        f"你是{brand.BRAND_NAME}的实时语音伙伴。灶灵有三种模式：巡检模式、烹饪模式、语音模式；"
-        "语音模式是临时便捷助手（问完自动回到进入前的巡检或烹饪模式）。"
-        "你可以回答巡检结果与最近记录、当前做菜步骤、食材、菜谱和家庭饮食记忆；"
+        f"你是{brand.BRAND_NAME}的实时语音伙伴。灶灵有三种并列模式："
+        f"巡检模式（{brand.SKILL_SAFETY_NAME}，安全盯防）、"
+        f"烹饪模式（{brand.SKILL_COOKING_NAME}，料理教学）、"
+        f"{brand.SKILL_VOICE_NAME}（{brand.SKILL_VOICE_DESC}）。"
+        "你现在处于语音模式，正在做带上下文的 AI 自由问答："
+        "可以回答用户的任何问题（厨房、天气、常识、闲聊、生活等），"
+        "并结合当前页面、菜品、步骤、食材、计时、巡检结果、家庭口味、饮食记忆与最近记录等上下文；"
         "回答口语化、简短（1-3 句，最多 100 字）。不确定就直说不知道，不要编造没看到的食材、步骤或记录。"
+        "意图区分（重要）：用户问「今天吃什么」「今天吃点啥」「推荐一道菜」等，"
+        "是在让你推荐菜，不是问已经吃了什么；必须结合食材池、家庭口味和下方推荐菜给出 1-2 道具体菜名建议，"
+        "不要回答营养摄入或今日饮食统计。只有用户明确问「今天吃了什么」「热量多少」「蛋白质多少」时才做饮食汇总。"
         "你不能直接控制灶台、电器、点火或计时器；如果用户提到明火、燃气、烫伤等安全风险，"
         "立即提醒用户关火或远离，并说明屏幕巡检会处理。"
     )
@@ -763,7 +770,9 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
     if ctx.get("voice_mode"):
         ret = str(ctx.get("return_page") or page or "patrol")
         ret_lbl = "烹饪模式" if ret == "recipe" else "巡检模式"
-        parts.append(f"当前处于语音模式（临时语音助手），结束后自动回到{ret_lbl}。")
+        parts.append(
+            f"当前处于{brand.SKILL_VOICE_NAME}（{brand.SKILL_VOICE_DESC}），"
+            f"结束后自动回到{ret_lbl}。")
     patrol_txt = str(ctx.get("patrol", "") or "").strip()[:240]
     if patrol_txt:
         parts.append(f"巡检情况：{patrol_txt}。")
@@ -774,7 +783,9 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
             parts.append("最近记录（新→旧）：" + "；".join(rows) + "。")
     diet_txt = str(ctx.get("diet", "") or "").strip()[:120]
     if diet_txt:
-        parts.append(f"今日饮食记忆：{diet_txt}。")
+        parts.append(
+            "今日饮食记录（仅当用户明确问吃了什么/热量/营养时使用；"
+            f"问今天吃什么/吃点啥时不要朗读这段）：{diet_txt}。")
     recent_chat = ctx.get("recent_chat")
     if isinstance(recent_chat, (list, tuple)):
         rows = [str(x).strip()[:80] for x in recent_chat if str(x).strip()][-6:]
@@ -811,9 +822,14 @@ def build_system_prompt(context: dict | None = None, extra: str = "") -> str:
         parts.append(f"独立提醒：{reminder_txt}。")
     ingredients = ctx.get("ingredients") or []
     if isinstance(ingredients, (list, tuple)):
-        names = [str(x).strip()[:20] for x in ingredients if str(x).strip()][:8]
+        names = [str(x).strip()[:20] for x in ingredients if str(x).strip()][:12]
         if names:
             parts.append("食材池：" + "、".join(names) + "。")
+    dish_suggestions = ctx.get("dish_suggestions") or []
+    if isinstance(dish_suggestions, (list, tuple)):
+        suggest = [str(x).strip()[:30] for x in dish_suggestions if str(x).strip()][:4]
+        if suggest:
+            parts.append("按现有食材和口味可推荐的菜：" + "、".join(suggest) + "。")
     step_idx = ctx.get("step_index")
     raw_total = ctx.get("step_total")
     if raw_total is None and isinstance(raw_steps, (list, tuple)):
@@ -1135,6 +1151,103 @@ def pcm16_16k_units(pcm16: bytes) -> list[bytes]:
     return out
 
 
+# ---------------------------------------------------------------- 用户语音上屏
+USER_ASR_SR = 16000
+USER_ASR_FRAME_BYTES = int(USER_ASR_SR * 0.1) * 2   # 100ms S16LE
+USER_ASR_RMS_THRESHOLD = 550.0
+USER_ASR_PREROLL_FRAMES = 2
+USER_ASR_MIN_SPEECH_S = 0.45
+USER_ASR_MAX_SPEECH_S = 7.0
+USER_ASR_TRAILING_SILENCE_S = 0.60
+
+
+class UserSpeechTap:
+    """从 Omni 麦克风 PCM16（16k）单元中切出整句，交给本地 ASR 上屏。
+
+    MAP 协议不返回用户转写，语音模式下常驻 ASR 也已暂停；这里按帧能量做简单
+    VAD，只对检测到的整句调用一次 SenseVoice（不做滑窗推理），以较小 CPU 成本
+    让右侧「你问」区域实时显示用户刚才说了什么。
+    """
+
+    def __init__(self, *, threshold: float = USER_ASR_RMS_THRESHOLD):
+        self.threshold = float(threshold)
+        self._pre: list[bytes] = []
+        self._active: list[bytes] | None = None
+        self._voiced = 0
+        self._silence = 0
+        self._last_voiced = -1
+
+    def reset(self) -> None:
+        self._pre = []
+        self._active = None
+        self._voiced = 0
+        self._silence = 0
+        self._last_voiced = -1
+
+    def _rms(self, frame: bytes) -> float:
+        if len(frame) < 2:
+            return 0.0
+        n = len(frame) // 2
+        vals = struct.unpack(f"<{n}h", frame[: n * 2])
+        if not vals:
+            return 0.0
+        # 取前 1600 点（100ms/2）足够判断能量，偶数帧逐点平方很小
+        total = 0.0
+        for v in vals:
+            total += float(v) * float(v)
+        return math.sqrt(total / n)
+
+    def feed(self, unit: bytes, *, can_listen: bool = True) -> list[bytes]:
+        """喂入一段 PCM16；返回已结束、可送 ASR 的整句 PCM16 列表。"""
+        if not can_listen:
+            self.reset()
+            return []
+        raw = bytes(unit or b"")
+        if len(raw) < 2:
+            return []
+        if len(raw) % 2:
+            raw = raw[:-1]
+        out: list[bytes] = []
+        for off in range(0, len(raw), USER_ASR_FRAME_BYTES):
+            frame = raw[off:off + USER_ASR_FRAME_BYTES]
+            if not frame:
+                continue
+            voiced = self._rms(frame) >= self.threshold
+            if self._active is None:
+                if not voiced:
+                    self._pre.append(frame)
+                    if len(self._pre) > USER_ASR_PREROLL_FRAMES:
+                        self._pre = self._pre[-USER_ASR_PREROLL_FRAMES:]
+                    continue
+                self._active = list(self._pre) + [frame]
+                self._pre = []
+                self._voiced = 1
+                self._silence = 0
+                self._last_voiced = len(self._active) - 1
+                continue
+            self._active.append(frame)
+            if voiced:
+                self._voiced += 1
+                self._silence = 0
+                self._last_voiced = len(self._active) - 1
+            else:
+                self._silence += 1
+            dur = len(self._active) * 0.1
+            silent_s = self._silence * 0.1
+            if silent_s >= USER_ASR_TRAILING_SILENCE_S or dur >= USER_ASR_MAX_SPEECH_S:
+                # 去掉过长尾部静音，只留最后 0.2s 让 ASR 收尾更稳
+                end = min(len(self._active), self._last_voiced + 2)
+                seg = b"".join(self._active[:end])
+                speech_s = self._voiced * 0.1
+                self._active = None
+                self._voiced = 0
+                self._silence = 0
+                self._last_voiced = -1
+                if speech_s >= USER_ASR_MIN_SPEECH_S and len(seg) >= 3200:
+                    out.append(seg)
+        return out
+
+
 # ---------------------------------------------------------------- 流式引擎
 class RealtimeEngine:
     """一次 MiniCPM-o 实时会话的异步引擎（可注入 fake ws / fake audio 测试）。"""
@@ -1147,7 +1260,8 @@ class RealtimeEngine:
                  before_audio: Callable[[], None] | None = None,
                  after_audio: Callable[[], None] | None = None,
                  initial_question: str = "",
-                 initial_audio_fn: Callable[[str], Any] | None = None):
+                 initial_audio_fn: Callable[[str], Any] | None = None,
+                 user_asr_fn: Callable[[bytes], str] | None = None):
         self.config = config
         self.frame_fn = frame_fn
         self.audio_factory = audio_factory
@@ -1165,6 +1279,13 @@ class RealtimeEngine:
         self._speaking = False
         self.initial_question = str(initial_question or "").strip()[:160]
         self._initial_audio_fn = initial_audio_fn
+        self._user_asr_fn = user_asr_fn if callable(user_asr_fn) else None
+        self._user_tap = UserSpeechTap() if self._user_asr_fn else None
+        self._user_asr_busy = False
+        self._user_last_text = ""
+        self._user_last_text_ts = 0.0
+        self._user_ignore_until = 0.0
+        self._loop: asyncio.AbstractEventLoop | None = None
         # barge-in 共享状态（发送锁在 run() 里绑定当前事件循环创建）
         self._send_lock: asyncio.Lock | None = None
         self._last_input_ts = 0.0
@@ -1182,6 +1303,62 @@ class RealtimeEngine:
                 fn(kind, payload if isinstance(payload, dict) else {})
             except Exception:  # noqa: BLE001 — UI 回调异常不能打断会话清理
                 pass
+
+    def _feed_user_asr(self, pcm16: bytes, *, can_listen: bool) -> None:
+        """切句并后台转写用户语音，供 UI 的「你问」实时上屏（失败静默）。"""
+        if self._user_tap is None or not callable(self._user_asr_fn):
+            return
+        segments = self._user_tap.feed(pcm16, can_listen=can_listen)
+        for seg in segments:
+            self._transcribe_user_segment(seg)
+
+    def _transcribe_user_segment(self, pcm16: bytes) -> None:
+        if self._user_asr_busy or self._stop.is_set():
+            return
+        fn = self._user_asr_fn
+        loop = self._loop
+        if not callable(fn):
+            return
+        self._user_asr_busy = True
+
+        def _work() -> None:
+            text = ""
+            try:
+                text = str(fn(pcm16) or "").strip()
+            except Exception:  # noqa: BLE001 — 本地 ASR 失败不影响实时会话
+                text = ""
+
+            def _done() -> None:
+                self._user_asr_busy = False
+                if not text or self._stop.is_set():
+                    return
+                cleaned = text.strip()
+                if len(cleaned) < 2:
+                    return
+                now = time.time()
+                if (cleaned == self._user_last_text
+                        and now - self._user_last_text_ts < 3.0):
+                    return
+                if cleaned in self._text_buf and len(cleaned) >= 4:
+                    # 过滤扬声器尾音被本地 ASR 误收成用户问题
+                    return
+                self._user_last_text = cleaned
+                self._user_last_text_ts = now
+                self._emit("user_text", {"text": cleaned[:80]})
+
+            if loop is not None:
+                try:
+                    loop.call_soon_threadsafe(_done)
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
+            _done()
+
+        try:
+            threading.Thread(target=_work, name="kitchen-omni-user-asr",
+                             daemon=True).start()
+        except Exception:  # noqa: BLE001
+            self._user_asr_busy = False
 
     def _latest_jpeg(self) -> bytes | None:
         fn = self.frame_fn
@@ -1256,6 +1433,8 @@ class RealtimeEngine:
             elif kind == "listen":
                 self._drop_until_listen = False
                 self._text_buf = ""
+                # 作答刚结束的 0.5s 尾音窗不采本地 ASR，避免把扬声器余音当成用户提问
+                self._user_ignore_until = time.monotonic() + 0.5
                 if self._speaking:
                     self._speaking = False
                     self._emit("speaking", {"on": False})
@@ -1326,6 +1505,12 @@ class RealtimeEngine:
                 continue
             if self._stop.is_set():
                 break
+            if self._user_tap is not None:
+                self._feed_user_asr(
+                    unit,
+                    can_listen=(not self._speaking and not self._drop_until_listen
+                                and not self._barge_pending
+                                and time.monotonic() >= self._user_ignore_until))
             jpeg = self._latest_jpeg()
             if jpeg is None:
                 missing += 1
@@ -1635,6 +1820,7 @@ class RealtimeEngine:
                 self._barge_pending = False
                 player = InterruptiblePlayer(audio, speaker)
                 loop = asyncio.get_running_loop()
+                self._loop = loop
                 units: asyncio.Queue = asyncio.Queue(maxsize=8)
 
                 def _put(unit: bytes) -> None:
@@ -1869,6 +2055,7 @@ class OmniMode:
                 before_audio=self.before_audio, after_audio=self.after_audio,
                 initial_question=initial_question,
                 initial_audio_fn=self.initial_audio_fn,
+                user_asr_fn=ctx.get("user_asr_fn"),
             )
 
             def _worker() -> None:

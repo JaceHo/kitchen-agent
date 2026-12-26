@@ -4,9 +4,9 @@
 三种主模式（顶栏：巡检 / 烹饪 / 语音，另有记录页；退出二次确认防误触）：
 - 巡检模式（巡检页）：风险卡 + 实拍预览 + 最新判定 + 立即巡检/切到离开厨房/我在这里；
 - 烹饪模式（烹饪页）：统一食材池 + 手机补图/随口说 + 推荐 + 分步教学 + 计时；
-- 语音模式（临时实时助手）：左侧实时台面画面不变，右侧显示提示/识别文本/
-  灶灵回答；可问巡检结果或烹饪步骤（带最近记录/饮食/对话记忆），问完自动回到
-  进入前的巡检/烹饪模式，不抢主流程；首次使用会在屏上介绍三种模式；
+- 语音模式（带上下文的 AI 自由问答）：左侧实时台面画面不变，右侧显示提示/识别文本/
+  灶灵回答；结合当前页面/菜品/步骤/食材/计时/巡检结果/饮食与对话记忆自由问答，
+  问完自动回到进入前的巡检/烹饪模式；首次使用会在屏上介绍三种模式；
 - 记录页：复盘回看（见下）。
 - 烹饪模式（灶台私厨）｜统一食材池 + 用户确认闭环：
   · 没识别到食材（空状态）时给两个大按钮：「手机补图」+「随口说」（还有西红柿、鸡蛋）；
@@ -1077,21 +1077,26 @@ class KitchenUI:
         """按钮热区（640×480；顶栏 42px 高，底部热区 74px 高，均 ≥44px）。"""
         w, h = (self.w or 640), (self.h or 480)
         y = h - 98
-        # 顶栏右起：退出 | 记录 | 语音 | 烹饪 | 巡检。三种主模式（巡检/烹饪/语音）
-        # 等高相邻；有记录页时挤进 54px 依然满足 ≥44px 触控热区。
-        # 位置固定（不随 audit_path 开关跳动）：巡检 / 烹饪 / 语音 / [记录] / 退出
+        # 顶栏原始布局：语音是较轻的次级入口，固定在左侧（title 与巡检/烹饪之间），
+        # 不插进主模式 Tab 队列；巡检/烹饪是主模式 Tab，有记录页时三项各 54px。
         rects = {
-            "tab_patrol": (w - 332, 4, 54, 44),
-            "tab_recipe": (w - 274, 4, 54, 44),
-            "voice_btn": (w - 216, 4, 54, 44),
+            "tab_patrol": (w - 336, 4, 84, 44),
+            "tab_recipe": (w - 246, 4, 84, 44),
+            "voice_btn": (w - 472, 4, 112, 44),
             "exit": (w - 96, 4, 80, 44),
         }
         if self.audit_path:
-            rects["tab_audit"] = (w - 158, 4, 54, 44)
+            # 有审计日志时顶栏三 Tab：巡检 / 烹饪 / 记录（各 54px，≥44px 热区）；
+            # 语音按钮仍留在左侧原始次级位置，不占主 Tab 队列。
+            rects.update({
+                "tab_patrol": (w - 332, 4, 54, 44),
+                "tab_recipe": (w - 274, 4, 54, 44),
+                "tab_audit": (w - 216, 4, 54, 44),
+            })
         if self.omni_state:
-            # 语音模式（全屏实时助手）：顶栏保持与主界面一致（巡检/烹饪/语音/
-            # [记录]/退出），语音按钮高亮带 ON 指示；底部大按钮一键返回进入前的
-            # 模式，避免误触底层食材池/巡检热区。
+            # 语音模式（全屏实时助手）：顶栏保持与主界面一致（巡检/烹饪/[记录]/
+            # 退出，语音按钮留在原始次级位置并高亮带 ON 指示）；底部大按钮一键
+            # 返回进入前的模式，避免误触底层食材池/巡检热区。
             out = {
                 "omni_stop": (16, y, w - 32, 74),
                 "tab_patrol": rects["tab_patrol"],
@@ -1672,9 +1677,9 @@ class KitchenUI:
         return brand.BRAND_NAME
 
     def _render_omni(self, c, image, w, h):
-        """语音模式（临时实时助手）：左侧 368×276 实时台面画面与巡检/烹饪页一致，
+        """语音模式（带上下文的 AI 自由问答）：左侧 368×276 实时台面画面与巡检/烹饪页一致，
         右侧 228px 上下显示「你问」（用户）与「灶灵回答」（AI），可问提示与记忆摘要；
-        顶栏保持主界面布局，语音按钮高亮 + ON 指示，底部一键返回进入前的模式。"""
+        顶栏保持主界面布局，语音按钮在原始次级位置并高亮 + ON 指示，底部一键返回进入前的模式。"""
         self._draw_topbar(c, image, self._main_topbar_title(), omni=True)
         top = 58
         btn_y = h - 98
@@ -1696,13 +1701,15 @@ class KitchenUI:
         status = friendly_omni_status(
             self.omni_status or ("连接中…" if self.omni_state == "connecting"
                                  else "正在听你说…"))[:8]
-        c.draw_string(right_x + 12, top + 8, "语音模式", self._color(image, ACCENT),
-                      scale=0.62)
-        sw = self._text_width(status, 0.48)
-        c.draw_string(max(right_x + 96, right_x + right_w - 10 - sw), top + 11,
+        c.draw_string(right_x + 12, top + 9, "语音模式",
+                      self._color(image, ACCENT), scale=0.56)
+        c.draw_string(right_x + 76, top + 12, "自由问答",
+                      self._color(image, MUTED), scale=0.44)
+        sw = self._text_width(status, 0.42)
+        c.draw_string(max(right_x + 128, right_x + right_w - 10 - sw), top + 13,
                       status, self._color(image,
                                           ACCENT if self.omni_state == "active" else WARN),
-                      scale=0.48)
+                      scale=0.42)
 
         # 你问（本地首问/显式提问的识别文本；MAP 后续追问以语音回答为主）
         c.draw_string(right_x + 12, top + 34, "你问", self._color(image, MUTED),
@@ -1743,7 +1750,7 @@ class KitchenUI:
                                       or "不可用" in str(self.omni_status)):
                 hint = str(self.omni_status)
             else:
-                hint = "我在听，直接说。\n可以问：\n" + "\n".join(
+                hint = "带上下文的 AI 自由问答，直接说。\n比如：\n" + "\n".join(
                     f"· {h}" for h in hints[:3])
             sc, mc, lh, ml = fit_reading_layout(
                 hint, right_w - 24, memory_y - body_y - 4,
@@ -1787,7 +1794,7 @@ class KitchenUI:
         rows = [
             (MODE_PATROL, "自动盯灶台：有危险会喊你、发提醒", BLUE),
             (MODE_COOKING, "放食材 / 手机补图 / 随口说 → 推荐菜、分步教做", ORANGE),
-            (MODE_VOICE, "说「问AI」或「小灵」随时问巡检结果/做法；问完自动回原模式", ACCENT),
+            (MODE_VOICE, "带上下文的 AI 自由问答：随便问，结合当前巡检/做菜上下文", ACCENT),
         ]
         ry = y + 58
         for label, desc, color in rows:
@@ -2512,6 +2519,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                 omni_available: bool | None = None,
                 omni_start_fn: Callable[[dict], dict] | None = None,
                 omni_stop_fn: Callable[[], None] | None = None,
+                omni_user_asr_fn: Callable[[bytes], str] | None = None,
                 omni_auto_return_sec: float = 0.0,
                 voice_mode_button: bool = False,
                 first_use_guide: bool = False,
@@ -3510,10 +3518,27 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                      if str(s or "").strip()]
         ret_page = (ui.page if ui.page in ("patrol", "recipe")
                     else getattr(ui, "last_main_page", "patrol") or "patrol")
+        ingredient_names = list(ui.pool.active_names())
+        # 本地菜谱推荐候选：语音模式问「今天吃什么/今天吃点啥」时直接给具体菜名，
+        # 不依赖云端推荐，也避免模型误用「今日饮食记录」答成吃了多少热量。
+        dish_suggestions: list[str] = []
+        try:
+            pref_filters = (ui.preferences.filters()
+                            if getattr(ui, "preferences", None) is not None else {})
+            rec = cooking.recommend_or_tell(ingredient_names, top_k=3, **pref_filters)
+            if isinstance(rec, dict):
+                for item in (rec.get("dishes") or []):
+                    name = (str(item.get("name", "") or "").strip()
+                            if isinstance(item, dict) else "")
+                    if name and name not in dish_suggestions:
+                        dish_suggestions.append(name)
+        except Exception:  # noqa: BLE001 — 推荐失败不阻塞语音会话
+            dish_suggestions = []
         ctx = {"page": ret_page, "voice_mode": True, "return_page": ret_page,
                "mode_label": MODE_VOICE,
                "dish": dish, "step": str(ui.cook_step or ""),
-               "ingredients": list(ui.pool.active_names()),
+               "ingredients": ingredient_names,
+               "dish_suggestions": dish_suggestions[:4],
                "steps": steps, "mins": (dish_obj.get("mins")
                                         if isinstance(dish_obj, dict) else None)}
         if steps:
@@ -3661,6 +3686,8 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                              mode=ret, reason=reason)
 
     def _drain_omni_events() -> None:
+        nonlocal next_omni_render
+        need_render = False
         while True:
             try:
                 sid, kind, payload = omni_events.get_nowait()
@@ -3723,6 +3750,22 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         units=int(payload.get("units") or 0),
                         seconds=payload.get("seconds"),
                         reason=str(payload.get("reason") or "")[:120])
+            elif kind == "user_text":
+                if ui.omni_state:
+                    q_new = clean_voice_question(
+                        str(payload.get("text") or ""))[:80]
+                    if q_new:
+                        ui.omni_question = q_new
+                        ui.omni_reply = ""
+                        ui.omni_status = "正在听你说…"
+                        omni_session["question"] = q_new
+                        omni_session["turn_done"] = False
+                        omni_session["last_activity"] = now
+                        _remember_voice("user", q_new,
+                                        turn_id=int(omni_session.get("turn_seq") or 0))
+                        _append_ui_event(ui_log, "omni_user_text",
+                                         text=q_new[:80])
+                        need_render = True
             elif kind == "text":
                 if ui.omni_state:
                     txt = str(payload.get("text") or "").strip()
@@ -3734,6 +3777,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                                         mode=str(omni_session.get("return_page") or "patrol"))
                         ui.omni_status = "正在回答…"
                         omni_session["turn_done"] = False
+                        need_render = True
                         if first:
                             _append_ui_event(ui_log, "omni_text", chars=len(txt))
             elif kind == "error":
@@ -3772,6 +3816,11 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _append_ui_event(ui_log, "omni_stopped")
                 omni_session["id"] = None
                 omni_session["trigger"] = ""
+        if need_render and ui.omni_state:
+            ui.render()
+            if snapshot_path:
+                ui.snapshot(snapshot_path)
+            next_omni_render = time.time() + 0.2
 
     cam_worker: dict = {"thread": None, "frame": None, "result": None, "error": None,
                         "next_at": 0.0, "last_start": 0.0, "bypass_used": False,
@@ -3845,6 +3894,10 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
         ctx["on_event"] = _omni_event
         ctx["return_page"] = ret_page
         ctx["voice_mode"] = True
+        if callable(omni_user_asr_fn):
+            # 语音模式下常驻 ASR 暂停；Omni 引擎把麦克风整句片段交给本地 ASR，
+            # 识别结果经 user_text 事件实时显示在右侧「你问」。
+            ctx["user_asr_fn"] = omni_user_asr_fn
         q_text = str(text or "").strip()
         if reason == "voice_wake":
             ctx["trigger"] = "wake"
@@ -3913,7 +3966,7 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                         else f"{_wake_name}已开启：我在听，直接说问题；点结束退出")
             elif reason == "button":
                 ui.recipe_status = (
-                    f"进入语音模式：问完自动回到{MODE_LABELS.get(ret_page, MODE_PATROL)}")
+                    f"进入语音模式 · {brand.SKILL_VOICE_DESC}")
             ui.render()
             if snapshot_path:
                 ui.snapshot(snapshot_path)
