@@ -2106,17 +2106,24 @@ class RealtimeEngine:
                                     loop.call_soon_threadsafe(
                                         lambda: self._emit(
                                             "barge_confirmed", {"source": "followup"}))
+                        try:
+                            _rms_now = omni_barge.pcm16_rms(pre)
+                            _raw_now = omni_barge.pcm16_rms(raw) if raw else 0.0
+                            _base_now = float(_vad._baseline(now))
+                            _thr_now = float(_vad._threshold(
+                                _base_now, far_rms, bool(deep)))
+                        except Exception:
+                            _rms_now = _raw_now = _base_now = _thr_now = 0.0
                         onset = _vad.feed(pre, now, playing=playing,
                                           deep=bool(deep), far_rms=far_rms)
                         try:
                             _st = _aec_obj.stats() if _aec_obj is not None else {}
                             self._barge_debug = {
-                                "rms": round(omni_barge.pcm16_rms(pre), 4),
-                                "raw": round(omni_barge.pcm16_rms(raw), 4) if raw else 0.0,
+                                "rms": round(_rms_now, 4),
+                                "raw": round(_raw_now, 4),
                                 "far": round(float(far_rms), 4),
-                                "base": round(float(_vad._baseline(now)), 4),
-                                "thr": round(float(_vad._threshold(
-                                    _vad._baseline(now), far_rms, bool(deep))), 4),
+                                "base": round(_base_now, 4),
+                                "thr": round(_thr_now, 4),
                                 "path": "aec" if raw is not None else "duck",
                                 "aec_delay": _st.get("delay_ms"),
                                 "far_s": round(float(_st.get("far_s", 0.0)), 1),
@@ -2126,6 +2133,32 @@ class RealtimeEngine:
                                 "sup": round(float(_st.get("suppress_db", 0.0)), 1),
                                 "deep": bool(deep),
                             }
+                            _pr = self.__dict__.setdefault("_barge_probe", {
+                                "t": 0.0, "n": 0, "max_rms": 0.0, "max_raw": 0.0,
+                                "max_far": 0.0, "max_thr": 0.0, "above": 0,
+                            })
+                            if playing or self._await_false_check:
+                                _pr["n"] += 1
+                                _pr["max_rms"] = max(_pr["max_rms"], _rms_now)
+                                _pr["max_raw"] = max(_pr["max_raw"], _raw_now)
+                                _pr["max_far"] = max(_pr["max_far"], float(far_rms))
+                                _pr["max_thr"] = max(_pr["max_thr"], _thr_now)
+                                if _rms_now >= _thr_now:
+                                    _pr["above"] += 1
+                                if now - _pr["t"] >= 0.28:
+                                    _pr["t"] = now
+                                    self._emit("barge_probe", {
+                                        "rms": round(_pr["max_rms"], 3),
+                                        "raw": round(_pr["max_raw"], 3),
+                                        "far": round(_pr["max_far"], 3),
+                                        "thr": round(_pr["max_thr"], 3),
+                                        "above": _pr["above"], "n": _pr["n"],
+                                        "play": bool(playing),
+                                        "path": "aec" if raw is not None else "duck",
+                                    })
+                                    _pr.update({"n": 0, "max_rms": 0.0,
+                                                "max_raw": 0.0, "max_far": 0.0,
+                                                "max_thr": 0.0, "above": 0})
                         except Exception:
                             pass
                         if onset is not None and not self._barge_pending:

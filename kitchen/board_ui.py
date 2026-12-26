@@ -3754,6 +3754,9 @@ def run_ui_loop(ui: KitchenUI, capture_fn, analyze_fn, *,
                     _append_ui_event(
                         ui_log, "omni_barge_confirmed",
                         source=str(payload.get("source") or "followup")[:40])
+            elif kind == "barge_probe":
+                if ui.omni_state:
+                    _append_ui_event(ui_log, "omni_barge_probe", **payload)
             elif kind == "resumed":
                 if ui.omni_state:
                     ui.omni_status = "继续刚才的回答…"
