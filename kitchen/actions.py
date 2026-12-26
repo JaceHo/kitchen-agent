@@ -111,7 +111,15 @@ def run(event, sinks: dict[str, Callable[[str], None]]) -> list[str]:
                        f"{getattr(event,'hazard','')} "
                        f"({getattr(event,'confidence','')})")
         try:
-            res = fn(message)
+            if name == "push":
+                image_path = str(getattr(event, "evidence", "") or "").strip() or None
+                send_with_image = getattr(fn, "send_with_image", None)
+                if callable(send_with_image):
+                    res = send_with_image(message, image_path=image_path)
+                else:
+                    res = fn(message)
+            else:
+                res = fn(message)
         except Exception as e:
             print(f"[kitchen] 动作 {name} 执行失败：{type(e).__name__}: {e}",
                   file=sys.stderr)

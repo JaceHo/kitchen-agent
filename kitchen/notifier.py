@@ -17,10 +17,13 @@ HTTP 200 但业务 code 非成功（如飞书 code!=0 / Server酱 code!=0 / WxPu
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import time
 import urllib.request
+import uuid
+from pathlib import Path
 
 from . import brand
 from . import settings
@@ -28,6 +31,10 @@ from . import settings
 TIMEOUT = 5
 FEISHU_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
 FEISHU_SEND_URL = "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id"
+FEISHU_IMAGE_URL = "https://open.feishu.cn/open-apis/im/v1/images"
+PUSH_IMAGE_MAX_SIDE = 420
+PUSH_IMAGE_QUALITY = 55
+PUSH_IMAGE_MAX_BYTES = 180_000
 _FEISHU_TOKENS: dict[str, tuple[str, float]] = {}
 
 
@@ -137,6 +144,158 @@ def _feishu_token(app_id: str, app_secret: str) -> str:
         _FEISHU_TOKENS.clear()
     _FEISHU_TOKENS[key] = (token, now + ttl)
     return token
+
+
+def prepare_push_image(image_path: str, *,
+                       max_side: int = PUSH_IMAGE_MAX_SIDE,
+                       quality: int = PUSH_IMAGE_QUALITY) -> tuple[bytes, str] | None:
+    """把要随消息推送的图片压成小 JPEG（默认 ≤420px / q55），便于飞书秒到。
+
+    返回 (jpeg_bytes, filename)；路径不存在/不可读/不是图片返回 None。
+    缺 Pillow 时仅允许发送 ≤180KB 的原始常见图片，避免把大图塞进飞书。
+    """
+    try:
+        p = Path(str(image_path or "").strip())
+        if not path_is_file(p):
+            return None
+        raw = p.read_bytes()
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        from PIL import Image, ImageOps
+        try:
+            resample = Image.Resampling.LANCZOS
+        except AttributeError:  # 老版 Pillow
+            resample = getattr(Image, "LANCZOS", 1)
+        with Image.open(io.BytesIO(raw)) as im:
+            try:
+                im = ImageOps.exif_transpose(im)
+            except Exception:
+                pass
+            if getattr(im, "is_animated", False):
+                try:
+                    im.seek(0)
+                except Exception:
+                    pass
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            im.thumbnail((int(max_side), int(max_side)), resample)
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=int(quality), optimize=True)
+        data = out.getvalue()
+        if not data:
+            return None
+        return data, "zaoling.jpg"
+    except Exception:
+        # 非图片/缺 Pillow：小图原样发，大文件不发（不阻塞文本兜底）
+        ext = p.suffix.lower()
+        if ext in (".jpg", ".jpeg", ".png", ".webp") and len(raw) <= PUSH_IMAGE_MAX_BYTES:
+            return raw, f"zaoling{ext}"
+        return None
+
+
+def path_is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
+def _feishu_upload_image(token: str, data: bytes, filename: str = "zaoling.jpg",
+                         timeout: int = TIMEOUT) -> str:
+    """上传图片到飞书 im/v1/images，返回 image_key；失败返回空串。"""
+    if not token or not data:
+        return ""
+    try:
+        boundary = f"----zaoling{uuid.uuid4().hex}"
+        b = boundary.encode("ascii")
+        head = (
+            b"--" + b + b"\r\n"
+            b"Content-Disposition: form-data; name=\"image_type\"\r\n\r\n"
+            b"message\r\n"
+            b"--" + b + b"\r\n"
+            b"Content-Disposition: form-data; name=\"image\"; filename=\""
+            + str(filename or "zaoling.jpg").encode("utf-8") + b"\"\r\n"
+            b"Content-Type: image/jpeg\r\n\r\n"
+        )
+        tail = b"\r\n--" + b + b"--\r\n"
+        req = urllib.request.Request(
+            FEISHU_IMAGE_URL,
+            data=head + bytes(data) + tail,
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "Authorization": f"Bearer {token}",
+            })
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        receipt = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(receipt, dict) or str(receipt.get("code")).strip() != "0":
+            return ""
+        data_obj = receipt.get("data")
+        if not isinstance(data_obj, dict):
+            return ""
+        return str(data_obj.get("image_key") or "").strip()
+    except Exception:
+        return ""
+
+
+def send_feishu_with_image(title: str = "", content: str = "",
+                           image_path: str | None = None) -> bool:
+    """发飞书富文本（post）消息：文字 + 压缩小图；上传/发图失败自动退回纯文本。
+
+    True=飞书 API 业务成功；False=未配置/失败（从不抛出）。
+    """
+    app_id, app_secret, open_id = feishu_config()
+    if not (app_id and app_secret and open_id):
+        return False
+    try:
+        token = _feishu_token(app_id, app_secret)
+        if not token:
+            return False
+        prepared = prepare_push_image(image_path) if image_path else None
+        image_key = ""
+        if prepared:
+            data, filename = prepared
+            image_key = _feishu_upload_image(token, data, filename)
+        if image_key:
+            post = {
+                "zh_cn": {
+                    "title": str(title or ""),
+                    "content": (
+                        ([[{"tag": "text", "text": str(content)}]] if content else [])
+                        + [[{"tag": "img", "image_key": image_key}]]
+                    ),
+                }
+            }
+            receipt = _feishu_api(
+                FEISHU_SEND_URL,
+                {"receive_id": open_id, "msg_type": "post",
+                 "content": json.dumps(post, ensure_ascii=False)},
+                token=token)
+            if _receipt_ok("feishu", receipt):
+                return True
+            # 富文本被拒时退回文本，至少让告警内容送达
+        text = f"【{title}】\n{content}" if title else str(content)
+        receipt = _feishu_api(
+            FEISHU_SEND_URL,
+            {"receive_id": open_id, "msg_type": "text",
+             "content": json.dumps({"text": text}, ensure_ascii=False)},
+            token=token)
+        return _receipt_ok("feishu", receipt)
+    except Exception:
+        return False
+
+
+def send_wechat_with_image(channel: str | None = None, title: str = "",
+                           content: str = "", image_path: str | None = None) -> bool:
+    """带图推送：飞书走富文本图文；其它通道退化为原文本推送。"""
+    ch = normalize_channel(channel)
+    if ch == "feishu":
+        return send_feishu_with_image(title=title, content=content,
+                                      image_path=image_path)
+    return send_wechat(channel=channel, title=title, content=content)
 
 
 def send_feishu(title: str = "", content: str = "") -> bool:

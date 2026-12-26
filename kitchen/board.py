@@ -659,10 +659,15 @@ def make_push_sink(kind: str = "generic"):
     }
     title = titles.get(str(kind or "").strip().lower(), brand.BRAND_NAME)
 
-    def push(msg: str) -> bool:
+    def _ready_or_log() -> bool:
         if not notifier.channel_ready():
             ch = notifier.normalize_channel() or "未设置"
             print(f"[kitchen] 推送未配置（通道 {ch} 凭据缺失），跳过", file=sys.stderr)
+            return False
+        return True
+
+    def push(msg: str) -> bool:
+        if not _ready_or_log():
             return False
         safe_msg = friendly_patrol_alert(msg)
         try:
@@ -672,6 +677,21 @@ def make_push_sink(kind: str = "generic"):
             print(f"[kitchen] 推送失败：{type(e).__name__}: {e}", file=sys.stderr)
             return False
 
+    def send_with_image(msg: str, image_path: str | None = None) -> bool:
+        """飞书图文推送：有可用图片时发富文本（文字+压缩小图），否则退回纯文本。"""
+        if not _ready_or_log():
+            return False
+        safe_msg = friendly_patrol_alert(msg)
+        try:
+            if image_path:
+                return bool(notifier.send_wechat_with_image(
+                    title=title, content=safe_msg, image_path=image_path))
+            return bool(notifier.send_wechat(title=title, content=safe_msg))
+        except Exception as e:  # noqa: BLE001
+            print(f"[kitchen] 图文推送失败：{type(e).__name__}: {e}", file=sys.stderr)
+            return False
+
+    push.send_with_image = send_with_image  # type: ignore[attr-defined]
     return push
 
 
